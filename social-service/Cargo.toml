@@ -1,0 +1,16 @@
+[package]
+name = "social-service"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+social-model.workspace = true
+social-common.workspace = true
+social-dao.workspace = true
+
+[features]
+test-support = ["social-dao/test-support"]
+
+[dev-dependencies]
+social-dao = { workspace = true, features = ["test-support"] }

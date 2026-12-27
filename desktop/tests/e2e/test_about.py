@@ -1,0 +1,83 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import tomllib
+from unittest.mock import patch
+
+from app import AppTest, DESKTOP
+
+
+class TestAbout(AppTest):
+    def setUp(self):
+        browser = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='social-browser-'))) / 'browser'
+        browser.write_text('#!/bin/sh\nprintf "%s\\n" "$1" > "$HOME/opened-url"\n')
+        browser.chmod(0o700)
+        with patch.dict(os.environ, BROWSER=str(browser)):
+            super().setUp()
+
+    def test_about_info_local_changelog_and_github(self):
+        root = DESKTOP.parent
+        version = tomllib.loads((DESKTOP / 'src-tauri/Cargo.toml').read_text())['package']['version']
+        revision = None
+        if (root / '.git').exists():
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
+            revision = subprocess.check_output(
+                ['git', '--git-dir=.git', 'rev-parse', '--short=7', 'HEAD'], cwd=root, env=env, text=True,
+            ).strip()
+        with self.observe('about_info') as metadata:
+            self.click('系统设置')
+        self.assertTrue(metadata.ok, metadata.error)
+        self.assertEqual(metadata.args, {})
+        self.assertEqual(metadata.data, {
+            'version': version, 'revision': revision, 'os': 'linux',
+            'arch': metadata.data['arch'], 'development': True,
+        })
+        self.assertTrue(metadata.data['arch'])
+        display_version = f'{version}-dev' + (f'.{revision}' if revision else '')
+        self.wait_text('关于拾喵', display_version, revision or '未记录', f'Linux ({metadata.data["arch"]})')
+        self._js('document.querySelector(".changelog summary").click()')
+        changelog = root / 'CHANGELOG.md'
+        if changelog.exists():
+            self.assertEqual(self._js('return document.querySelector(".changelog pre").textContent'),
+                             changelog.read_text())
+        else:
+            self.wait_text('此构建未附带更新日志。')
+        with self.observe('open_project_home') as opened:
+            self.click('GitHub 项目')
+        self.assertTrue(opened.ok, opened.error)
+        self.assertEqual(opened.args, {})
+        self.assertIsNone(opened.data)
+        destination = self.home / 'opened-url'
+        self._wait('系统浏览器收到链接', lambda: destination.is_file() and destination.stat().st_size)
+        self.assertEqual(destination.read_text().strip(), 'https://github.com/zcb617/PickMeow')
+
+    def test_github_retry_clears_only_the_github_error(self):
+        self._js('''
+            window.e2eAboutErrors = {
+                about_info: '版本测试失败',
+                open_project_home: '项目打开测试失败',
+            }
+        ''')
+
+        def alerts():
+            return self._js('''
+                return [...document.querySelectorAll('section[aria-labelledby="about-heading"] [role="alert"]')]
+                    .map(alert => alert.textContent)
+            ''')
+
+        version_error = '无法读取版本信息：版本测试失败'
+        with self.observe('about_info') as metadata:
+            self.click('系统设置')
+        self.assertFalse(metadata.ok)
+        self._wait('显示版本读取错误', lambda: alerts() == [version_error])
+
+        with self.observe('open_project_home') as failed:
+            self.click('GitHub 项目')
+        self.assertFalse(failed.ok)
+        self._wait('同时显示版本和项目打开错误', lambda: alerts() == [version_error, '项目打开测试失败'])
+
+        with self.observe('open_project_home') as retry:
+            self.click('GitHub 项目')
+        self.assertTrue(retry.ok, retry.error)
+        self._wait('重试成功后仅保留版本读取错误', lambda: alerts() == [version_error])

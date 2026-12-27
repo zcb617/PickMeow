@@ -1,0 +1,3 @@
+#!/bin/sh
+# Reuse the sibling hook with the new repository root and the merge commit's index.
+exec "$(dirname "$0")/pre-commit"

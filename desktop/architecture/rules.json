@@ -1,0 +1,30 @@
+{
+  "rules": {
+    "ARCH-001": "Command 禁止访问数据库；请调用 Service。",
+    "ARCH-002": "Command 禁止访问 Repository；请调用 Service。",
+    "ARCH-003": "Service 禁止访问数据库或嵌入 SQL；请下沉到 Repository。",
+    "ARCH-004": "Service 禁止依赖 Tauri；请在 Command 转换参数和进度。",
+    "ARCH-005": "Repository 不得反调 Service。",
+    "ARCH-006": "Model 仅保留数据和纯逻辑，不得依赖其他层或 I/O。",
+    "ARCH-007": "存在循环依赖；请调整调用方向或提取共享类型。",
+    "ARCH-008": "请通过 src/api 调用 Tauri invoke。",
+    "ARCH-009": "平台不得访问业务存储；请返回结果给 Service。",
+    "ARCH-010": "平台之间禁止直接依赖；请提取通用基础设施。",
+    "ARCH-011": "只能由名单数据源读取关注名单.md。",
+    "ARCH-012": "依赖不在白名单内或越权访问；请核对工程所属层和调用方向。"
+  },
+  "allowed": {
+    "command": ["command", "service", "model", "tauri", "commandDto", "api"],
+    "api": ["api", "service", "model", "commandDto", "io"],
+    "commandDto": ["commandDto", "model"],
+    "task": ["service", "model"],
+    "service": ["service", "repository", "platform", "model"],
+    "repository": ["repository", "db", "io", "model"],
+    "model": ["model"],
+    "platform": ["platform", "browser", "io", "model"],
+    "browser": ["browser", "io", "model"],
+    "db": ["db", "io"],
+    "entry": ["entry", "command", "tauri", "model", "service", "db", "api", "io"]
+  },
+  "accountSource": "social_dao::repositories::account::seed"
+}

@@ -1,0 +1,16 @@
+[package]
+name = "social-desktop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+social-api.workspace = true
+social-dao.workspace = true
+social-dto.workspace = true
+social-model.workspace = true
+social-service.workspace = true
+
+[dev-dependencies]
+social-dto = { workspace = true, features = ["bindings"] }
+social-service = { workspace = true, features = ["test-support"] }

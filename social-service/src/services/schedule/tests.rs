@@ -1,0 +1,696 @@
+use super::*;
+use crate::{
+    models::{
+        batch::{Event, Trigger},
+        schedule::CollectionKind::{Articles, Post},
+    },
+    services::account,
+};
+use serde_json::json;
+use std::{cell::Cell, fs, sync::mpsc, time::Duration};
+use tauri::async_runtime::block_on;
+
+fn at(day: u32, hour: u32, minute: u32) -> NaiveDateTime {
+    chrono::NaiveDate::from_ymd_opt(2026, 12, day)
+        .unwrap()
+        .and_hms_opt(hour, minute, 0)
+        .unwrap()
+}
+
+fn plan(times: &[&str]) -> Plan {
+    Plan {
+        enabled: true,
+        times: times.iter().map(|s| s.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+fn local(at: NaiveDateTime) -> DateTime<Local> {
+    at.and_local_timezone(Local).unwrap()
+}
+
+fn set_plan(data: &Path, plan: Plan, now: NaiveDateTime) -> ImportResult<()> {
+    save_at(data, browser::load(data)?, plan, || local(now))
+}
+
+fn tick_articles_at(
+    data: &Path,
+    now: NaiveDateTime,
+    mut run: impl FnMut(i64) -> ImportResult<()>,
+) -> ImportResult<()> {
+    articles_at(data, || local(now), |claim| run(claim.slot))
+}
+
+fn slots(data: &Path, now: NaiveDateTime) -> ImportResult<Vec<(CollectionKind, i64)>> {
+    let mut slots = Vec::new();
+    tick_articles_at(data, now, |at| {
+        slots.push((Articles, at));
+        Ok(())
+    })?;
+    if let Some(task) = claim_posts(data, || local(now).to_utc())? {
+        let post_slot = browser::configuration(data)?.1.post_through.unwrap();
+        slots.push((Post, post_slot.timestamp_millis()));
+        // These clock-only tests use an empty roster, never a live source.
+        block_on(short_post::execute(data, task, || {}))?;
+    }
+    Ok(slots)
+}
+
+fn slot(kind: CollectionKind, at: NaiveDateTime) -> (CollectionKind, i64) {
+    (kind, local(at).timestamp_millis())
+}
+
+fn post_plan(interval: u32, unit: PostIntervalUnit) -> PostPlan {
+    PostPlan {
+        enabled: true,
+        interval,
+        unit,
+    }
+}
+
+#[test]
+fn legacy_plan_defaults_and_uses_exact_wire_values() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    assert_eq!(configuration(data)?.plan, Plan::default());
+    let old_plan = json!({"enabled":true,"times":["08:00"]});
+    assert_eq!(
+        serde_json::from_value::<Plan>(old_plan.clone())?,
+        plan(&["08:00"])
+    );
+    let file = data.join("browser.json");
+    fs::write(
+        &file,
+        r#"{"active":"local","localUrl":"http://127.0.0.1:9222","dockerUrl":"","schedule":{"enabled":true,"times":["08:00"],"through":"2026-12-19T07:00:00"}}"#,
+    )?;
+    let config = configuration(data)?;
+    assert_eq!(config.plan, plan(&["08:00"]));
+    let encoded = serde_json::to_value(config)?;
+    assert_eq!(encoded["plan"]["scope"], json!(["Articles", "post"]));
+    assert_eq!(
+        encoded["plan"]["post"],
+        json!({"enabled":false,"interval":1,"unit":"hours"})
+    );
+    assert_eq!(
+        serde_json::to_value(post_plan(3, PostIntervalUnit::Minutes))?,
+        json!({"enabled":true,"interval":3,"unit":"minutes"})
+    );
+    assert!(encoded["plan"].get("through").is_none());
+    assert!(encoded["plan"].get("post_through").is_none());
+
+    for invalid in [
+        json!(null),
+        json!(["articles"]),
+        json!(["Post"]),
+        json!(["other"]),
+    ] {
+        let mut request = old_plan.clone();
+        request["scope"] = invalid;
+        assert!(serde_json::from_value::<Plan>(request).is_err());
+    }
+    for invalid in [
+        json!(null),
+        json!({"enabled":true,"interval":1,"unit":"seconds"}),
+        json!({"enabled":true,"interval":1,"unit":"Hours"}),
+        json!({"enabled":true,"interval":-1,"unit":"hours"}),
+        json!({"enabled":true,"interval":1.5,"unit":"hours"}),
+        json!({"enabled":true,"interval":4294967296_u64,"unit":"hours"}),
+    ] {
+        let mut request = old_plan.clone();
+        request["post"] = invalid;
+        assert!(serde_json::from_value::<Plan>(request).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn save_requires_nonempty_scope_and_normalizes_it_even_when_disabled() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = Plan {
+        scope: vec![Post, Articles, Articles, Post],
+        ..Default::default()
+    };
+    set_plan(data, draft.clone(), at(19, 7, 0))?;
+    assert_eq!(configuration(data)?.plan.scope, [Articles, Post]);
+    let file = data.join("browser.json");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&file)?)?["schedule"]["scope"],
+        json!(["Articles", "post"])
+    );
+
+    for kind in [Articles, Post] {
+        draft.scope = vec![kind, kind];
+        set_plan(data, draft.clone(), at(19, 7, 0))?;
+        assert_eq!(configuration(data)?.plan.scope, [kind]);
+    }
+    let saved = fs::read(&file)?;
+    draft.scope.clear();
+    assert_eq!(
+        set_plan(data, draft, at(19, 7, 0)).unwrap_err().to_string(),
+        "请至少选择一种采集范围"
+    );
+    assert_eq!(fs::read(&file)?, saved);
+    Ok(())
+}
+
+#[test]
+fn validates_before_writing_and_keeps_previous_configuration() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    assert_eq!(configuration(data)?.plan, Plan::default());
+    tick_articles_at(data, at(19, 12, 0), |_| panic!("disabled"))?;
+    let file = data.join("browser.json");
+    assert!(!file.exists());
+    save(data, Settings::default(), plan(&["23:59", "00:00"]))?;
+    assert_eq!(configuration(data)?.plan, plan(&["00:00", "23:59"]));
+    let saved = fs::read(&file)?;
+    let mut changed = Settings {
+        local_url: "http://127.0.0.1:9512".into(),
+        ..Default::default()
+    };
+    for times in [
+        &[][..],
+        &[""],
+        &["8:00"],
+        &["24:00"],
+        &["09:60"],
+        &["10:00:01"],
+        &["12:30", "12:30"],
+    ] {
+        assert!(save(data, changed.clone(), plan(times)).is_err());
+        assert_eq!(fs::read(&file)?, saved);
+    }
+    for enabled in [false, true] {
+        let mut draft = plan(&["12:30"]);
+        draft.post.enabled = enabled;
+        draft.post.interval = 0;
+        assert_eq!(
+            save(data, changed.clone(), draft).unwrap_err().to_string(),
+            "短文定时间隔必须为正整数"
+        );
+        assert_eq!(fs::read(&file)?, saved);
+    }
+    changed.local_url = "http://example.com:9222".into();
+    assert!(save(data, changed, plan(&["12:30"])).is_err());
+    assert_eq!(fs::read(&file)?, saved);
+    fs::write(&file, "{")?;
+    assert!(tick_articles_at(data, at(20, 0, 0), |_| panic!("bad plan")).is_err());
+    assert_eq!(fs::read(&file)?, b"{");
+    Ok(())
+}
+
+#[test]
+fn combined_save_preserves_legacy_settings_and_latest_claim() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let file = data.join("browser.json");
+    fs::write(
+        &file,
+        r#"{"active":"docker","localUrl":"http://127.0.0.1:51837","dockerUrl":"http://127.0.0.1:19222"}"#,
+    )?;
+    assert_eq!(configuration(data)?.plan, Plan::default());
+    let legacy = data.join("schedule.json");
+    fs::write(
+        &legacy,
+        r#"{"enabled":true,"times":["08:00"],"through":"2026-12-19T07:00:00"}"#,
+    )?;
+    let mut draft = configuration(data)?;
+    assert_eq!(
+        draft.settings.active,
+        crate::models::browser::Browser::Docker
+    );
+    assert_eq!(draft.plan, plan(&["08:00"]));
+    tick_articles_at(data, at(19, 8, 0), |_| Ok(()))?;
+    draft.plan.scope = vec![Post];
+    draft.settings.local_url = "http://127.0.0.1:9512".into();
+    save_at(data, draft.settings.clone(), draft.plan, || {
+        local(at(19, 9, 0))
+    })?;
+    fs::write(legacy, "{")?;
+    assert_eq!(browser::load(data)?, draft.settings);
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 8, 0)));
+    tick_articles_at(data, at(19, 9, 1), |_| panic!("duplicate slot"))?;
+    let saved = fs::read(&file)?;
+    fs::remove_file(data.join("schedule.lock"))?;
+    fs::create_dir(data.join("schedule.lock"))?;
+    assert!(save(data, Settings::default(), Plan::default()).is_err());
+    assert_eq!(fs::read(&file)?, saved);
+    Ok(())
+}
+
+#[test]
+fn three_missed_times_coalesce_and_busy_or_repeated_ticks_do_not_lose_work() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let calls = Cell::new(0);
+    let run = |slot| {
+        let expected = if calls.get() == 0 {
+            at(19, 20, 0)
+        } else {
+            at(20, 8, 0)
+        };
+        assert_eq!(
+            slot,
+            expected
+                .and_local_timezone(Local)
+                .unwrap()
+                .timestamp_millis()
+        );
+        calls.set(calls.get() + 1);
+        Ok(())
+    };
+    let times = plan(&["08:00", "20:00"]);
+    set_plan(data, times.clone(), at(18, 9, 0))?;
+    tick_articles_at(data, at(18, 19, 59), run)?;
+    // A no-op save must not discard the outstanding 20:00, 08:00, 20:00 slots.
+    set_plan(data, plan(&["20:00", "08:00"]), at(19, 21, 0))?;
+    archive::with_job(|| tick_articles_at(data, at(19, 21, 0), run))?;
+    assert_eq!(calls.get(), 0);
+    tick_articles_at(data, at(20, 0, 1), run)?;
+    assert_eq!(calls.get(), 1);
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 20, 0)));
+    tick_articles_at(data, at(20, 0, 1), run)?;
+    tick_articles_at(data, at(19, 8, 1), run)?;
+    tick_articles_at(data, at(20, 7, 59), run)?;
+    assert_eq!(calls.get(), 1);
+    tick_articles_at(data, at(20, 8, 0), run)?;
+    assert_eq!(calls.get(), 2);
+    assert!(tick_articles_at(data, at(20, 20, 0), |_| Err("启动失败".into())).is_err());
+    tick_articles_at(data, at(20, 20, 1), run)?;
+    assert_eq!(calls.get(), 2);
+    Ok(())
+}
+
+#[test]
+fn changing_other_scope_keeps_the_unclaimed_slot_with_unsorted_legacy_times() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    fs::write(
+        data.join("schedule.json"),
+        r#"{"enabled":true,"times":["20:00","08:00"],"through":"2026-12-19T07:00:00"}"#,
+    )?;
+    let mut draft = configuration(data)?;
+    draft.plan.scope = vec![Articles];
+    save_at(data, draft.settings, draft.plan, || local(at(19, 9, 0)))?;
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 7, 0)));
+    let reached = Cell::new(false);
+    tick_articles_at(data, at(19, 9, 1), |slot| {
+        assert_eq!(
+            slot,
+            at(19, 8, 0)
+                .and_local_timezone(Local)
+                .unwrap()
+                .timestamp_millis()
+        );
+        reached.set(true);
+        Ok(())
+    })?;
+    assert!(reached.get());
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 8, 0)));
+    Ok(())
+}
+
+#[test]
+fn enabling_and_editing_are_not_retroactive_and_midnight_is_inclusive() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let times = plan(&["08:00", "20:00"]);
+    set_plan(data, times.clone(), at(20, 20, 0))?;
+    let disabled = Plan {
+        enabled: false,
+        ..times.clone()
+    };
+    set_plan(data, disabled.clone(), at(20, 21, 0))?;
+    assert_eq!(configuration(data)?.plan, disabled);
+    tick_articles_at(data, at(22, 12, 0), |_| panic!("disabled"))?;
+    set_plan(data, times, at(22, 12, 0))?;
+    tick_articles_at(data, at(22, 12, 0), |_| panic!("re-enabled"))?;
+    set_plan(data, plan(&["00:00", "13:00"]), at(22, 14, 0))?;
+    tick_articles_at(data, at(22, 14, 0), |_| panic!("edited"))?;
+    tick_articles_at(data, at(23, 0, 0), |_| Ok(()))?;
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(23, 0, 0)));
+    Ok(())
+}
+
+#[test]
+fn post_intervals_coalesce_from_persisted_boundaries_without_drift() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = Plan {
+        post: post_plan(2, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    let start = at(19, 7, 0) + TimeDelta::milliseconds(456);
+    let elapsed = |minutes| start + TimeDelta::minutes(minutes);
+    set_plan(data, draft.clone(), start)?;
+    assert!(slots(data, elapsed(2) - TimeDelta::milliseconds(1))?.is_empty());
+    assert_eq!(slots(data, elapsed(2))?, [slot(Post, elapsed(2))]);
+    assert_eq!(slots(data, elapsed(11))?, [slot(Post, elapsed(10))]);
+    assert_eq!(
+        browser::configuration(data)?.1.post_through,
+        Some(local(elapsed(10)).to_utc())
+    );
+    assert!(slots(data, elapsed(11))?.is_empty());
+    assert!(slots(data, elapsed(8))?.is_empty()); // Clock moved back.
+    assert!(slots(data, elapsed(12) - TimeDelta::milliseconds(1))?.is_empty());
+    assert_eq!(slots(data, elapsed(12))?, [slot(Post, elapsed(12))]);
+
+    draft.post = post_plan(u32::MAX, PostIntervalUnit::Hours);
+    set_plan(data, draft, elapsed(13))?;
+    assert!(slots(data, at(31, 0, 0))?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn shortening_post_interval_keeps_the_first_window_and_runs_once_when_due() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let due = at(19, 19, 0);
+    for saved in [at(19, 18, 30), due, at(19, 19, 1), at(19, 19, 30)] {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let mut draft = Plan {
+            post: post_plan(6, PostIntervalUnit::Hours),
+            ..Default::default()
+        };
+        set_plan(data, draft.clone(), at(19, 16, 0))?;
+        draft.post.interval = 3;
+        set_plan(data, draft, saved)?;
+        if saved < due {
+            assert!(slots(data, at(19, 18, 59))?.is_empty());
+        }
+        let tick = saved.max(due);
+        assert_eq!(slots(data, tick)?, [slot(Post, due)]);
+        assert!(slots(data, tick)?.is_empty());
+        assert_eq!(slots(data, at(19, 22, 0))?, [slot(Post, at(19, 22, 0))]);
+    }
+    Ok(())
+}
+
+#[test]
+fn post_interval_and_unit_edits_keep_the_last_slot_but_reenabling_restarts() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00"]);
+    set_plan(data, draft.clone(), at(19, 7, 0))?;
+    draft.post.enabled = true;
+    set_plan(data, draft.clone(), at(19, 8, 30))?;
+    assert_eq!(slots(data, at(19, 9, 29))?, [slot(Articles, at(19, 8, 0))]);
+    assert_eq!(slots(data, at(19, 9, 30))?, [slot(Post, at(19, 9, 30))]);
+
+    draft.post.interval = 2;
+    set_plan(data, draft.clone(), at(19, 10, 15))?;
+    assert!(slots(data, at(19, 11, 29))?.is_empty());
+    assert_eq!(slots(data, at(19, 11, 30))?, [slot(Post, at(19, 11, 30))]);
+
+    draft.post.unit = PostIntervalUnit::Minutes;
+    set_plan(data, draft.clone(), at(19, 11, 31))?;
+    assert!(slots(data, at(19, 11, 31))?.is_empty());
+    draft.times = vec!["15:00".into()];
+    set_plan(data, draft.clone(), at(19, 11, 32))?;
+    assert_eq!(slots(data, at(19, 11, 32))?, [slot(Post, at(19, 11, 32))]);
+
+    draft.post.enabled = false;
+    set_plan(data, draft.clone(), at(19, 14, 19))?;
+    assert_eq!(configuration(data)?.plan.post, draft.post);
+    assert!(slots(data, at(19, 14, 25))?.is_empty());
+    draft.post.enabled = true;
+    set_plan(data, draft, at(19, 14, 25))?;
+    assert!(slots(data, at(19, 14, 26))?.is_empty());
+    assert_eq!(slots(data, at(19, 14, 27))?, [slot(Post, at(19, 14, 27))]);
+    Ok(())
+}
+
+#[test]
+fn each_scope_exclusion_suppresses_only_its_clock_and_reselection_does_not_backfill(
+) -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00", "08:20"]);
+    draft.post = post_plan(15, PostIntervalUnit::Minutes);
+    set_plan(data, draft.clone(), at(19, 7, 50))?;
+
+    draft.scope = vec![Post];
+    set_plan(data, draft.clone(), at(19, 7, 55))?;
+    assert_eq!(configuration(data)?.plan, draft);
+    assert!(slots(data, at(19, 8, 3))?.is_empty());
+    draft.scope = vec![Articles, Post];
+    set_plan(data, draft.clone(), at(19, 8, 5))?;
+    assert_eq!(slots(data, at(19, 8, 5))?, [slot(Post, at(19, 8, 5))]);
+
+    draft.scope = vec![Articles];
+    set_plan(data, draft.clone(), at(19, 8, 10))?;
+    assert_eq!(configuration(data)?.plan, draft);
+    assert_eq!(slots(data, at(19, 8, 20))?, [slot(Articles, at(19, 8, 20))]);
+    draft.scope = vec![Articles, Post];
+    set_plan(data, draft, at(19, 8, 25))?;
+    assert!(slots(data, at(19, 8, 39))?.is_empty());
+    assert_eq!(slots(data, at(19, 8, 40))?, [slot(Post, at(19, 8, 40))]);
+    Ok(())
+}
+
+#[test]
+fn invalid_article_clock_does_not_block_due_posts() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00"]);
+    draft.post = post_plan(10, PostIntervalUnit::Minutes);
+    set_plan(data, draft, at(19, 7, 50))?;
+    browser::update_schedule(data, |_, current| {
+        current.through = None;
+        Ok(true)
+    })?;
+    let now = at(19, 8, 0);
+    let error = tick_articles_at(data, now, |_| panic!("invalid clock")).unwrap_err();
+    assert!(error.to_string().contains("缺少起始时间"));
+    assert!(claim_posts(data, || local(now).to_utc())?.is_some());
+    Ok(())
+}
+
+#[test]
+fn posts_can_start_during_article_work_and_articles_can_start_during_posts() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00", "08:10"]);
+    draft.post = post_plan(10, PostIntervalUnit::Minutes);
+    let start = at(19, 7, 50);
+    let now = at(19, 8, 0);
+    set_plan(data, draft, start)?;
+    account::follow(data, "https://x.com/one", "", "")?;
+    // The article callback holds the actual job lock, as it would during a pause.
+    let error = tick_articles_at(data, now, |_| {
+        assert!(claim_posts(data, || local(now).to_utc())?.is_some());
+        Err("长文启动失败".into())
+    })
+    .unwrap_err();
+    assert_eq!(error.to_string(), "长文启动失败");
+    assert!(claim_posts(data, || local(now).to_utc())?.is_none());
+    let tasks = short_post::history(data, false)?;
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].from_ms, local(start).timestamp_millis());
+    assert_eq!(tasks[0].to_ms, local(now).timestamp_millis());
+    assert_eq!(short_post::details(data, tasks[0].id)?[0].handle, "one");
+    let started = Cell::new(false);
+    tick_articles_at(data, at(19, 8, 10), |_| {
+        started.set(true);
+        Ok(())
+    })?;
+    assert!(started.get());
+    // An interrupted first run still anchors the next request at activation.
+    short_post::recover(data)?;
+    assert!(claim_posts(data, || local(at(19, 8, 37)).to_utc())?.is_some());
+    let latest = &short_post::history(data, false)?[0];
+    assert_eq!(latest.to_ms, local(at(19, 8, 30)).timestamp_millis());
+    assert_eq!(
+        short_post::details(data, latest.id)?[0].from_ms,
+        local(start).timestamp_millis()
+    );
+    Ok(())
+}
+
+#[test]
+fn failed_post_finalization_cannot_leave_an_old_task_running_after_next_tick() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let draft = Plan {
+        post: post_plan(10, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    set_plan(data, draft, at(19, 7, 50))?;
+    let db = crate::db::open(data)?;
+    for (minute, blocked) in [(0, "NEW.status='success'"), (10, "1")] {
+        let task = claim_posts(data, || local(at(19, 8, minute)).to_utc())?.unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER fail_finish BEFORE UPDATE ON short_post_tasks
+            WHEN {blocked} BEGIN SELECT RAISE(ABORT,'test failure'); END;"
+        ))?;
+        assert!(block_on(short_post::execute(data, task, || {})).is_err());
+        db.execute_batch("DROP TRIGGER fail_finish;")?;
+        if minute == 0 {
+            assert_eq!(
+                short_post::history(data, true)?[0].status,
+                crate::models::batch::TaskStatus::Interrupted
+            );
+        }
+    }
+    let task = claim_posts(data, || local(at(19, 8, 20)).to_utc())?.unwrap();
+    block_on(short_post::execute(data, task, || {}))?;
+    let rows = short_post::history(data, false)?;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].status, crate::models::batch::TaskStatus::Success);
+    assert!(rows[1..]
+        .iter()
+        .all(|row| row.status == crate::models::batch::TaskStatus::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn post_scope_is_rechecked_before_claiming() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00"]);
+    draft.post = post_plan(10, PostIntervalUnit::Minutes);
+    set_plan(data, draft.clone(), at(19, 7, 50))?;
+    let first = Cell::new(true);
+    let task = claim_posts(data, || {
+        if first.replace(false) {
+            let mut updated = draft.clone();
+            updated.scope = vec![Articles];
+            set_plan(data, updated, at(19, 8, 0)).unwrap();
+        }
+        local(at(19, 8, 0)).to_utc()
+    })?;
+    assert!(task.is_none());
+    assert_eq!(
+        browser::configuration(data)?.1.post_through,
+        Some(local(at(19, 7, 50)).to_utc())
+    );
+    Ok(())
+}
+
+#[test]
+fn short_post_progress_never_replaces_article_events_or_history() -> ImportResult<()> {
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/one", "", "")?;
+    let listener = archive::mock_browser(data)?;
+    let mut draft = plan(&["08:10", "08:20"]);
+    draft.post = post_plan(5, PostIntervalUnit::Minutes);
+    set_plan(data, draft, at(19, 8, 3))?;
+    let batch = archive::Batch::default();
+    let (send, events) = mpsc::channel();
+    batch.watch(move |event| send.send(event).unwrap());
+    let dispatch = |now| -> ImportResult<Vec<Vec<String>>> {
+        articles_at(
+            data,
+            || local(now),
+            |run| {
+                block_on(async {
+                    tokio::time::timeout(Duration::from_secs(5), batch.scheduled(data, None, run))
+                        .await?
+                })
+            },
+        )?;
+        let mut starts = Vec::new();
+        let mut finished = 0;
+        for event in events.try_iter() {
+            match event {
+                Event::Start {
+                    trigger: Trigger::Scheduled,
+                    handles,
+                    ..
+                } => starts.push(handles),
+                Event::Finished { summary } => {
+                    assert!(!summary.stopped && summary.failed == 0);
+                    finished += 1;
+                }
+                _ => (),
+            }
+        }
+        assert_eq!(finished, starts.len());
+        Ok(starts)
+    };
+    assert!(dispatch(at(19, 8, 8))?.is_empty());
+    assert!(archive::history::list(data)?.records.is_empty());
+
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            archive::serve_tab(
+                &listener,
+                "https://x.com/one/articles",
+                json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0}),
+            );
+        }
+    });
+    assert_eq!(dispatch(at(19, 8, 10))?, [vec!["one"]]);
+    assert_eq!(dispatch(at(19, 8, 20))?, [vec!["one"]]);
+    batch.posts_changed(None);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(Event::PostsChanged { error: None })
+    ));
+    server.join().unwrap();
+    assert_eq!(archive::history::list(data)?.records.len(), 2);
+    let (send, replay) = mpsc::channel();
+    batch.watch(move |event| send.send(event).unwrap());
+    let replay: Vec<_> = replay.try_iter().collect();
+    assert!(matches!(replay.first(), Some(Event::Start { handles, .. }) if handles == &["one"]));
+    assert!(matches!(replay.last(), Some(Event::Finished { .. })));
+    Ok(())
+}
+
+#[test]
+fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> ImportResult<()> {
+    use crate::models::{batch::TaskStatus, short_post::TaskTrigger};
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/one", "", "")?;
+    let plan = Plan {
+        post: post_plan(10, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    let start = at(19, 7, 50);
+    let due = local(at(19, 8, 0)).to_utc();
+    set_plan(data, plan, start)?;
+    let due_ms = due.timestamp_millis();
+    let manual =
+        short_post::prepare_authors(data, Some(&["one".into()]), due_ms..=due_ms + 60_000)?;
+    assert!(claim_posts(data, || due)?.is_none());
+    short_post::recover(data)?;
+    let tasks = short_post::history(data, false)?;
+    assert_eq!(
+        (tasks.len(), tasks[0].status, tasks[0].trigger),
+        (1, TaskStatus::Running, TaskTrigger::Manual)
+    );
+    assert_eq!(
+        browser::configuration(data)?.1.post_through,
+        Some(local(start).to_utc())
+    );
+    drop(manual);
+    let scheduled = claim_posts(data, || due)?.unwrap();
+    assert_eq!(browser::configuration(data)?.1.post_through, Some(due));
+    let tasks = short_post::history(data, false)?;
+    assert_eq!(
+        (tasks[0].status, tasks[0].trigger),
+        (TaskStatus::Running, TaskTrigger::Scheduled)
+    );
+    assert_eq!(
+        (tasks[1].status, tasks[1].trigger),
+        (TaskStatus::Interrupted, TaskTrigger::Manual)
+    );
+    assert_eq!(
+        short_post::details(data, tasks[0].id)?[0].from_ms,
+        local(start).timestamp_millis()
+    );
+    drop(scheduled);
+    Ok(())
+}

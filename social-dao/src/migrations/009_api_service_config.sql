@@ -1,0 +1,13 @@
+BEGIN IMMEDIATE;
+
+CREATE TABLE api_service_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    host TEXT NOT NULL DEFAULT '0.0.0.0',
+    port INTEGER NOT NULL DEFAULT 18321 CHECK (port BETWEEN 1024 AND 65535),
+    token TEXT NOT NULL DEFAULT '',
+    updated_ms INTEGER NOT NULL
+) STRICT;
+
+PRAGMA user_version = 9;
+COMMIT;

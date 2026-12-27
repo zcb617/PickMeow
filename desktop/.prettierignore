@@ -1,0 +1,10 @@
+dist/
+node_modules/
+src-tauri/
+resources/linux/.web-*/
+resources/linux/web/
+.local/
+package-lock.json
+src/api/generated/
+docs/
+*.md

@@ -1,0 +1,13 @@
+[package]
+name = "social-api"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+social-model.workspace = true
+social-service.workspace = true
+social-dto.workspace = true
+
+[dev-dependencies]
+social-service = { workspace = true, features = ["test-support"] }

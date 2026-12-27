@@ -1,0 +1,888 @@
+pub(crate) use social_dto::contracts;
+
+use self::contracts::about::AboutInfo;
+use self::contracts::{
+    ApiResponse, ArticleDto, ArticleRow, ArticleVersionDto, BatchAttempt, BatchEvent, BatchHistory,
+    BatchMediaProgress, BatchMediaResult, CommandResult, FollowDto, ImportProgress, ImportReport,
+    JsInteger, MediaRepairDto, MetricHistory, PostAuthorRecordDto, PostTaskDto, RepairProgressDto,
+    ResyncResultDto, SearchHitDto, ShortPostDto,
+};
+use crate::{
+    models::{
+        account::Profile,
+        archive::Account,
+        batch,
+        browser::Settings,
+        schedule::{CollectionSettings, Plan},
+        ImportResult,
+    },
+    services::{
+        account, archive, browser, collection, harness as agents, schedule, short_post, startup,
+        sync_settings, window,
+    },
+};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+use tauri::{
+    ipc::{Channel, Response},
+    AppHandle, Manager,
+};
+use tauri_plugin_dialog::DialogExt;
+
+pub(crate) struct DataRoot(pub PathBuf);
+
+use self::contracts::api::{
+    ApiServiceStateDto, HarnessBatchResultDto, HarnessItemDto, HarnessOverviewDto,
+    HarnessSyncRequest, SaveApiServiceRequest,
+};
+use self::contracts::article_video::ArticleVideoPlaybackDto;
+use self::contracts::collection::{CollectRequest, CollectResult, CollectionProgress};
+use self::contracts::startup::{StartupStateDto, UpdateStartupRequest};
+use self::contracts::sync_settings::SyncSettingsDto;
+use self::contracts::window::{UpdateWindowSettingsRequest, WindowSettingsDto};
+use crate::models::{api::ApiServiceRuntime, harness::HarnessEnv};
+use crate::models::{runtime::RuntimeConfig, startup::StartupEnv};
+use social_api::{ApiServerHandle, ArticleVideoServer};
+
+#[derive(Default)]
+pub(crate) struct WindowClosePolicy {
+    pub close_to_tray: std::sync::Arc<AtomicBool>,
+    // 保证并发请求的落盘顺序和进程内生效顺序相同。
+    pub save_lock: std::sync::Mutex<()>,
+}
+
+#[tauri::command]
+pub fn about_info() -> CommandResult<AboutInfo> {
+    let revision = env!("SOCIAL_BUILD_REVISION");
+    Ok(ApiResponse::success(AboutInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        revision: (!revision.is_empty()).then_some(revision),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        development: !RuntimeConfig::is_release(),
+    }))
+}
+
+#[tauri::command]
+pub async fn open_project_home() -> CommandResult<()> {
+    const ERROR: &str = "无法在系统浏览器中打开 GitHub 项目";
+    let opened = tauri::async_runtime::spawn_blocking(browser::open_project_home)
+        .await
+        .map_err(|_| ERROR)?;
+    ApiResponse::from_result(opened.map_err(|_| ERROR))
+}
+
+#[tauri::command]
+pub async fn window_settings(data: tauri::State<'_, DataRoot>) -> CommandResult<WindowSettingsDto> {
+    ApiResponse::from_result(window::load(&data.0).map(Into::into))
+}
+
+#[tauri::command]
+pub async fn update_window_settings(
+    data: tauri::State<'_, DataRoot>,
+    policy: tauri::State<'_, WindowClosePolicy>,
+    request: UpdateWindowSettingsRequest,
+) -> CommandResult<WindowSettingsDto> {
+    let _guard = policy.save_lock.lock().map_err(|_| "窗口设置保存锁异常")?;
+    let saved = window::save(&data.0, request.into())?;
+    policy
+        .close_to_tray
+        .store(saved.close_to_tray, Ordering::Release);
+    Ok(ApiResponse::success(saved.into()))
+}
+
+#[tauri::command]
+pub async fn sync_settings(data: tauri::State<'_, DataRoot>) -> CommandResult<SyncSettingsDto> {
+    ApiResponse::from_result(
+        sync_settings::load(&data.0)
+            .map(Into::into)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+#[tauri::command]
+pub async fn update_sync_settings(
+    data: tauri::State<'_, DataRoot>,
+    request: SyncSettingsDto,
+) -> CommandResult<SyncSettingsDto> {
+    ApiResponse::from_result(
+        sync_settings::save(&data.0, request.into())
+            .map(Into::into)
+            .map_err(|e| e.to_string()),
+    )
+}
+
+#[tauri::command]
+pub async fn startup_settings<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<StartupStateDto> {
+    ApiResponse::from_result(
+        startup::state(&app.state::<StartupEnv>(), RuntimeConfig::get()).map(Into::into),
+    )
+}
+
+#[tauri::command]
+pub async fn update_startup_settings<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    request: UpdateStartupRequest,
+) -> CommandResult<StartupStateDto> {
+    ApiResponse::from_result(
+        startup::update(
+            &app.state::<StartupEnv>(),
+            RuntimeConfig::get(),
+            request.into(),
+        )
+        .map(Into::into),
+    )
+}
+
+#[tauri::command]
+pub async fn api_service_state(
+    server: tauri::State<'_, ApiServerHandle>,
+) -> CommandResult<ApiServiceStateDto> {
+    Ok(ApiResponse::success(server.state().await.into()))
+}
+#[tauri::command]
+pub async fn save_api_service_settings(
+    server: tauri::State<'_, ApiServerHandle>,
+    request: SaveApiServiceRequest,
+) -> CommandResult<ApiServiceStateDto> {
+    ApiResponse::from_result(server.save(request.into()).await.map(Into::into))
+}
+
+async fn harness_job<T: Send + 'static>(
+    app: AppHandle<impl tauri::Runtime>,
+    job: impl FnOnce(&Path, &HarnessEnv) -> Result<T, String> + Send + 'static,
+) -> CommandResult<T> {
+    let env = app.state::<HarnessEnv>().inner().clone();
+    ApiResponse::from_result(background(app, move |data| job(data, &env).map_err(Into::into)).await)
+}
+#[tauri::command]
+pub async fn harness_status<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<HarnessOverviewDto> {
+    let running = matches!(
+        app.state::<ApiServerHandle>().state().await.1,
+        ApiServiceRuntime::Running(_)
+    );
+    harness_job(app, move |data, env| {
+        agents::inspect_all(data, env, running).map(Into::into)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn sync_harness<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    harness: HarnessSyncRequest,
+) -> CommandResult<HarnessItemDto> {
+    harness_job(app, move |data, env| {
+        agents::sync_one(data, env, harness).map(Into::into)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn sync_all_harnesses<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<HarnessBatchResultDto> {
+    harness_job(app, |data, env| {
+        agents::sync_all_installed(data, env).map(Into::into)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn remove_harness<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    harness: HarnessSyncRequest,
+) -> CommandResult<HarnessItemDto> {
+    harness_job(app, move |data, env| {
+        agents::remove_one(data, env, harness).map(Into::into)
+    })
+    .await
+}
+
+async fn background<T: Send + 'static>(
+    app: AppHandle<impl tauri::Runtime>,
+    task: impl FnOnce(&Path) -> ImportResult<T> + Send + 'static,
+) -> Result<T, String> {
+    let data = app.state::<DataRoot>().0.clone();
+    tauri::async_runtime::spawn_blocking(move || task(&data))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+fn send_projected<E, P>(
+    channel: &Channel<P>,
+    event: E,
+    invalid: &Cell<Option<&'static str>>,
+) -> bool
+where
+    P: TryFrom<E, Error = &'static str> + serde::Serialize,
+{
+    match P::try_from(event) {
+        Ok(payload) => channel.send(payload).is_ok(),
+        Err(reason) => {
+            // A projection error is not a stop request or a disconnected listener.
+            invalid.set(Some(reason));
+            true
+        }
+    }
+}
+
+fn finish_projected_job<T>(
+    result: Result<T, &'static str>,
+    invalid: Cell<Option<&'static str>>,
+) -> ImportResult<T> {
+    match (result, invalid.into_inner()) {
+        (Ok(value), None) => Ok(value),
+        (Err(reason), _) | (Ok(_), Some(reason)) => Err(format!(
+            "任务已结束，但进度或结果无法显示：{reason}。请刷新核对，勿重复执行"
+        )
+        .into()),
+    }
+}
+
+#[tauri::command]
+pub async fn browser_settings<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Settings> {
+    ApiResponse::from_result(background(app, browser::load).await)
+}
+
+#[tauri::command]
+pub async fn collection_settings<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<CollectionSettings> {
+    ApiResponse::from_result(background(app, schedule::configuration).await)
+}
+
+async fn archive_job<T: Send + 'static>(
+    app: AppHandle<impl tauri::Runtime>,
+    task: impl FnOnce(&Path) -> ImportResult<T> + Send + 'static,
+) -> Result<T, String> {
+    background(app, move |data| archive::with_job(|| task(data))).await
+}
+
+#[tauri::command]
+pub async fn collection_accounts<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<Vec<Account>> {
+    ApiResponse::from_result(background(app, account::accounts).await)
+}
+
+#[tauri::command]
+pub async fn list_follows<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Vec<FollowDto>> {
+    ApiResponse::from_result(
+        background(app, account::list)
+            .await?
+            .into_iter()
+            .map(|follow| FollowDto::try_from(follow).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub fn parse_profile(url: String) -> CommandResult<Profile> {
+    ApiResponse::from_result(account::parse_profile(&url).map_err(|e| e.to_string()))
+}
+
+#[tauri::command]
+pub async fn follow<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    url: String,
+    name: String,
+    notes: String,
+) -> CommandResult<JsInteger> {
+    let id = background(app, move |data| account::follow(data, &url, &name, &notes)).await?;
+    ApiResponse::from_result(
+        JsInteger::try_from(id)
+            .map_err(|e| format!("已添加关注，{e}。请刷新关注列表核对，勿重复添加")),
+    )
+}
+
+#[tauri::command]
+pub async fn edit_follow<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+    name: String,
+    notes: String,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            account::edit(data, id.get(), &name, &notes)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn unfollow<R: tauri::Runtime>(app: AppHandle<R>, id: JsInteger) -> CommandResult<()> {
+    ApiResponse::from_result(background(app, move |data| account::unfollow(data, id.get())).await)
+}
+
+#[tauri::command]
+pub async fn set_collection_enabled<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+    enabled: bool,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            account::set_collection_enabled(data, id.get(), enabled)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn open_profile<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| account::open_profile(data, id.get())).await,
+    )
+}
+
+#[tauri::command]
+pub async fn save_collection_settings<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    settings: Settings,
+    plan: Plan,
+) -> CommandResult<()> {
+    ApiResponse::from_result(background(app, move |dir| schedule::save(dir, settings, plan)).await)
+}
+
+#[tauri::command]
+pub fn watch_batch<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    progress: Channel<BatchEvent>,
+) -> CommandResult<()> {
+    app.state::<archive::Batch>().watch(move |event| {
+        let payload =
+            BatchEvent::try_from(event).unwrap_or_else(|reason| BatchEvent::ProgressError {
+                message: format!("采集进度无法显示：{reason}，请刷新任务历史核对"),
+            });
+        // Closing the observing window must not cancel background collection.
+        let _ = progress.send(payload);
+    });
+    Ok(ApiResponse::success(()))
+}
+
+#[tauri::command]
+pub fn control_batch(
+    batch: tauri::State<'_, archive::Batch>,
+    action: batch::Control,
+) -> CommandResult<()> {
+    batch.control(action);
+    Ok(ApiResponse::success(()))
+}
+
+#[tauri::command]
+pub async fn batch_history<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<BatchHistory> {
+    let history = background(app, archive::history::task_history).await?;
+    ApiResponse::from_result(history.try_into().map_err(String::from))
+}
+
+#[tauri::command]
+pub async fn short_post_history<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    latest_only: bool,
+) -> CommandResult<Vec<PostTaskDto>> {
+    let tasks = background(app, move |data| short_post::history(data, latest_only)).await?;
+    ApiResponse::from_result(
+        tasks
+            .into_iter()
+            .map(|t| PostTaskDto::try_from(t).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn short_post_details<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+) -> CommandResult<Vec<PostAuthorRecordDto>> {
+    let authors = background(app, move |data| short_post::details(data, id.get())).await?;
+    ApiResponse::from_result(
+        authors
+            .into_iter()
+            .map(|a| PostAuthorRecordDto::try_from(a).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn batch_details<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+) -> CommandResult<Vec<BatchAttempt>> {
+    let attempts = background(app, move |data| archive::history::details(data, id.get())).await?;
+    ApiResponse::from_result(
+        attempts
+            .into_iter()
+            .map(|a| BatchAttempt::try_from(a).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn batch_screenshot<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+    sequence: JsInteger,
+    index: JsInteger,
+) -> Result<Response, String> {
+    let (sequence, index) = (sequence.index()?, index.index()?);
+    background(app, move |data| {
+        archive::history::screenshot(data, id.get(), sequence, index)
+    })
+    .await
+    .map(Response::new)
+}
+
+#[tauri::command]
+pub async fn collect_batch<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    retry: bool,
+    source: Option<JsInteger>,
+) -> CommandResult<()> {
+    let port = port_file(&app);
+    ApiResponse::from_result(
+        archive_job(app.clone(), move |data| {
+            let batch = app.state::<archive::Batch>();
+            let trigger = if retry {
+                batch::Trigger::Retry
+            } else {
+                batch::Trigger::Manual
+            };
+            tauri::async_runtime::block_on(batch.execute_from(
+                data,
+                port.as_deref(),
+                trigger,
+                source.map(JsInteger::get),
+            ))
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn repair_batch_media<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+    progress: Channel<BatchMediaProgress>,
+) -> CommandResult<BatchMediaResult> {
+    let port = port_file(&app);
+    ApiResponse::from_result(
+        archive_job(app, move |data| {
+            let invalid = Cell::new(None);
+            let result = tauri::async_runtime::block_on(archive::repair_batch_media(
+                data,
+                port.as_deref(),
+                id.get(),
+                |event| {
+                    send_projected(&progress, event, &invalid);
+                },
+            ))?;
+            finish_projected_job(result.try_into(), invalid)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn metric_history<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<MetricHistory> {
+    let history = background(app, move |data| archive::metrics::history(data, &id)).await?;
+    ApiResponse::from_result(history.try_into().map_err(String::from))
+}
+
+#[tauri::command]
+pub async fn sync_metrics<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<MetricHistory> {
+    let port = port_file(&app);
+    let history = archive_job(app, move |data| {
+        tauri::async_runtime::block_on(archive::metrics::sync_one(data, port.as_deref(), &id))
+    })
+    .await?;
+    ApiResponse::from_result(
+        history
+            .try_into()
+            .map_err(|e| format!("互动已同步，{e}。请刷新历史核对，勿重复同步")),
+    )
+}
+
+#[tauri::command]
+pub async fn repair_media<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    progress: Channel<RepairProgressDto>,
+) -> CommandResult<MediaRepairDto> {
+    let port = port_file(&app);
+    ApiResponse::from_result(
+        archive_job(app, move |data| {
+            let invalid = Cell::new(None);
+            let result = tauri::async_runtime::block_on(archive::repair_media(
+                data,
+                port.as_deref(),
+                &id,
+                |event| {
+                    send_projected(&progress, event, &invalid);
+                },
+            ))?;
+            finish_projected_job(result.try_into(), invalid)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub fn stop_author() -> CommandResult<()> {
+    archive::stop_author();
+    Ok(ApiResponse::success(()))
+}
+
+#[tauri::command]
+pub async fn collect_content<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    request: CollectRequest,
+    progress: Channel<CollectionProgress>,
+) -> CommandResult<CollectResult> {
+    let port = port_file(&app);
+    ApiResponse::from_result(
+        background(app.clone(), move |data| {
+            let batch = app.state::<archive::Batch>();
+            let source = app
+                .try_state::<collection::CollectionSource>()
+                .map(|source| source.inner().clone())
+                .unwrap_or_default();
+            let invalid = Cell::new(None);
+            let result = tauri::async_runtime::block_on(collection::run(
+                data,
+                port.as_deref(),
+                &batch,
+                collection::Job::Manual(request.into(), source),
+                |p| send_projected(&progress, p, &invalid),
+            ))?
+            .ok_or("未返回手动采集结果")?;
+            finish_projected_job(result.try_into(), invalid)
+        })
+        .await,
+    )
+}
+
+#[cfg(test)]
+pub(crate) struct ImportFolderSelection(pub Option<PathBuf>);
+
+fn pick_import_folder<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<tauri_plugin_dialog::FilePath> {
+    #[cfg(test)]
+    if let Some(selection) = window.try_state::<ImportFolderSelection>() {
+        return selection.0.clone().map(tauri_plugin_dialog::FilePath::Path);
+    }
+    window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("选择 X 归档目录（采集数据 / X）")
+        .blocking_pick_folder()
+}
+
+#[tauri::command]
+pub async fn import_archive<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    progress: Channel<ImportProgress>,
+) -> CommandResult<Option<ImportReport>> {
+    ApiResponse::from_result(
+        archive_job(window.app_handle().clone(), move |data| {
+            let Some(folder) = pick_import_folder(&window) else {
+                return Ok(None);
+            };
+            let invalid = Cell::new(None);
+            let report = archive::run(data, &folder.into_path()?, |p| {
+                send_projected(&progress, p, &invalid);
+            })?;
+            finish_projected_job(report.try_into().map(Some), invalid)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn list_articles<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Vec<ArticleRow>> {
+    ApiResponse::from_result(
+        background(app, archive::list)
+            .await?
+            .into_iter()
+            .map(|row| ArticleRow::try_from(row).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn list_short_posts<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<Vec<ShortPostDto>> {
+    ApiResponse::from_result(
+        background(app, short_post::list_posts)
+            .await?
+            .into_iter()
+            .map(|post| ShortPostDto::try_from(post).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn get_short_post_media<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    depth: u32,
+    position: u32,
+    preview: bool,
+) -> Result<Response, String> {
+    let data = app.state::<DataRoot>().0.clone();
+    short_post::read_media(data, id, depth, position, preview)
+        .await
+        .map(Response::new)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn search_articles<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    query: String,
+) -> CommandResult<Vec<SearchHitDto>> {
+    ApiResponse::from_result(
+        background(app, move |data| archive::search(data, &query))
+            .await?
+            .into_iter()
+            .map(|hit| SearchHitDto::try_from(hit).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn set_favorite<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    enabled: bool,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| archive::set_favorite(data, &id, enabled)).await,
+    )
+}
+
+#[tauri::command]
+pub async fn open_source<R: tauri::Runtime>(app: AppHandle<R>, id: String) -> CommandResult<()> {
+    ApiResponse::from_result(background(app, move |data| archive::open_source(data, &id)).await)
+}
+
+#[tauri::command]
+pub async fn get_article<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<ArticleDto> {
+    ApiResponse::from_result(
+        background(app, move |data| archive::detail(data, &id))
+            .await?
+            .try_into()
+            .map_err(String::from),
+    )
+}
+
+#[tauri::command]
+pub async fn get_cover<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        Ok(Response::new(
+            archive::cover(data, &id)?.unwrap_or_default(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_media<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    position: JsInteger,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        Ok(Response::new(archive::media(data, &id, position.get())?))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn article_versions<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<Vec<ArticleVersionDto>> {
+    ApiResponse::from_result(
+        background(app, move |data| archive::versions(data, &id))
+            .await?
+            .into_iter()
+            .map(|version| ArticleVersionDto::try_from(version).map_err(String::from))
+            .collect::<Result<_, _>>(),
+    )
+}
+
+#[tauri::command]
+pub async fn get_article_version<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: JsInteger,
+) -> CommandResult<ArticleDto> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            archive::version_detail(data, &id, version_id.get())
+        })
+        .await?
+        .try_into()
+        .map_err(String::from),
+    )
+}
+
+#[tauri::command]
+pub async fn get_version_cover<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: JsInteger,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        Ok(Response::new(
+            archive::version_cover(data, &id, version_id.get())?.unwrap_or_default(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_version_media<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: JsInteger,
+    position: JsInteger,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        Ok(Response::new(archive::version_media(
+            data,
+            &id,
+            version_id.get(),
+            position.get(),
+        )?))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn start_article_video<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: Option<JsInteger>,
+    position: JsInteger,
+) -> CommandResult<ArticleVideoPlaybackDto> {
+    let Some(server) = app.try_state::<ArticleVideoServer>() else {
+        return Err(ApiResponse::error(500, "本地视频播放服务不可用"));
+    };
+    let data = app.state::<DataRoot>().0.clone();
+    ApiResponse::from_result(
+        server
+            .playback()
+            .start(data, id, version_id.map(JsInteger::get), position.get())
+            .await
+            .map(|playback_id| ArticleVideoPlaybackDto {
+                url: server.url(&playback_id),
+                playback_id,
+            })
+            .map_err(|error| error.to_string()),
+    )
+}
+
+#[tauri::command]
+pub async fn stop_article_video<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    playback_id: String,
+) -> CommandResult<()> {
+    if let Some(server) = app.try_state::<ArticleVideoServer>() {
+        server.playback().stop(&playback_id);
+    }
+    Ok(ApiResponse::success(()))
+}
+
+#[tauri::command]
+pub async fn get_article_video_poster<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: Option<JsInteger>,
+    position: JsInteger,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        archive::video_poster(data, &id, version_id.map(JsInteger::get), position.get())
+            .map(Response::new)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_article_video<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+    version_id: Option<JsInteger>,
+    position: JsInteger,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            archive::open_video(data, &id, version_id.map(JsInteger::get), position.get())
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn resync_article<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<ResyncResultDto> {
+    let port = port_file(&app);
+    let result = archive_job(app, move |data| {
+        tauri::async_runtime::block_on(archive::resync_article(data, port.as_deref(), &id))
+    })
+    .await?;
+    ApiResponse::from_result(
+        result
+            .try_into()
+            .map_err(|e| format!("重新同步已保存，{e}。请刷新文章核对，勿重复同步")),
+    )
+}
+
+pub(crate) fn port_file(app: &AppHandle<impl tauri::Runtime>) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let dir = app
+        .path()
+        .local_data_dir()
+        .ok()?
+        .join("Google/Chrome/User Data");
+    #[cfg(target_os = "macos")]
+    let dir = app.path().config_dir().ok()?.join("Google/Chrome");
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let dir = app.path().config_dir().ok()?.join("google-chrome");
+    Some(dir.join("DevToolsActivePort"))
+}
+
+#[tauri::command]
+pub async fn test_browser<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    settings: Settings,
+) -> CommandResult<String> {
+    ApiResponse::from_result(browser::test(settings, port_file(&app).as_deref()).await)
+}

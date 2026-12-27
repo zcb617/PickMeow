@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=拾喵 (开发版)
+NoDisplay=true
+StartupWMClass=@APP_ID@
+Icon=@ICON@
+Path=@DESKTOP_DIR@
+Exec=env @LAUNCH_PATH@ npm run tauri dev

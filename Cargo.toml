@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["social-api", "social-common", "social-model", "social-dto", "social-dao", "social-service", "desktop/src-tauri", "tools/arch-check"]
+
+[workspace.dependencies]
+social-api = { path = "social-api" }
+social-common = { path = "social-common" }
+social-model = { path = "social-model" }
+social-dto = { path = "social-dto" }
+social-dao = { path = "social-dao" }
+social-service = { path = "social-service" }
+
+[profile.dev]
+debug = 0

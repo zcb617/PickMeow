@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=拾喵
+Exec=social-desktop --runtime=release
+Icon=social-desktop
+StartupWMClass=social-desktop
+Terminal=false
+Categories=Office;

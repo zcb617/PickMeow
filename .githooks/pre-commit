@@ -1,0 +1,101 @@
+#!/bin/sh
+set -eu
+
+# Git starts pre-commit at the worktree root with the index for this commit.
+# Check staged hook contents even in mixed commits. Keep Git errors out of pipelines.
+check_hooks() (
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    git diff --cached --name-only --no-renames --diff-filter=AMT -z -- \
+        .githooks/ ':(exclude,glob).githooks/**/*.md' > "$tmp/paths"
+    xargs -0 -r sh -ec '
+        script=$1
+        shift
+        for path do
+            printf "pre-commit: sh -n %s\n" "$path"
+            git show ":$path" > "$script"
+            sh -n "$script"
+        done
+    ' sh "$tmp/script" < "$tmp/paths"
+)
+check_hooks
+
+# Treat moves across the boundary as delete + add. Never mistake a Git error for a skip.
+if git diff --cached --quiet --no-renames -- \
+    ':(glob)social-api/src/**/*.rs' \
+    ':(glob)social-common/src/**/*.rs' \
+    ':(glob)social-model/src/**/*.rs' \
+    ':(glob)social-dto/src/**/*.rs' \
+    ':(glob)social-dao/src/**/*.rs' ':(glob)social-dao/src/migrations/**/*.sql' \
+    ':(glob)social-service/src/**/*.rs' \
+    ':(glob)desktop/src-tauri/src/**/*.rs' \
+    ':(glob)social-service/src/**/*.js' \
+    ':(glob)desktop/src/**/*.vue' \
+    ':(glob)desktop/src/**/*.ts' \
+    ':(glob)desktop/src/**/*.js' \
+    ':(glob)desktop/src/**/*.css'; then
+    exit 0
+else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+fi
+
+printf '%s\n' 'pre-commit: 检查暂存区…'
+root=$(pwd -P)
+if [ ! -d "$root/desktop/node_modules" ]; then
+    echo '缺少桌面端依赖，请先在 desktop/ 下执行 npm ci。' >&2
+    exit 1
+fi
+
+# Stay outside any worktree: Cargo merges ancestor configuration into the snapshot.
+git_env=$(git rev-parse --local-env-vars)
+# Never build under a shared temporary directory: Cargo also reads ancestor .cargo files.
+private="$HOME/.cache/social-desktop-pre-commit"
+(umask 077; mkdir -p -- "$private")
+if (unset $git_env; git -C "$private" rev-parse --absolute-git-dir >/dev/null 2>&1); then
+    echo '暂存快照需要仓库外的用户缓存目录。' >&2
+    exit 1
+fi
+uid=$(id -u)
+if [ -L "$private" ] || [ ! -d "$private" ] || [ "$(stat -c '%u:%a' -- "$private")" != "$uid:700" ]; then
+    echo "无法使用私有暂存目录：$private" >&2
+    exit 1
+fi
+# Linked worktrees have distinct Git directories and therefore distinct snapshots.
+git_dir=$(git rev-parse --absolute-git-dir)
+key=$(printf '%s' "$git_dir" | git hash-object --stdin)
+cache="$private/$key"
+mkdir -p "$cache"
+snapshot="$cache/snapshot"
+# Hold the lock through npm so another hook cannot change the snapshot mid-check.
+exec 9>"$snapshot.lock"
+flock 9
+incoming=$(mktemp -d "$cache/incoming.XXXXXXXX")
+trap 'rm -rf -- "$incoming"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$incoming/tree"
+git ls-files --cached -z > "$incoming/paths"
+git checkout-index --ignore-skip-worktree-bits --prefix="$incoming/tree/" -z --stdin < "$incoming/paths"
+# Keep Node and npm ancestor resolution without linking the working project itself.
+ln -sT "$root/desktop/node_modules" "$incoming/tree/node_modules"
+# Compare contents, not checkout times. Do not copy timestamps onto unchanged files.
+[ ! -L "$snapshot" ] || exit 1
+rsync -rlpc --delete "$incoming/tree/" "$snapshot/"
+# Without its own package.json npm could fall back to an ancestor project.
+if [ ! -f "$snapshot/desktop/package.json" ] || [ ! -f "$snapshot/Cargo.toml" ]; then
+    echo '暂存区缺少 desktop/package.json 或 Cargo.toml，无法执行统一检查。' >&2
+    exit 1
+fi
+# Determine the scope from Git's actual commit index before entering the snapshot.
+if git diff --cached --quiet --no-renames -- ':(glob)social-dao/src/migrations/**/*.sql' social-dao/src/db.rs ':(glob)social-dao/src/db/**/*.rs'; then
+    export DESKTOP_STAGED_MIGRATIONS=0
+else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+    export DESKTOP_STAGED_MIGRATIONS=1
+fi
+# Do not pass Git's relative index/worktree settings to commands outside the worktree.
+unset $git_env
+export DESKTOP_STAGED_GIT_DIR="$git_dir"
+export CARGO_TARGET_DIR="$root/desktop/.local/migration-target"
+(cd "$snapshot/desktop" && npm run check -- --staged)

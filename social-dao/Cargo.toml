@@ -1,0 +1,11 @@
+[package]
+name = "social-dao"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+social-model.workspace = true

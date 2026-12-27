@@ -1,0 +1,37 @@
+{
+  "data": {
+    "threaded_conversation_with_injections_v2": [{
+      "tweet_results": {"result": {
+        "rest_id": "1111111111111111111",
+        "article": {"article_results": {"result": {
+          "content_state": {
+            "blocks": [
+              {"key":"text1","type":"unstyled","entityRanges":[]},
+              {"key":"asrvn","type":"atomic","entityRanges":[{"key":0,"length":1,"offset":0}]},
+              {"key":"eakos","type":"atomic","entityRanges":[{"key":1,"length":1,"offset":0}]},
+              {"key":"text2","type":"unstyled","entityRanges":[]},
+              {"key":"1mjpg","type":"atomic","entityRanges":[{"key":20,"length":1,"offset":0}]}
+            ],
+            "entityMap": [
+              {"key":"1","value":{"type":"MEDIA","data":{"mediaItems":[{"mediaId":"101"}]}}},
+              {"key":"0","value":{"type":"MEDIA","data":{"mediaItems":[{"mediaId":"103"}]}}},
+              {"key":"20","value":{"type":"MEDIA","data":{"mediaItems":[{"mediaId":"102"}]}}}
+            ]
+          },
+          "media_entities": [
+            {"media_id":"102","media_info":{"__typename":"ApiVideo","variants":[
+              {"content_type":"video/webm","bit_rate":2176000,"url":"https://video.twimg.com/fixture/second.webm?tag=4"},
+              {"content_type":"application/x-mpegURL","url":"https://video.twimg.com/fixture/second.m3u8"}
+            ]}},
+            {"media_id":"103","media_info":{"__typename":"ApiImage"}},
+            {"media_id":"101","media_info":{"__typename":"ApiVideo","variants":[
+              {"content_type":"video/mp4","bit_rate":256000,"url":"https://video.twimg.com/fixture/first-low.mp4"},
+              {"content_type":"video/mp4","bit_rate":2176000,"url":"https://video.twimg.com/fixture/first.mp4?token=synthetic-private"},
+              {"content_type":"video/mp4","bit_rate":9999000,"url":"https://wrong.example/fixture/no.mp4"}
+            ]}}
+          ]
+        }}}
+      }}
+    }]
+  }
+}

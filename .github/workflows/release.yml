@@ -1,0 +1,152 @@
+name: Release PickMeow
+# GitHub records run-name as display_title; retain the original push bounds for retries.
+run-name: >-
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'
+  && !github.event.created && !github.event.deleted && !github.event.forced
+  && format('Release push {0} {1}', github.event.before, github.event.after) || 'PickMeow release validation' }}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      failed_run_id:
+        description: '失败的 main push 发布流水线 run ID'
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  GH_PROMPT_DISABLED: '1'
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      publish: ${{ steps.plan.outputs.publish }}
+      sha: ${{ steps.plan.outputs.sha }}
+      migration_base: ${{ steps.plan.outputs.migration_base }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_RETRY_RUN: ${{ inputs.failed_run_id }}
+        run: python3 -B scripts/release.py plan
+      - if: steps.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.plan.outputs.sha }}
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+        run: python3 -B scripts/release.py preflight
+
+  build-deb:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      MIGRATION_BASE: ${{ needs.plan.outputs.migration_base }}
+      RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+      RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+      CARGO_TERM_COLOR: never
+      # Dependency initialization runs Cargo from the parent of the checkout.
+      RUSTUP_TOOLCHAIN: '1.95.0'
+    outputs:
+      artifact-id: ${{ steps.artifact.outputs.artifact-id }}
+      digest: ${{ steps.deb.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Install Ubuntu x64 and Rust prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf xvfb xauth webkit2gtk-driver dbus-x11 at-spi2-core libgl1-mesa-dri \
+            python3-venv ffmpeg gstreamer1.0-libav gstreamer1.0-plugins-good
+          rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+          sudo install -d -m 700 -o "$(id -un)" /var/lib/pickmeow
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: rust-cache
+        with:
+          path: /var/lib/pickmeow/.binary-repo
+          key: ubuntu-24.04-${{ runner.arch }}-rust-1.95.0-${{ hashFiles('.cargo/config.toml', 'third-party/Cargo.toml', 'third-party/Cargo.lock') }}
+          restore-keys: ubuntu-24.04-${{ runner.arch }}-rust-1.95.0-
+      - name: Validate or initialize shared Rust dependencies
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run rust:deps
+      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: /var/lib/pickmeow/.binary-repo
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Check and build
+        working-directory: desktop
+        shell: bash
+        run: |
+          npm run check 2>&1 | tee "$RUNNER_TEMP/check.log"
+          npm run build:deb 2>&1 | tee "$RUNNER_TEMP/deb.log"
+      - name: Verify the DEB and run an isolated smoke test
+        id: deb
+        shell: bash
+        run: |
+          git diff --exit-code HEAD --
+          python3 -B scripts/release.py package target/release/bundle/deb "$RUNNER_TEMP/check.log" "$RUNNER_TEMP/deb.log"
+          cd desktop
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          export WEBKIT_DISABLE_DMABUF_RENDERER=1
+          dbus-run-session -- xvfb-run -a python3 -B tests/e2e/deb_smoke.py "../target/release/bundle/deb/social-desktop_${RELEASE_VERSION}_amd64.deb"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        id: artifact
+        with:
+          name: ubuntu-x64-deb-${{ github.run_attempt }}
+          path: ${{ steps.deb.outputs.path }}
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [plan, build-deb]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: pickmeow-release-publish
+      queue: max
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.build-deb.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-deb
+          merge-multiple: true
+      - name: Verify the draft, tag and DEB before making the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ needs.plan.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE_DIGEST: ${{ needs.build-deb.outputs.digest }}
+        run: python3 -B scripts/release.py publish

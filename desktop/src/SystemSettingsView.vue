@@ -1,0 +1,449 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import SettingSwitch from './SettingSwitch.vue';
+import { aboutInfo, openProjectHome } from './api/about';
+import {
+  startupSettings,
+  updateStartupSettings,
+  type StartupStateDto,
+  type UpdateStartupRequest,
+} from './api/startup';
+import { windowSettings, updateWindowSettings } from './api/window';
+import { syncSettings, updateSyncSettings, type SyncSettingsDto } from './api/sync';
+
+const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
+const aboutError = ref('');
+const projectError = ref('');
+const openingProject = ref(false);
+const changelog = __DESKTOP_CHANGELOG__;
+const platformNames: Record<string, string> = {
+  linux: 'Linux',
+  macos: 'macOS',
+  windows: 'Windows',
+};
+const productVersion = computed(() => {
+  const info = about.value;
+  if (!info) return '';
+  return info.development
+    ? `${info.version}-dev${info.revision ? `.${info.revision}` : ''}`
+    : info.version;
+});
+
+onMounted(async () => {
+  try {
+    about.value = await aboutInfo();
+  } catch (reason) {
+    aboutError.value = `无法读取版本信息：${reason}`;
+  }
+});
+
+async function openGitHub() {
+  if (openingProject.value) return;
+  openingProject.value = true;
+  try {
+    await openProjectHome();
+    projectError.value = '';
+  } catch (reason) {
+    projectError.value = String(reason);
+  } finally {
+    openingProject.value = false;
+  }
+}
+
+const state = ref<StartupStateDto>();
+const busy = ref(false);
+const error = ref('');
+const disabled = computed(() => busy.value || state.value?.availability !== 'available');
+const autoStart = computed(() => state.value?.autoStart ?? false);
+const startMinimized = computed(() => state.value?.startMinimized ?? false);
+
+async function refresh() {
+  try {
+    state.value = await startupSettings();
+  } catch (reason) {
+    error.value ||= String(reason);
+  }
+}
+onMounted(refresh);
+
+async function save(request: UpdateStartupRequest) {
+  if (disabled.value) return;
+  busy.value = true;
+  error.value = '';
+  try {
+    state.value = await updateStartupSettings(request);
+  } catch (reason) {
+    error.value = String(reason);
+    await refresh();
+  } finally {
+    busy.value = false;
+  }
+}
+
+const closeToTray = ref(false);
+const windowBusy = ref(true);
+const windowError = ref('');
+
+onMounted(async () => {
+  try {
+    closeToTray.value = (await windowSettings()).closeToTray;
+  } catch (reason) {
+    windowError.value = String(reason);
+  } finally {
+    windowBusy.value = false;
+  }
+});
+
+async function toggleCloseToTray() {
+  if (windowBusy.value) return;
+  windowBusy.value = true;
+  windowError.value = '';
+  try {
+    const saved = await updateWindowSettings({ closeToTray: !closeToTray.value });
+    closeToTray.value = saved.closeToTray;
+  } catch (reason) {
+    windowError.value = String(reason);
+  } finally {
+    windowBusy.value = false;
+  }
+}
+
+const syncLoading = ref(true);
+const syncError = ref('');
+const articleTimeoutSeconds = ref<number | string>('');
+const videoMaxMiB = ref<number | string>('');
+const syncSaved = ref<SyncSettingsDto>();
+const maxSyncValue = 0xffff_ffff;
+
+function assignSyncSettings(settings: SyncSettingsDto) {
+  syncSaved.value = settings;
+  articleTimeoutSeconds.value = settings.articleTimeoutSeconds;
+  videoMaxMiB.value = settings.videoMaxMiB;
+}
+
+onMounted(async () => {
+  try {
+    assignSyncSettings(await syncSettings());
+  } catch (reason) {
+    syncError.value = String(reason);
+  } finally {
+    syncLoading.value = false;
+  }
+});
+
+let syncTimer: number | undefined;
+let saving = false;
+let pending: SyncSettingsDto | undefined;
+
+function scheduleSyncSave() {
+  syncError.value = '';
+  window.clearTimeout(syncTimer);
+  syncTimer = window.setTimeout(saveSyncSettings, 500);
+}
+
+async function saveSyncSettings() {
+  window.clearTimeout(syncTimer);
+  syncTimer = undefined;
+  const seconds = articleTimeoutSeconds.value;
+  const size = videoMaxMiB.value;
+  const positive = (value: number | string): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= maxSyncValue;
+  if (!positive(seconds) || !positive(size)) {
+    syncError.value = `同步参数须为 1 到 ${maxSyncValue} 的整数，修改未保存。`;
+    return;
+  }
+  syncError.value = '';
+  pending = { articleTimeoutSeconds: seconds, videoMaxMiB: size };
+  if (saving) return;
+  // Keep editing enabled; an older response must never overwrite a newer input.
+  saving = true;
+  try {
+    while (pending) {
+      const next = pending;
+      pending = undefined;
+      if (
+        next.articleTimeoutSeconds === syncSaved.value?.articleTimeoutSeconds &&
+        next.videoMaxMiB === syncSaved.value?.videoMaxMiB
+      ) {
+        continue;
+      }
+      try {
+        syncSaved.value = await updateSyncSettings(next);
+      } catch (reason) {
+        if (!pending) syncError.value = `同步参数保存失败：${reason}`;
+      }
+    }
+  } finally {
+    saving = false;
+  }
+}
+
+onBeforeUnmount(() => {
+  if (syncTimer !== undefined) void saveSyncSettings();
+});
+</script>
+
+<template>
+  <main>
+    <header>
+      <strong>系统设置</strong>
+    </header>
+    <div class="container">
+      <section aria-labelledby="startup-heading">
+        <div class="heading">
+          <h2 id="startup-heading">启动管理</h2>
+          <span v-if="state?.availability === 'non_release'">仅正式版可用</span>
+          <span v-else-if="state?.availability === 'unsupported_platform'">当前系统暂不支持</span>
+        </div>
+        <div class="card">
+          <div class="row" :class="{ disabled }">
+            <h3>开机自动启动</h3>
+            <SettingSwitch
+              label="开机自动启动"
+              :enabled="autoStart"
+              :disabled="disabled"
+              @toggle="save({ autoStart: !autoStart, startMinimized: false })"
+            />
+          </div>
+          <div class="row child" :class="{ disabled: disabled || !autoStart }">
+            <h3>启动时最小化到托盘</h3>
+            <SettingSwitch
+              label="启动时最小化到托盘"
+              :enabled="startMinimized"
+              :disabled="disabled || !autoStart"
+              @toggle="save({ autoStart, startMinimized: !startMinimized })"
+            />
+          </div>
+        </div>
+        <p v-if="error" role="alert">{{ error }}</p>
+      </section>
+      <section aria-labelledby="window-heading">
+        <div class="heading">
+          <h2 id="window-heading">窗口行为</h2>
+        </div>
+        <div class="card">
+          <div class="row" :class="{ disabled: windowBusy }">
+            <h3>关闭窗口时最小化到托盘</h3>
+            <SettingSwitch
+              label="关闭窗口时最小化到托盘"
+              :enabled="closeToTray"
+              :disabled="windowBusy"
+              @toggle="toggleCloseToTray"
+            />
+          </div>
+        </div>
+        <p v-if="windowError" role="alert">{{ windowError }}</p>
+      </section>
+      <section aria-labelledby="sync-heading">
+        <div class="heading">
+          <h2 id="sync-heading">同步参数</h2>
+        </div>
+        <div
+          class="card sync-settings"
+          @input="scheduleSyncSave"
+          @change="saveSyncSettings"
+          @keydown.enter.prevent="saveSyncSettings"
+        >
+          <label class="row">
+            单篇文章同步超时时间（秒）
+            <input
+              v-model.number="articleTimeoutSeconds"
+              type="number"
+              min="1"
+              :max="maxSyncValue"
+              step="1"
+              required
+              :disabled="syncLoading"
+            />
+          </label>
+          <label class="row">
+            单个视频同步最大磁盘空间（MiB）
+            <input
+              v-model.number="videoMaxMiB"
+              type="number"
+              min="1"
+              :max="maxSyncValue"
+              step="1"
+              required
+              :disabled="syncLoading"
+            />
+          </label>
+        </div>
+        <p v-if="syncError" role="alert">{{ syncError }}</p>
+      </section>
+      <section aria-labelledby="about-heading">
+        <div class="heading">
+          <h2 id="about-heading">关于拾喵</h2>
+        </div>
+        <div class="card">
+          <dl v-if="about" class="about-info">
+            <div class="row">
+              <dt>产品版本</dt>
+              <dd>{{ productVersion }}</dd>
+            </div>
+            <div class="row">
+              <dt>构建编号</dt>
+              <dd>{{ about.revision ?? '未记录' }}</dd>
+            </div>
+            <div class="row">
+              <dt>运行平台</dt>
+              <dd>{{ platformNames[about.os] ?? about.os }} ({{ about.arch }})</dd>
+            </div>
+          </dl>
+          <div class="row">
+            <button type="button" :disabled="openingProject" @click="openGitHub">
+              GitHub 项目
+            </button>
+          </div>
+          <details class="changelog">
+            <summary class="row">更新日志</summary>
+            <pre v-if="changelog">{{ changelog }}</pre>
+            <p v-else>此构建未附带更新日志。</p>
+          </details>
+        </div>
+        <p v-if="aboutError" role="alert">{{ aboutError }}</p>
+        <p v-if="projectError" role="alert">{{ projectError }}</p>
+      </section>
+    </div>
+  </main>
+</template>
+
+<style scoped>
+.container {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px var(--page-gutter) 28px;
+  display: grid;
+  align-content: start;
+  gap: 18px;
+}
+section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.heading,
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text);
+}
+.heading span {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #fff3da;
+  color: #8f530b;
+}
+.card {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgb(18 34 56 / 3%);
+  overflow: hidden;
+}
+.row {
+  min-height: 38px;
+  padding: 8px 14px;
+}
+.row:hover:not(.disabled) {
+  background: #fafcff;
+}
+h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.child {
+  position: relative;
+  min-height: 36px;
+  padding: 7px 14px 7px 32px;
+  background: #fafbfd;
+  border-top: 1px solid #edf1f7;
+}
+.child:hover:not(.disabled) {
+  background: #f5f9ff;
+}
+.child::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 0;
+  bottom: 50%;
+  width: 9px;
+  border-left: 1.5px solid #cfd9e6;
+  border-bottom: 1.5px solid #cfd9e6;
+  border-bottom-left-radius: 4px;
+}
+.child h3 {
+  font-size: 12.5px;
+  font-weight: 400;
+}
+.disabled {
+  background: #fbfcfe;
+  color: #8c99aa;
+}
+.row .switch {
+  gap: 7px;
+  flex: none;
+}
+.row .switch[aria-checked='false']:enabled {
+  color: #64748b;
+}
+.row :deep(.switch[aria-checked='false']:enabled i) {
+  background: #b8c3d1;
+}
+.sync-settings label {
+  font-size: 13px;
+  font-weight: 500;
+}
+.sync-settings input {
+  width: 9em;
+}
+.sync-settings .row + .row,
+.about-info .row + .row,
+.about-info + .row,
+.changelog {
+  border-top: 1px solid #edf1f7;
+}
+.about-info {
+  margin: 0;
+  font-size: 13px;
+}
+.about-info dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.changelog summary {
+  display: list-item;
+  min-height: auto;
+  cursor: pointer;
+  font-size: 13px;
+}
+.changelog pre,
+.changelog p {
+  margin: 0;
+  padding: 8px 14px 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 13px;
+}
+[role='alert'] {
+  margin: 0;
+  padding: 7px 11px;
+  border-radius: 6px;
+  background: #fff2d8;
+  color: #92530b;
+  font-size: 12px;
+}
+</style>

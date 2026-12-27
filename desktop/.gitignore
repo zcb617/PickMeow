@@ -1,0 +1,17 @@
+# Vue / Vite
+/node_modules/
+/dist/
+*.tsbuildinfo
+
+# Tauri / Cargo
+/resources/linux/.web-*/
+/resources/linux/web/*
+!/resources/linux/web/.gitkeep
+/resources/linux/video-download/*
+!/resources/linux/video-download/.gitkeep
+/src-tauri/target/
+/tools/arch-check/target/
+/src-tauri/gen/
+
+# 本地验证
+/.local/

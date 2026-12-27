@@ -1,0 +1,6 @@
+[package]
+name = "arch-check"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "../../scripts/check-binary.rs"

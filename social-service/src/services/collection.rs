@@ -1,0 +1,460 @@
+//! Entry point shared by on-demand collection and the scheduler. A scheduled
+//! input has already claimed its own slot; a manual input never reads the plan.
+use super::{account, archive, short_post};
+use crate::{
+    models::{
+        collection::{AuthorCompletion, ManualResult, Progress, Request},
+        schedule::CollectionKind,
+        ImportResult,
+    },
+    platforms::x::{self, short_post::LinkedPost},
+};
+pub use short_post::CollectionSource;
+use std::{collections::HashSet, ops::RangeInclusive, path::Path};
+
+const DEFAULT_MANUAL_MINUTES: u32 = 60;
+
+fn recent_window(minutes: Option<u32>, to_ms: i64) -> ImportResult<RangeInclusive<i64>> {
+    let minutes = minutes.unwrap_or(DEFAULT_MANUAL_MINUTES);
+    if minutes == 0 {
+        return Err("采集时长必须为正整数".into());
+    }
+    Ok((to_ms - i64::from(minutes) * 60_000)..=to_ms)
+}
+
+pub enum Job {
+    Manual(Request, CollectionSource),
+    ScheduledArticles(archive::ScheduledRun),
+    ScheduledPosts(short_post::Prepared),
+}
+
+pub async fn run(
+    data: &Path,
+    port: Option<&Path>,
+    batch: &archive::Batch,
+    job: Job,
+    progress: impl Fn(Progress) -> bool,
+) -> ImportResult<Option<ManualResult>> {
+    let changed = || batch.posts_progress();
+    let result = match job {
+        Job::ScheduledArticles(run) => {
+            batch.scheduled(data, port, run).await?;
+            return Ok(None);
+        }
+        Job::ScheduledPosts(task) => {
+            short_post::execute(data, task, || batch.posts_changed(None)).await?;
+            return Ok(None);
+        }
+        Job::Manual(
+            Request::Authors {
+                mut content,
+                article_minutes,
+                post_minutes,
+                mut authors,
+            },
+            source,
+        ) => {
+            super::browser::normalize_collection_scope(&mut content)?;
+            if let Some(handles) = &mut authors {
+                let mut seen = HashSet::new();
+                handles.retain(|handle| seen.insert(handle.to_ascii_lowercase()));
+                if handles.is_empty() {
+                    return Err("请至少指定一位作者".into());
+                }
+            }
+            let to_ms = chrono::Utc::now().timestamp_millis();
+            let article_window = content
+                .contains(&CollectionKind::Articles)
+                .then(|| recent_window(article_minutes, to_ms))
+                .transpose()?;
+            let post_window = content
+                .contains(&CollectionKind::Post)
+                .then(|| recent_window(post_minutes, to_ms))
+                .transpose()?;
+            let articles = async {
+                let window = article_window?;
+                let result = if let Some([handle]) = authors.as_deref() {
+                    let result = async {
+                        let _lock = archive::job_lock()?;
+                        account::require_collectable(data, handle)?;
+                        archive::sync_author(data, port, handle, window, |event| {
+                            progress(Progress::Author(event))
+                        })
+                        .await
+                    }
+                    .await;
+                    let ended_ms = chrono::Utc::now().timestamp_millis();
+                    progress(Progress::AuthorFinished { ended_ms });
+                    result.map(|report| Some(Box::new(AuthorCompletion { report, ended_ms })))
+                } else {
+                    async {
+                        let _lock = archive::job_lock()?;
+                        batch
+                            .execute_manual(data, port, authors.as_deref(), window)
+                            .await?;
+                        Ok(None)
+                    }
+                    .await
+                };
+                Some(result)
+            };
+            let posts = async {
+                let window = post_window?;
+                Some(
+                    async {
+                        let task = short_post::prepare_authors(data, authors.as_deref(), window)?;
+                        short_post::execute_with_source(data, task, &source.service(data), changed)
+                            .await
+                    }
+                    .await,
+                )
+            };
+            let (articles, posts) = tokio::join!(articles, posts);
+            ManualResult::Authors { articles, posts }
+        }
+        Job::Manual(Request::Link(url), source) => {
+            let (id, handle) = x::parse_target(&url)?;
+            account::require_collectable(data, &handle)?;
+            let post = source.lookup_link(&handle, &id).await?;
+            archive_link(data, port, &url, &handle, id, post, changed).await?
+        }
+    };
+    Ok(Some(result))
+}
+
+async fn archive_link(
+    data: &Path,
+    port: Option<&Path>,
+    url: &str,
+    handle: &str,
+    id: String,
+    post: LinkedPost,
+    changed: impl Fn(),
+) -> ImportResult<ManualResult> {
+    let (content, existing, warnings) = match post {
+        LinkedPost::Article => {
+            let _lock = archive::job_lock()?;
+            let item = archive::collect(data, port, url).await?;
+            (CollectionKind::Articles, item.existing, item.missing)
+        }
+        LinkedPost::Short(post) => {
+            let (existing, warning) = short_post::archive_link(data, handle, post, changed).await?;
+            (
+                CollectionKind::Post,
+                existing,
+                warning.into_iter().collect(),
+            )
+        }
+    };
+    Ok(ManualResult::Link {
+        content,
+        id,
+        existing,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        batch::{TaskStatus, Trigger},
+        short_post::{PostAuthor, ShortPost, TaskTrigger},
+    };
+    use std::fs;
+
+    #[tokio::test]
+    async fn archived_short_link_is_repeatable_and_never_changes_author_sync() -> ImportResult<()> {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let account_id = account::follow(data, "https://x.com/one", "", "")?;
+        let url = "https://x.com/one/status/707";
+        let post = ShortPost {
+            id: "707".into(),
+            url: url.into(),
+            text: "短文正文".into(),
+            published_ms: 3_000,
+            author: PostAuthor {
+                handle: "one".into(),
+                name: "One".into(),
+                url: None,
+            },
+            media: vec![],
+            metrics: Default::default(),
+            replying_to: None,
+            quote: None,
+            reposted_by: None,
+        };
+        let db = crate::db::open(data)?;
+        let sync = || {
+            db.query_row("SELECT count(*) FROM account_sync", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        assert_eq!(sync()?, 0);
+        let save = || {
+            archive_link(
+                data,
+                None,
+                url,
+                "one",
+                "707".into(),
+                LinkedPost::Short(Box::new(post.clone())),
+                || {},
+            )
+        };
+        assert!(matches!(
+            save().await?,
+            ManualResult::Link {
+                content: CollectionKind::Post,
+                existing: false,
+                ..
+            }
+        ));
+        assert_eq!(sync()?, 0);
+        db.execute(
+            "INSERT INTO account_sync VALUES (?1,'post',1,100,111,'previous')",
+            [account_id],
+        )?;
+        assert!(matches!(
+            save().await?,
+            ManualResult::Link {
+                content: CollectionKind::Post,
+                existing: true,
+                ..
+            }
+        ));
+        let saved_sync = db.query_row(
+            "SELECT through_ms,last_attempt_ms,last_error FROM account_sync",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            },
+        )?;
+        assert_eq!(saved_sync, (100, 111, "previous".into()));
+        assert_eq!(short_post::list_posts(data)?.len(), 1);
+        let history = short_post::history(data, false)?;
+        assert_eq!(history.iter().map(|t| t.added).collect::<Vec<_>>(), [0, 1]);
+        assert!(history.iter().all(|t| t.trigger == TaskTrigger::Manual
+            && t.status == TaskStatus::Success
+            && t.post_id.as_deref() == Some("707")));
+        assert!(archive::history::list(data)?.operations.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_specified_authors_keep_the_subset_in_history_and_retry() -> ImportResult<()> {
+        use crate::models::batch::{Event, Outcome, RunState};
+        use serde_json::json;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+        };
+
+        let _serial = archive::JOB_TEST.lock().unwrap();
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let one = account::follow(data, "https://x.com/One", "", "")?;
+        account::follow(data, "https://x.com/two", "", "")?;
+        account::follow(data, "https://x.com/omitted", "", "")?;
+        let db = crate::db::open(data)?;
+        db.execute(
+            "INSERT INTO account_sync VALUES (?1,'article',0,9007199254740991,33,'previous')",
+            [one],
+        )?;
+        let short_source = TcpListener::bind("127.0.0.1:0")?;
+        let port = short_source.local_addr()?.port().try_into()?;
+        let short_fixture = std::thread::spawn(move || {
+            for handle in ["two", "One"] {
+                let (mut stream, _) = short_source.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines();
+                let request = lines.next().unwrap().unwrap();
+                assert!(request.starts_with(&format!("GET /2/profile/{handle}/statuses?")));
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                let body = r#"{"results":[],"cursor":null}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let listener = archive::mock_browser(data)?;
+        let fixture = std::thread::spawn(move || {
+            let failed = json!({"error":"未核实专栏"});
+            let empty = json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0});
+            for (handle, page) in [
+                ("two", failed.clone()),
+                ("One", empty.clone()),
+                ("two", failed),
+                ("two", empty),
+            ] {
+                archive::serve_tab(&listener, &format!("https://x.com/{handle}/articles"), page);
+            }
+        });
+        let batch = archive::Batch::default();
+        let (send, events) = std::sync::mpsc::channel();
+        batch.watch(move |event| send.send(event).unwrap());
+        let result = tauri::async_runtime::block_on(run(
+            data,
+            None,
+            &batch,
+            Job::Manual(
+                Request::Authors {
+                    content: vec![CollectionKind::Post, CollectionKind::Articles],
+                    article_minutes: Some(17),
+                    post_minutes: Some(5),
+                    authors: Some(vec!["TWO".into(), "one".into(), "two".into()]),
+                },
+                CollectionSource::with_loopback_fixture(port),
+            ),
+            |_| panic!("a specified batch must not send single-author progress"),
+        ))?;
+        assert!(matches!(
+            result,
+            Some(ManualResult::Authors {
+                articles: Some(Ok(None)),
+                posts: Some(Ok(TaskStatus::Success))
+            })
+        ));
+        assert!(events.try_iter().any(|event| matches!(event, Event::Start {
+            specified: true, handles, ..
+        } if handles == ["two", "One"])));
+        let long = archive::history::list(data)?.records.pop().unwrap();
+        let short = short_post::history(data, true)?.pop().unwrap();
+        assert_eq!(long.state, RunState::Finished);
+        assert!(long.round.trigger == Trigger::Manual && long.round.specified);
+        assert_eq!(long.round.handles, ["two", "One"]);
+        assert_eq!(long.unresolved, ["two"]);
+        assert_eq!((short.trigger, short.success), (TaskTrigger::Manual, 2));
+        assert_eq!(short.to_ms, long.round.started);
+        assert_eq!(short.to_ms - short.from_ms, 5 * 60_000);
+        let attempts = archive::history::details(data, long.id)?;
+        let report = attempts
+            .iter()
+            .find_map(|attempt| attempt.report.as_ref())
+            .unwrap();
+        assert_eq!(report.to, long.round.started);
+        assert_eq!(report.to - report.from, 17 * 60_000);
+        let details = short_post::details(data, short.id)?;
+        assert_eq!(
+            details
+                .iter()
+                .map(|row| row.handle.as_str())
+                .collect::<Vec<_>>(),
+            ["One", "two"]
+        );
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM account_sync", [], |r| r
+                .get::<_, u32>(0))?,
+            1
+        );
+        assert_eq!(db.query_row(
+            "SELECT through_ms,last_attempt_ms,last_error FROM account_sync WHERE account_id=?1 AND content_type='article'",
+            [one],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?)),
+        )?, (9007199254740991, 33, "previous".into()));
+        short_fixture.join().unwrap();
+
+        tauri::async_runtime::block_on(batch.execute_from(
+            data,
+            None,
+            Trigger::Retry,
+            Some(long.id),
+        ))?;
+        fixture.join().unwrap();
+        let history = archive::history::list(data)?;
+        assert_eq!(history.records[0].round.source, Some(long.id));
+        assert_eq!(history.records[0].round.handles, ["two"]);
+        assert_eq!(history.records[0].round.outcomes["two"], Outcome::Complete);
+        assert!(history.records[1].unresolved.is_empty());
+        assert_eq!(history.records[1].round.outcomes["two"], Outcome::Failed);
+        Ok(())
+    }
+
+    #[test]
+    fn specified_roster_with_ineligible_author_never_creates_either_task() -> ImportResult<()> {
+        let _serial = archive::JOB_TEST.lock().unwrap();
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        account::follow(data, "https://x.com/one", "", "")?;
+        let paused = account::follow(data, "https://x.com/paused", "", "")?;
+        account::set_collection_enabled(data, paused, false)?;
+        let batch = archive::Batch::default();
+        for (handles, message) in [
+            (vec!["one", "paused"], "该作者已暂停采集"),
+            (vec!["one", "missing"], "作者不在 X 关注名单中"),
+            (vec!["paused", "PAUSED"], "该作者已暂停采集"),
+            (vec!["missing"], "作者不在 X 关注名单中"),
+        ] {
+            let result = tauri::async_runtime::block_on(run(
+                data,
+                None,
+                &batch,
+                Job::Manual(
+                    Request::Authors {
+                        content: vec![CollectionKind::Post, CollectionKind::Articles],
+                        article_minutes: None,
+                        post_minutes: None,
+                        authors: Some(handles.into_iter().map(String::from).collect()),
+                    },
+                    CollectionSource::default(),
+                ),
+                |event| {
+                    assert!(matches!(event, Progress::AuthorFinished { .. }));
+                    true
+                },
+            ))?;
+            let Some(ManualResult::Authors {
+                articles: Some(Err(articles)),
+                posts: Some(Err(posts)),
+            }) = result
+            else {
+                panic!("both branches must reject the ineligible author")
+            };
+            assert_eq!(articles.to_string(), message);
+            assert_eq!(posts.to_string(), message);
+        }
+        let history = archive::history::list(data)?;
+        assert!(history.records.is_empty());
+        assert!(history.operations.is_empty());
+        assert!(short_post::history(data, false)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn classified_article_failure_does_not_fall_back_to_short_archive() -> ImportResult<()> {
+        let _serial = archive::JOB_TEST.lock().unwrap();
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        account::follow(data, "https://x.com/one", "", "")?;
+        // A browser configuration error should occur after routing to the article Service.
+        fs::write(data.join("browser.json"), "broken")?;
+        let result = tauri::async_runtime::block_on(archive_link(
+            data,
+            None,
+            "https://x.com/one/status/707",
+            "one",
+            "707".into(),
+            LinkedPost::Article,
+            || {},
+        ));
+        assert!(result.is_err());
+        assert!(short_post::history(data, false)?.is_empty());
+        assert!(short_post::list_posts(data)?.is_empty());
+        let history = archive::history::list(data)?;
+        assert_eq!(history.operations.len(), 1);
+        assert_eq!(history.operations[0].kind, "article");
+        assert_eq!(history.operations[0].outcome, "failed");
+        Ok(())
+    }
+}

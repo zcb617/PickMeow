@@ -1,0 +1,31 @@
+{
+  "productName": "social-desktop",
+  "build": {
+    "frontendDist": "http://127.0.0.1:0"
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "resources": {
+      "../resources/linux/web/": "web/",
+      "../resources/linux/video-download/": "video-download/"
+    },
+    "publisher": "Social Workspace",
+    "shortDescription": "拾喵",
+    "longDescription": "启动需要本机已安装 Node.js 20.19+（20 系列）或 22.12 及以上版本，支持 PATH 和用户的 nvm 安装。",
+    "linux": {
+      "deb": {
+        "desktopTemplate": "../resources/linux/social-desktop.desktop",
+        "depends": [
+          "libayatana-appindicator3-1",
+          "python3",
+          "python3-venv",
+          "ffmpeg",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-plugins-good"
+        ],
+        "recommends": ["nodejs (>= 22.12.0)"]
+      }
+    }
+  }
+}
