@@ -171,7 +171,7 @@ async fn serve(
 
 // Only single byte ranges are needed for native playback. Ignore other units and
 // multipart ranges rather than returning a misleading single part or building a multipart body.
-fn select_range(headers: &HeaderMap, len: u64) -> Result<Option<(u64, u64)>, ()> {
+pub(crate) fn select_range(headers: &HeaderMap, len: u64) -> Result<Option<(u64, u64)>, ()> {
     let mut values = headers.get_all(header::RANGE).iter();
     let Some(value) = values.next() else {
         return Ok(None);

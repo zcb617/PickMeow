@@ -169,13 +169,13 @@ fn bad() { let sql = "SELECT * FROM articles"; }`,
       '../social-api/src/api/http.rs': `use glib as ui;
 extern crate chrono as time;
 use tauri::Url as ExternalUrl;
-fn bad() { let _ = ::r#serde_json::json!({}); base64::encode("x"); }
+fn bad() { let _ = ::r#serde_json::json!({}); infer::get(b"x"); }
 #[cfg(test)] mod tests { use reqwest as client; }`,
       '../social-model/src/lib.rs': 'use axum::{Router as HttpRouter};',
     },
     config,
   )
-  for (const [offset, path] of ['glib', 'chrono', 'tauri::Url', 'base64::encode'].entries()) {
+  for (const [offset, path] of ['glib', 'chrono', 'tauri::Url', 'infer::get'].entries()) {
     expect(binaryEdges, 'ARCH-012', 'api/http.rs', offset + 1, `未声明的第三方依赖 ${path}`)
   }
   expect(binaryEdges, 'ARCH-012', 'lib.rs', 1, '未声明的第三方依赖 axum::Router')

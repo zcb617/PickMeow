@@ -1,3 +1,4 @@
+mod connection;
 mod http;
 mod mcp;
 #[cfg(test)]
@@ -11,6 +12,8 @@ use tokio::{
     task::JoinHandle,
     time::{timeout, Duration},
 };
+
+const DEFAULT_WRITE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Snapshot = (ApiServiceConfig, ApiServiceRuntime);
 pub struct ApiServerHandle {
@@ -40,11 +43,20 @@ impl Listener {
             })
     }
     fn start(socket: TcpListener, data: PathBuf, c: &ApiServiceConfig) -> Self {
+        Self::start_with_idle_timeout(socket, data, c, DEFAULT_WRITE_IDLE_TIMEOUT)
+    }
+    fn start_with_idle_timeout(
+        socket: TcpListener,
+        data: PathBuf,
+        c: &ApiServiceConfig,
+        write_idle_timeout: Duration,
+    ) -> Self {
         let addr = socket.local_addr().expect("bound listener").to_string();
         let (token, mut stop) = watch::channel(Some(c.token.clone()));
         let router = http::router(Arc::new(data), stop.clone());
+        let listener = connection::ApiListener::new(socket, stop.clone(), write_idle_timeout);
         let task = tokio::spawn(async move {
-            let _ = axum::serve(socket, router)
+            let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(async move {
                     let _ = stop.wait_for(Option::is_none).await;
                 })

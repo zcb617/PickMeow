@@ -182,6 +182,53 @@ pub struct MetricToolRequest {
     pub id: Option<String>,
     pub ids: Option<Vec<String>>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImageToolRequest {
+    pub id: String,
+    pub cover: Option<bool>,
+    pub position: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoInfoToolRequest {
+    pub id: String,
+    pub position: i64,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VideoFramesToolRequest {
+    pub id: String,
+    pub position: i64,
+    pub count: Option<usize>,
+    pub timestamps: Option<Vec<f64>>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleImageMetaDto {
+    pub article_id: String,
+    pub kind: api::ArticleImageKind,
+    pub position: Option<i64>,
+    pub mime_type: &'static str,
+    pub bytes: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleVideoFrameMetaDto {
+    pub index: usize,
+    pub timestamp_seconds: f64,
+    pub mime_type: &'static str,
+    pub bytes: usize,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleVideoFramesMetaDto {
+    pub article_id: String,
+    pub position: i64,
+    pub duration_seconds: Option<f64>,
+    pub frame_count: usize,
+    pub frames: Vec<ArticleVideoFrameMetaDto>,
+}
 
 // Only public metadata and path-free blocks can enter either transport.
 #[derive(Serialize)]
@@ -191,6 +238,8 @@ pub struct ArticleContentDto {
     summary: api::ArticleSummary,
     collected_ms: Option<i64>,
     format: Format,
+    images: Vec<api::ArticleImageRef>,
+    videos: Vec<api::ArticleVideoRef>,
     markdown: Option<String>,
     blocks: Option<Vec<api::PublicBlock>>,
 }
@@ -200,6 +249,8 @@ impl ArticleContentDto {
             summary: a.summary,
             collected_ms: a.collected_ms,
             format,
+            images: a.images,
+            videos: a.videos,
             markdown: matches!(format, Format::Markdown).then_some(a.markdown),
             blocks: matches!(format, Format::Json).then_some(a.blocks),
         }

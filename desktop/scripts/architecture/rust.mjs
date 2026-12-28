@@ -11,7 +11,7 @@ const binaries = new Set(
   ].map(match => match[1]),
 )
 const allowedBinaries = {
-  'social-api': ['axum', 'futures_util', 'subtle', 'tokio', 'serde', 'serde_json'],
+  'social-api': ['axum', 'base64', 'futures_util', 'subtle', 'tokio', 'serde', 'serde_json'],
   'social-common': [
     'base64',
     'futures_util',

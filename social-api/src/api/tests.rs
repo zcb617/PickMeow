@@ -1,5 +1,6 @@
 use super::{ApiServerHandle, ApiServiceConfig, ApiServiceRuntime, Listener, TcpListener};
-use reqwest::{Client, RequestBuilder};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::{header, Client, RequestBuilder};
 use serde_json::{json, Value};
 use social_service::services::{api_config, archive::seed_api_fixture};
 use tempfile::TempDir;
@@ -98,6 +99,9 @@ async fn auth_and_body_limit() {
     let s = TestServer::new().await;
     for path in [
         "/api/v1/articles",
+        "/api/v1/articles/1/cover",
+        "/api/v1/articles/1/images/1",
+        "/api/v1/articles/1/videos/4",
         "/api/v1/authors",
         "/api/v1/unknown",
         "/mcp",
@@ -218,25 +222,213 @@ async fn filters_sort_and_pages() {
 #[tokio::test]
 async fn content_and_snapshots() {
     let s = TestServer::new().await;
+    let expected_images = json!([
+        {"kind":"cover","position":null,"available":true},
+        {"kind":"block","position":1,"available":true},
+        {"kind":"block","position":3,"available":false}
+    ]);
+    let expected_videos = json!([
+        {"position":2,"available":false},
+        {"position":4,"available":true}
+    ]);
     let v = s.get("articles/1", 200).await;
     assert_eq!(v["collectedMs"], 20);
-    assert!(v["markdown"]
-        .as_str()
-        .unwrap()
-        .ends_with("新正文\n\n[图片]\n\n[视频]"));
+    assert_eq!(v["images"], expected_images);
+    assert_eq!(v["videos"], expected_videos);
+    let md = v["markdown"].as_str().unwrap();
+    assert!(md.contains("- 封面图：可用（cover）"), "{md}");
+    assert!(
+        md.ends_with(
+            "新正文\n\n[图片 position=1]\n\n[视频 position=2（未归档）]\n\n[图片 position=3（未归档）]\n\n[视频 position=4]"
+        ),
+        "{md}"
+    );
     assert_eq!(v["blocks"], Value::Null);
     let v = s.get("articles/1?format=json", 200).await;
     assert_eq!(v["markdown"], Value::Null);
+    assert_eq!(v["images"], expected_images);
+    assert_eq!(v["videos"], expected_videos);
     assert_eq!(
         v["blocks"],
-        json!([{"kind":"text","text":"新正文"},{"kind":"image","text":null},{"kind":"video","text":null}])
+        json!([
+            {"position":0,"kind":"text","text":"新正文"},
+            {"position":1,"kind":"image","text":null,"available":true},
+            {"position":2,"kind":"video","text":null,"available":false},
+            {"position":3,"kind":"image","text":null,"available":false},
+            {"position":4,"kind":"video","text":null,"available":true}
+        ])
     );
     for (id, text) in [("2", "预览"), ("3", "回退正文")] {
-        assert!(s.get(&format!("articles/{id}"), 200).await["markdown"]
-            .as_str()
-            .unwrap()
-            .ends_with(text));
+        let item = s.get(&format!("articles/{id}"), 200).await;
+        assert_eq!(item["images"], json!([]));
+        assert_eq!(item["videos"], json!([]));
+        assert!(item["markdown"].as_str().unwrap().ends_with(text));
     }
+    for (path, mime, magic) in [
+        (
+            "/api/v1/articles/1/cover",
+            "image/png",
+            &b"\x89PNG\r\n\x1a\n"[..],
+        ),
+        (
+            "/api/v1/articles/1/images/1",
+            "image/jpeg",
+            &b"\xff\xd8\xff"[..],
+        ),
+    ] {
+        let resp = s
+            .client
+            .get(s.url(path))
+            .bearer_auth(TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{path}");
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], mime);
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        let bytes = resp.bytes().await.unwrap();
+        assert!(bytes.starts_with(magic), "{path}");
+    }
+    for (path, status) in [
+        ("articles/2/cover", 404),
+        ("articles/99/cover", 404),
+        ("articles/1/images/3", 404),
+        ("articles/1/images/0", 404),
+        ("articles/1/images/2", 404),
+        ("articles/1/images/99", 404),
+        ("articles/99/images/1", 404),
+        ("articles/1/images/-1", 400),
+        ("articles/1/images/abc", 400),
+        ("articles/1/videos/2", 404),
+        ("articles/1/videos/1", 404),
+        ("articles/1/videos/99", 404),
+        ("articles/99/videos/4", 404),
+        ("articles/1/videos/-1", 400),
+        ("articles/1/videos/abc", 400),
+    ] {
+        s.get(path, status).await;
+    }
+    let video_url = s.url("/api/v1/articles/1/videos/4");
+    let expected_video = b"\0\0\0\x18ftypisom\0\0\0\0isommp42tail!";
+    let head = s
+        .client
+        .head(&video_url)
+        .bearer_auth(TOKEN)
+        .header(header::RANGE, "bytes=0-3")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), 200);
+    assert_eq!(head.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(head.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(head.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(head.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(
+        head.headers()[header::CONTENT_LENGTH],
+        expected_video.len().to_string()
+    );
+    assert!(head.bytes().await.unwrap().is_empty());
+    let full = s
+        .client
+        .get(&video_url)
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(full.status(), 200);
+    assert_eq!(full.bytes().await.unwrap().as_ref(), expected_video);
+    let partial = s
+        .client
+        .get(&video_url)
+        .bearer_auth(TOKEN)
+        .header(header::RANGE, "bytes=-5")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(partial.status(), 206);
+    assert_eq!(
+        partial.headers()[header::CONTENT_RANGE],
+        format!(
+            "bytes {}-{}/{}",
+            expected_video.len() - 5,
+            expected_video.len() - 1,
+            expected_video.len()
+        )
+    );
+    assert_eq!(partial.bytes().await.unwrap().as_ref(), b"tail!");
+    let if_range = s
+        .client
+        .get(&video_url)
+        .bearer_auth(TOKEN)
+        .header(header::RANGE, "bytes=0-3")
+        .header(header::IF_RANGE, "\"etag\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(if_range.status(), 200);
+    assert_eq!(if_range.bytes().await.unwrap().as_ref(), expected_video);
+    let bad_range = s
+        .client
+        .get(&video_url)
+        .bearer_auth(TOKEN)
+        .header(header::RANGE, "bytes=999-")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_range.status(), 416);
+    assert_eq!(
+        bad_range.headers()[header::CONTENT_RANGE],
+        format!("bytes */{}", expected_video.len())
+    );
+    // Corrupted video header, corrupted image, and >32 MiB image must all report available=false and 404.
+    let img_path = s._dir.path().join("secret-root/secret/secret.jpg");
+    let orig_img = std::fs::read(&img_path).unwrap();
+    let vid_path = s._dir.path().join("secret-root/secret/secret-video.mp4");
+    let orig_vid = std::fs::read(&vid_path).unwrap();
+    std::fs::write(&vid_path, b"not-a-valid-mp4").unwrap();
+    std::fs::write(&img_path, b"not-a-valid-image").unwrap();
+    let degraded = s.get("articles/1?format=json", 200).await;
+    assert_eq!(degraded["blocks"][1]["available"], false);
+    assert_eq!(degraded["blocks"][4]["available"], false);
+    assert_eq!(degraded["images"][1]["available"], false);
+    assert_eq!(degraded["videos"][1]["available"], false);
+    s.get("articles/1/images/1", 404).await;
+    s.get("articles/1/videos/4", 404).await;
+    // Keep valid JPEG magic header so the >32 MiB test exercises the size limit, not magic checks.
+    std::fs::write(&img_path, &orig_img).unwrap();
+    let big = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&img_path)
+        .unwrap();
+    big.set_len(32 * 1024 * 1024).unwrap();
+    drop(big);
+    assert_eq!(
+        s.get("articles/1", 200).await["images"][1]["available"],
+        true
+    );
+    let exact_limit = s
+        .client
+        .get(s.url("/api/v1/articles/1/images/1"))
+        .bearer_auth(TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exact_limit.status(), 200);
+    assert_eq!(exact_limit.bytes().await.unwrap().len(), 32 * 1024 * 1024);
+    let too_big = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&img_path)
+        .unwrap();
+    too_big.set_len(32 * 1024 * 1024 + 1).unwrap();
+    drop(too_big);
+    assert_eq!(
+        s.get("articles/1", 200).await["images"][1]["available"],
+        false
+    );
+    s.get("articles/1/images/1", 404).await;
+    std::fs::write(&img_path, orig_img).unwrap();
+    std::fs::write(&vid_path, orig_vid).unwrap();
     s.get("articles/%FF", 400).await;
     s.get("articles/1?format=html", 400).await;
     s.get("articles/99", 404).await;
@@ -294,7 +486,7 @@ async fn mcp_protocol_and_tools() {
     assert_eq!(notification.status(), 202);
     assert_eq!(s.rpc("ping", json!({})).await, json!({}));
     let tools = s.rpc("tools/list", json!({})).await;
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 8);
     for (tool, good, bad, expected) in [
         ("list_authors", json!({}), json!({"q":1}), "articleCount"),
         (
@@ -338,6 +530,286 @@ async fn mcp_protocol_and_tools() {
             if !err {
                 assert!(text.contains(expected), "{tool}: {text}")
             }
+        }
+    }
+    for (args, expected_kind, expected_pos, mime, magic) in [
+        (
+            json!({"id":"1","cover":true}),
+            "cover",
+            Value::Null,
+            "image/png",
+            &b"\x89PNG\r\n\x1a\n"[..],
+        ),
+        (
+            json!({"id":"1","position":1}),
+            "block",
+            json!(1),
+            "image/jpeg",
+            &b"\xff\xd8\xff"[..],
+        ),
+    ] {
+        let result = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_image","arguments":args}),
+            )
+            .await;
+        assert_eq!(result["isError"], false, "{result}");
+        let items = result["content"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let meta_text = items[0]["text"].as_str().unwrap();
+        assert!(!meta_text.contains("secret"));
+        let meta: Value = serde_json::from_str(meta_text).unwrap();
+        assert_eq!(meta["articleId"], "1");
+        assert_eq!(meta["kind"], expected_kind);
+        assert_eq!(meta["position"], expected_pos);
+        assert_eq!(meta["mimeType"], mime);
+        assert_eq!(items[1]["type"], "image");
+        assert_eq!(items[1]["mimeType"], mime);
+        let bytes = STANDARD.decode(items[1]["data"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["bytes"], bytes.len());
+        assert!(bytes.starts_with(magic));
+    }
+    for bad in [
+        json!({"id":"1"}),
+        json!({"id":"1","cover":true,"position":1}),
+        json!({"id":"1","cover":false}),
+        json!({"id":"1","position":-1}),
+        json!({"id":"1","position":3}),
+        json!({"id":"2","cover":true}),
+        json!({"id":"99","cover":true}),
+    ] {
+        let result = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_image","arguments":bad}),
+            )
+            .await;
+        assert_eq!(result["isError"], true, "{bad}: {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("/private"));
+    }
+    for (tool, bad) in [
+        ("get_article_video_info", json!({"id":"1","position":-1})),
+        ("get_article_video_info", json!({"id":"1","position":2})),
+        ("get_article_video_info", json!({"id":"1","position":1})),
+        ("get_article_video_info", json!({"id":"99","position":4})),
+        (
+            "get_article_video_frames",
+            json!({"id":"1","position":4,"count":2,"timestamps":[0.5]}),
+        ),
+        (
+            "get_article_video_frames",
+            json!({"id":"1","position":4,"count":0}),
+        ),
+        (
+            "get_article_video_frames",
+            json!({"id":"1","position":4,"count":9}),
+        ),
+        (
+            "get_article_video_frames",
+            json!({"id":"1","position":4,"timestamps":[]}),
+        ),
+        (
+            "get_article_video_frames",
+            json!({"id":"1","position":4,"timestamps":[-0.1]}),
+        ),
+        ("get_article_video_frames", json!({"id":"1","position":2})),
+        ("get_article_video_frames", json!({"id":"99","position":4})),
+    ] {
+        let result = s
+            .rpc("tools/call", json!({"name":tool,"arguments":bad}))
+            .await;
+        assert_eq!(result["isError"], true, "{tool} {bad}: {result}");
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("secret"));
+        assert!(!text.contains("/private"));
+    }
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/usr/bin/ffmpeg").is_file()
+        && std::path::Path::new("/usr/bin/ffprobe").is_file()
+    {
+        let video_path = s._dir.path().join("secret-root/secret/secret-video.mp4");
+        let status = std::process::Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x240:rate=10",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&video_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let info_res = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_video_info","arguments":{"id":"1","position":4}}),
+            )
+            .await;
+        assert_eq!(info_res["isError"], false, "{info_res}");
+        let info_text = info_res["content"][0]["text"].as_str().unwrap();
+        assert!(!info_text.contains("secret"));
+        let info: Value = serde_json::from_str(info_text).unwrap();
+        assert_eq!(info["articleId"], "1");
+        assert_eq!(info["position"], 4);
+        assert_eq!(info["mimeType"], "video/mp4");
+        assert_eq!(info["width"], 320);
+        assert_eq!(info["height"], 240);
+        assert_eq!(info["hasAudio"], true);
+        assert!(info["durationSeconds"].as_f64().unwrap() >= 1.8);
+        assert!(info["bytes"].as_u64().unwrap() > 1000);
+
+        let frames_res = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_video_frames","arguments":{"id":"1","position":4,"count":3}}),
+            )
+            .await;
+        assert_eq!(frames_res["isError"], false, "{frames_res}");
+        let items = frames_res["content"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        let meta_text = items[0]["text"].as_str().unwrap();
+        assert!(!meta_text.contains("secret"));
+        let meta: Value = serde_json::from_str(meta_text).unwrap();
+        assert_eq!(meta["articleId"], "1");
+        assert_eq!(meta["position"], 4);
+        assert_eq!(meta["frameCount"], 3);
+        let meta_frames = meta["frames"].as_array().unwrap();
+        assert_eq!(meta_frames.len(), 3);
+        for (i, item) in items[1..].iter().enumerate() {
+            assert_eq!(item["type"], "image");
+            assert_eq!(item["mimeType"], "image/jpeg");
+            let bytes = STANDARD.decode(item["data"].as_str().unwrap()).unwrap();
+            assert!(bytes.starts_with(b"\xff\xd8\xff"));
+            assert_eq!(meta_frames[i]["index"], i);
+            assert_eq!(meta_frames[i]["bytes"], bytes.len());
+        }
+
+        let exact_res = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_video_frames","arguments":{"id":"1","position":4,"timestamps":[0.2,1.95,2.0]}}),
+            )
+            .await;
+        assert_eq!(exact_res["isError"], false, "{exact_res}");
+        let exact_items = exact_res["content"].as_array().unwrap();
+        assert_eq!(exact_items.len(), 4);
+        let exact_meta: Value =
+            serde_json::from_str(exact_items[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(exact_meta["frameCount"], 3);
+        assert_eq!(exact_meta["frames"][0]["timestampSeconds"], 0.2);
+        for (i, item) in exact_items[1..].iter().enumerate() {
+            let bytes = STANDARD.decode(item["data"].as_str().unwrap()).unwrap();
+            assert!(bytes.starts_with(b"\xff\xd8\xff"));
+            assert!(
+                exact_meta["frames"][i]["timestampSeconds"]
+                    .as_f64()
+                    .unwrap()
+                    <= 2.0
+            );
+        }
+
+        let oob = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_video_frames","arguments":{"id":"1","position":4,"timestamps":[2.01]}}),
+            )
+            .await;
+        assert_eq!(oob["isError"], true, "{oob}");
+
+        // 0.5s 10fps short video overview must decode all 4 frames without empty-frame failure.
+        let status = std::process::Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=0.5:size=160x120:rate=10",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&video_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let short_res = s
+            .rpc(
+                "tools/call",
+                json!({"name":"get_article_video_frames","arguments":{"id":"1","position":4,"count":4}}),
+            )
+            .await;
+        assert_eq!(short_res["isError"], false, "{short_res}");
+        let short_items = short_res["content"].as_array().unwrap();
+        assert_eq!(short_items.len(), 5);
+        let short_frames: Vec<Vec<u8>> = short_items[1..]
+            .iter()
+            .map(|item| {
+                let bytes = STANDARD.decode(item["data"].as_str().unwrap()).unwrap();
+                assert!(bytes.starts_with(b"\xff\xd8\xff"));
+                bytes
+            })
+            .collect();
+        assert_ne!(
+            short_frames[2], short_frames[3],
+            "last two frames of dynamic 0.5s 10fps video must be distinct"
+        );
+
+        // Audio-only MP4 must be rejected cleanly by both probe and frame extraction.
+        let status = std::process::Command::new("/usr/bin/ffmpeg")
+            .args([
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&video_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        for tool in ["get_article_video_info", "get_article_video_frames"] {
+            let res = s
+                .rpc(
+                    "tools/call",
+                    json!({"name":tool,"arguments":{"id":"1","position":4}}),
+                )
+                .await;
+            assert_eq!(res["isError"], true, "{tool}: {res}");
+            let text = res["content"][0]["text"].as_str().unwrap();
+            assert!(!text.contains("secret"));
         }
     }
     s.listener.stop().await;
@@ -388,4 +860,86 @@ async fn rebind_token_conflict_and_restart() {
     restarted.save(config.clone()).await.unwrap();
     assert!(TcpListener::bind(("127.0.0.1", config.port)).await.is_ok());
     assert!(!api_config::load(data).unwrap().enabled);
+}
+
+#[tokio::test]
+async fn stalled_video_readers_reclaim_stream_permits_on_write_idle_timeout() {
+    use tokio::{io::AsyncWriteExt, net::TcpSocket};
+    let dir = tempfile::tempdir().unwrap();
+    seed_api_fixture(dir.path()).unwrap();
+    let vid_path = dir.path().join("secret-root/secret/secret-video.mp4");
+    let header = b"\0\0\0\x18ftypisom\0\0\0\0isommp42";
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(&vid_path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, header).unwrap();
+    file.set_len(64 * 1024 * 1024).unwrap();
+    drop(file);
+
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let listener = Listener::start_with_idle_timeout(
+        socket,
+        dir.path().to_owned(),
+        &ApiServiceConfig {
+            token: TOKEN.into(),
+            ..Default::default()
+        },
+        std::time::Duration::from_millis(250),
+    );
+    let mut peers = Vec::new();
+    for _ in 0..16 {
+        let tcp = TcpSocket::new_v4().unwrap();
+        tcp.set_recv_buffer_size(4096).unwrap();
+        let mut peer = tcp.connect(addr).await.unwrap();
+        let req = format!(
+            "GET /api/v1/articles/1/videos/4 HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+        );
+        peer.write_all(req.as_bytes()).await.unwrap();
+        peers.push(peer);
+    }
+    let client = Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{addr}/api/v1/articles/1/videos/4");
+    // Wait until all 16 stream slots are saturated by the unread peers -> 503.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let status = client
+                .get(&url)
+                .bearer_auth(TOKEN)
+                .header(header::RANGE, "bytes=0-3")
+                .send()
+                .await
+                .unwrap()
+                .status();
+            if status == 503 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("16 stalled readers should saturate stream permits");
+    // Without peers reading anything, write-idle timeout must close them and free slots.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let resp = client
+                .get(&url)
+                .bearer_auth(TOKEN)
+                .header(header::RANGE, "bytes=0-3")
+                .send()
+                .await
+                .unwrap();
+            if resp.status() == 206 {
+                assert_eq!(resp.bytes().await.unwrap().as_ref(), &header[..4]);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("write-idle timeout must reclaim stalled video stream permits");
+    drop(peers);
+    listener.stop().await;
 }

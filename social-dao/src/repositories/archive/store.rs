@@ -6,10 +6,7 @@ use crate::models::{
 };
 use rusqlite::{params, Connection, OptionalExtension};
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 pub enum Action {
     Added,
@@ -593,19 +590,69 @@ pub(super) fn article_dir(root: &str, folder: &str) -> ImportResult<PathBuf> {
     safe_path(root, folder)
 }
 
-fn read_image(dir: &Path, file: &str) -> ImportResult<Vec<u8>> {
+const MAX_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(super) fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+pub(super) fn image_file_exists(dir: &Path, file: &str) -> bool {
+    let Ok(path) = safe_path(dir, file) else {
+        return false;
+    };
+    let Ok(mut f) = super::video::open_regular(&path) else {
+        return false;
+    };
+    let Ok(meta) = f.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES {
+        return false;
+    }
+    let mut header = [0u8; 12];
+    let mut read = 0;
+    while read < header.len() {
+        match std::io::Read::read(&mut f, &mut header[read..]) {
+            Ok(0) => break,
+            Ok(n) => read += n,
+            Err(_) => return false,
+        }
+    }
+    image_mime(&header[..read]).is_some()
+}
+
+pub(super) fn read_image_with_mime(
+    dir: &Path,
+    file: &str,
+) -> ImportResult<(Vec<u8>, &'static str)> {
     let path = safe_path(dir, file)?;
-    let meta = path.metadata()?;
-    if !meta.is_file() || meta.len() > 32 * 1024 * 1024 {
+    let handle = super::video::open_regular(&path).map_err(|_| "图片不可用或大于 32 MiB")?;
+    let meta = handle.metadata()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES {
         return Err("图片不可用或大于 32 MiB".into());
     }
-    let bytes = fs::read(path)?;
-    if !(bytes.starts_with(b"\xff\xd8\xff")
-        || bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        || bytes.starts_with(b"GIF8")
-        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
-    {
-        return Err("图片格式不支持或文件已损坏".into());
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_IMAGE_BYTES) as usize);
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(handle, MAX_IMAGE_BYTES + 1),
+        &mut bytes,
+    )?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("图片不可用或大于 32 MiB".into());
     }
-    Ok(bytes)
+    let mime = image_mime(&bytes).ok_or("图片格式不支持或文件已损坏")?;
+    Ok((bytes, mime))
+}
+
+fn read_image(dir: &Path, file: &str) -> ImportResult<Vec<u8>> {
+    read_image_with_mime(dir, file).map(|(bytes, _)| bytes)
 }

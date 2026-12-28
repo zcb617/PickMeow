@@ -15,7 +15,14 @@ const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
 const aboutError = ref('');
 const projectError = ref('');
 const openingProject = ref(false);
-const changelog = __DESKTOP_CHANGELOG__;
+// CHANGELOG.md 使用二级标题分隔版本，正文只按纯文本展示。
+const releases = (__DESKTOP_CHANGELOG__ ?? '')
+  .split(/^##[ \t]+/m)
+  .slice(1)
+  .map(section => {
+    const [version, ...notes] = section.split('\n');
+    return { version: version.trim(), notes: notes.join('\n').trim() };
+  });
 const platformNames: Record<string, string> = {
   linux: 'Linux',
   macos: 'macOS',
@@ -274,6 +281,12 @@ onBeforeUnmount(() => {
       <section aria-labelledby="about-heading">
         <div class="heading">
           <h2 id="about-heading">关于拾喵</h2>
+          <button class="project-link" type="button" :disabled="openingProject" @click="openGitHub">
+            GitHub 项目
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 12 12 4M4 4h8v8" />
+            </svg>
+          </button>
         </div>
         <div class="card">
           <dl v-if="about" class="about-info">
@@ -290,16 +303,16 @@ onBeforeUnmount(() => {
               <dd>{{ platformNames[about.os] ?? about.os }} ({{ about.arch }})</dd>
             </div>
           </dl>
-          <div class="row">
-            <button type="button" :disabled="openingProject" @click="openGitHub">
-              GitHub 项目
-            </button>
-          </div>
-          <details class="changelog">
-            <summary class="row">更新日志</summary>
-            <pre v-if="changelog">{{ changelog }}</pre>
+          <div class="changelog">
+            <h3>更新日志</h3>
+            <div v-if="releases.length">
+              <div v-for="release in releases" :key="release.version" class="release">
+                <strong>{{ release.version }}</strong>
+                <p>{{ release.notes }}</p>
+              </div>
+            </div>
             <p v-else>此构建未附带更新日志。</p>
-          </details>
+          </div>
         </div>
         <p v-if="aboutError" role="alert">{{ aboutError }}</p>
         <p v-if="projectError" role="alert">{{ projectError }}</p>
@@ -410,33 +423,75 @@ h3 {
   width: 9em;
 }
 .sync-settings .row + .row,
-.about-info .row + .row,
-.about-info + .row,
-.changelog {
+.about-info + .changelog {
   border-top: 1px solid #edf1f7;
 }
+.project-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 0;
+  border: none;
+  background: transparent;
+  color: var(--accent);
+}
+.project-link:hover {
+  text-decoration: underline;
+}
+.project-link svg {
+  width: 14px;
+  height: 14px;
+}
 .about-info {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 0;
-  font-size: 13px;
+  padding: 14px 0;
+}
+.about-info .row {
+  display: block;
+  padding: 0 14px;
+  background: none;
+}
+.about-info .row + .row {
+  border-left: 1px solid #edf1f7;
+}
+.about-info dt,
+.changelog h3 {
+  color: var(--muted);
+  font-size: 12px;
 }
 .about-info dd {
-  margin: 0;
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-.changelog summary {
-  display: list-item;
-  min-height: auto;
-  cursor: pointer;
-  font-size: 13px;
+.changelog,
+.release {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
 }
-.changelog pre,
+.changelog {
+  padding: 10px 14px;
+  background: #fafbfd;
+}
+.changelog h3 {
+  flex: none;
+}
+.release + .release {
+  margin-top: 8px;
+}
+.release strong {
+  color: var(--accent);
+  font-size: 12px;
+}
 .changelog p {
   margin: 0;
-  padding: 8px 14px 14px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: inherit;
-  font-size: 13px;
 }
 [role='alert'] {
   margin: 0;

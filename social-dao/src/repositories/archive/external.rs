@@ -1,12 +1,42 @@
-use super::{search, Library};
-use crate::models::{api, ImportResult};
+use super::{parse, search, store, video, Library};
+use crate::models::{api, archive::VideoFormat, ImportResult};
 use chrono::{DateTime, SecondsFormat};
 use rusqlite::{params, OptionalExtension, Row};
 
 #[cfg(feature = "test-support")]
 pub fn seed_api_fixture(data: &std::path::Path) -> ImportResult<()> {
+    const SAMPLE_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82";
+    const SAMPLE_JPEG: &[u8] =
+        b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9";
+    const SAMPLE_MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\0\0isommp42tail!";
     let lib = Library::open(data)?;
     seed_archive(&lib.0)?;
+    let root = data.join("secret-root");
+    let dir = root.join("secret");
+    std::fs::create_dir_all(&dir)?;
+    let root = root.canonicalize()?;
+    std::fs::write(
+        dir.join("原始数据.json"),
+        r#"{"url":"https://x.com/Alice/status/1","cover":"secret-cover.png"}"#,
+    )?;
+    std::fs::write(dir.join("secret-cover.png"), SAMPLE_PNG)?;
+    std::fs::write(dir.join("secret.jpg"), SAMPLE_JPEG)?;
+    std::fs::write(dir.join("secret-video.mp4"), SAMPLE_MP4)?;
+    let root_text = root.to_str().ok_or("测试目录不是有效 UTF-8")?;
+    lib.0.execute(
+        "UPDATE articles SET archive_root=?1 WHERE article_id='1'",
+        [root_text],
+    )?;
+    lib.0.execute(
+        "UPDATE article_versions SET archive_root=?1 WHERE article_id='1'",
+        [root_text],
+    )?;
+    lib.0.execute(
+        "INSERT INTO blocks(article_id,position,kind,text_content,relative_file,source_url,missing_reason)
+         VALUES ('1',3,'image',NULL,NULL,NULL,'secret-missing'),
+                ('1',4,'video',NULL,'secret-video.mp4',NULL,NULL)",
+        [],
+    )?;
     Ok(())
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -51,11 +81,14 @@ fn summary(r: &Row) -> rusqlite::Result<api::ArticleSummary> {
 }
 const FIELDS: &str = "i.article_id, a.source_url, i.author_name, '@'||ltrim(i.author_handle,'@'),
     i.title, a.excerpt, i.content_state, i.published_ms, i.is_favorite";
+type VideoProbeCandidate = (usize, VideoFormat, Vec<u8>);
 type CurrentContent = (
     api::ArticleSummary,
     Option<i64>,
     String,
+    Option<bool>,
     Vec<api::PublicBlock>,
+    Vec<VideoProbeCandidate>,
 );
 impl Library {
     pub fn authors(&self, q: &api::AuthorQuery) -> ImportResult<Vec<api::AuthorSummary>> {
@@ -184,30 +217,183 @@ impl Library {
         let metadata = db
             .query_row(
                 &format!(
-            "SELECT {FIELDS},v.collected_ms,a.body FROM inbox i JOIN articles a USING(article_id)
+            "SELECT {FIELDS},v.collected_ms,a.body,a.archive_root,a.relative_dir
+             FROM inbox i JOIN articles a USING(article_id)
              LEFT JOIN article_versions v ON v.version_id=a.current_version_id WHERE i.article_id=?"
         ),
                 [id],
-                |r| Ok((summary(r)?, r.get(9)?, r.get(10)?)),
+                |r| {
+                    Ok((
+                        summary(r)?,
+                        r.get(9)?,
+                        r.get(10)?,
+                        r.get::<_, String>(11)?,
+                        r.get::<_, String>(12)?,
+                    ))
+                },
             )
             .optional()?;
-        let Some((article, collected, body)) = metadata else {
+        let Some((article, collected, body, root, folder)) = metadata else {
             return Ok(None);
         };
+        let dir = store::article_dir(&root, &folder).ok();
+        let cover = dir.as_deref().and_then(|d| {
+            parse::cover_file(d, id)
+                .ok()
+                .flatten()
+                .map(|file| store::image_file_exists(d, &file))
+        });
+        let mut video_candidates = Vec::new();
         let blocks = db
             .prepare(
-                "SELECT kind,CASE WHEN kind='text' THEN text_content END
+                "SELECT position,kind,CASE WHEN kind='text' THEN text_content END,relative_file,missing_reason
              FROM blocks WHERE article_id=? ORDER BY position",
             )?
             .query_map([id], |r| {
-                Ok(api::PublicBlock {
-                    kind: r.get(0)?,
-                    text: r.get(1)?,
-                })
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
             })?
-            .collect::<rusqlite::Result<_>>()?;
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .enumerate()
+            .map(|(index, (position, kind, text, relative_file, missing_reason))| {
+                let available = match kind.as_str() {
+                    "image" => Some(
+                        missing_reason.is_none()
+                            && relative_file.as_deref().is_some_and(|file| {
+                                dir.as_deref()
+                                    .is_some_and(|d| store::image_file_exists(d, file))
+                            }),
+                    ),
+                    "video" => {
+                        if missing_reason.is_none() {
+                            if let Some((format, header)) = relative_file
+                                .as_deref()
+                                .and_then(|file| video::probe_video_header(&root, &folder, file))
+                            {
+                                video_candidates.push((index, format, header));
+                            }
+                        }
+                        Some(false)
+                    }
+                    _ => None,
+                };
+                api::PublicBlock {
+                    position,
+                    kind,
+                    text,
+                    available,
+                }
+            })
+            .collect();
         db.commit()?;
-        Ok(Some((article, collected, body, blocks)))
+        Ok(Some((
+            article,
+            collected,
+            body,
+            cover,
+            blocks,
+            video_candidates,
+        )))
+    }
+    pub fn external_cover(&self, id: &str) -> api::QueryResult<api::ArticleImage> {
+        let row: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT archive_root,relative_dir FROM articles WHERE article_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| api::QueryError::Internal)?;
+        let Some((root, folder)) = row else {
+            return Err(api::QueryError::NotFound);
+        };
+        let dir = store::article_dir(&root, &folder)
+            .map_err(|_| api::QueryError::MediaNotFound("文章无可用封面图"))?;
+        let file = parse::cover_file(&dir, id)
+            .ok()
+            .flatten()
+            .ok_or(api::QueryError::MediaNotFound("文章无可用封面图"))?;
+        let (bytes, mime_type) = store::read_image_with_mime(&dir, &file)
+            .map_err(|_| api::QueryError::MediaNotFound("文章无可用封面图"))?;
+        Ok(api::ArticleImage {
+            article_id: id.to_owned(),
+            kind: api::ArticleImageKind::Cover,
+            position: None,
+            mime_type,
+            bytes,
+        })
+    }
+    pub fn external_image(&self, id: &str, position: i64) -> api::QueryResult<api::ArticleImage> {
+        let exists: Option<i64> = self
+            .0
+            .query_row("SELECT 1 FROM articles WHERE article_id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| api::QueryError::Internal)?;
+        if exists.is_none() {
+            return Err(api::QueryError::NotFound);
+        }
+        let row: Option<(String, String, Option<String>, Option<String>)> = self
+            .0
+            .query_row(
+                "SELECT a.archive_root,a.relative_dir,b.relative_file,b.missing_reason
+                 FROM articles a JOIN blocks b USING(article_id)
+                 WHERE a.article_id=?1 AND b.position=?2 AND b.kind='image'",
+                params![id, position],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|_| api::QueryError::Internal)?;
+        let Some((root, folder, Some(file), None)) = row else {
+            return Err(api::QueryError::MediaNotFound("图片不存在或未归档"));
+        };
+        let dir = store::article_dir(&root, &folder)
+            .map_err(|_| api::QueryError::MediaNotFound("图片不存在或未归档"))?;
+        let (bytes, mime_type) = store::read_image_with_mime(&dir, &file)
+            .map_err(|_| api::QueryError::MediaNotFound("图片不存在或未归档"))?;
+        Ok(api::ArticleImage {
+            article_id: id.to_owned(),
+            kind: api::ArticleImageKind::Block,
+            position: Some(position),
+            mime_type,
+            bytes,
+        })
+    }
+    pub fn external_video(&self, id: &str, position: i64) -> api::QueryResult<super::VideoFile> {
+        let exists: Option<i64> = self
+            .0
+            .query_row("SELECT 1 FROM articles WHERE article_id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(|_| api::QueryError::Internal)?;
+        if exists.is_none() {
+            return Err(api::QueryError::NotFound);
+        }
+        let row: Option<(String, String, Option<String>, Option<String>)> = self
+            .0
+            .query_row(
+                "SELECT a.archive_root,a.relative_dir,b.relative_file,b.missing_reason
+                 FROM articles a JOIN blocks b USING(article_id)
+                 WHERE a.article_id=?1 AND b.position=?2 AND b.kind='video'",
+                params![id, position],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()
+            .map_err(|_| api::QueryError::Internal)?;
+        let Some((root, folder, Some(file), None)) = row else {
+            return Err(api::QueryError::MediaNotFound("视频不存在或未归档"));
+        };
+        video::open_path(&root, &folder, &file)
+            .map_err(|_| api::QueryError::MediaNotFound("视频不存在或未归档"))
     }
     pub fn latest_metrics(&self, ids: &[String]) -> ImportResult<Vec<api::ArticleMetricsEntry>> {
         let mut stmt = self.0.prepare(

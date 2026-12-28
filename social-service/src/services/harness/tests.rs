@@ -74,7 +74,7 @@ fn codex_comments_backups_drift_and_removal() {
         env.codex_home.join("skills/social-library/SKILL.md")
     );
     assert_eq!(contents(&item.skill_path), SKILL);
-    assert!(SKILL.contains("<!-- social-library-version: 1 -->"));
+    assert!(SKILL.contains("<!-- social-library-version: 3 -->"));
     assert!(!SKILL.contains(TOKEN));
     sync_one(data, &env, kind).unwrap();
     assert_eq!(contents(&path), installed);

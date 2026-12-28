@@ -25,10 +25,7 @@ impl VideoFile {
     }
 
     pub fn expected_mime(&self) -> &'static str {
-        match self.format {
-            VideoFormat::Mp4 => "video/mp4",
-            VideoFormat::Webm => "video/webm",
-        }
+        self.format.mime_type()
     }
 
     pub fn byte_len(&self) -> u64 {
@@ -50,6 +47,50 @@ pub fn video_file_exists(root: &str, folder: &str, file: &str) -> bool {
     video_path(root, folder, file)
         .and_then(|path| Ok(path.symlink_metadata()?))
         .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
+}
+
+pub(super) fn probe_video_header(
+    root: &str,
+    folder: &str,
+    file: &str,
+) -> Option<(VideoFormat, Vec<u8>)> {
+    let path = video_path(root, folder, file).ok()?;
+    let format = video_format(&path)?;
+    let mut handle = open_regular(&path).ok()?;
+    let len = handle.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    let mut header = vec![0; len.min(HEADER_BYTES as u64) as usize];
+    handle.read_exact(&mut header).ok()?;
+    Some((format, header))
+}
+
+fn video_format(path: &Path) -> Option<VideoFormat> {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => Some(VideoFormat::Mp4),
+        Some(ext) if ext.eq_ignore_ascii_case("webm") => Some(VideoFormat::Webm),
+        _ => None,
+    }
+}
+
+pub(super) fn open_path(root: &str, folder: &str, file: &str) -> ImportResult<VideoFile> {
+    let path = video_path(root, folder, file)?;
+    let format = video_format(&path).ok_or(FORMAT)?;
+    let mut file = open_regular(&path).map_err(|_| UNAVAILABLE)?;
+    let len = file.metadata().map_err(|_| UNAVAILABLE)?.len();
+    if len == 0 {
+        return Err(EMPTY.into());
+    }
+    let mut header = vec![0; len.min(HEADER_BYTES as u64) as usize];
+    file.read_exact(&mut header).map_err(|_| UNAVAILABLE)?;
+    file.rewind().map_err(|_| UNAVAILABLE)?;
+    Ok(VideoFile {
+        file,
+        format,
+        header,
+        len,
+    })
 }
 
 fn video_path(root: &str, folder: &str, file: &str) -> ImportResult<PathBuf> {
@@ -87,30 +128,11 @@ pub(super) fn open(
         ),
     }
     .map_err(|_| UNAVAILABLE)?;
-    let path = video_path(&root, &folder, &file)?;
-    let format = match path.extension().and_then(|ext| ext.to_str()) {
-        Some(ext) if ext.eq_ignore_ascii_case("mp4") => VideoFormat::Mp4,
-        Some(ext) if ext.eq_ignore_ascii_case("webm") => VideoFormat::Webm,
-        _ => return Err(FORMAT.into()),
-    };
-    let mut file = open_regular(&path).map_err(|_| UNAVAILABLE)?;
-    let len = file.metadata().map_err(|_| UNAVAILABLE)?.len();
-    if len == 0 {
-        return Err(EMPTY.into());
-    }
-    let mut header = vec![0; len.min(HEADER_BYTES as u64) as usize];
-    file.read_exact(&mut header).map_err(|_| UNAVAILABLE)?;
-    file.rewind().map_err(|_| UNAVAILABLE)?;
-    Ok(VideoFile {
-        file,
-        format,
-        header,
-        len,
-    })
+    open_path(&root, &folder, &file)
 }
 
 #[cfg(target_os = "linux")]
-fn open_regular(path: &Path) -> std::io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> std::io::Result<File> {
     use std::{
         fs,
         os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
@@ -127,7 +149,7 @@ fn open_regular(path: &Path) -> std::io::Result<File> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn open_regular(path: &Path) -> std::io::Result<File> {
+pub(super) fn open_regular(path: &Path) -> std::io::Result<File> {
     if !path.symlink_metadata()?.is_file() {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }

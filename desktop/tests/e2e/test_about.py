@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import tomllib
@@ -36,13 +37,20 @@ class TestAbout(AppTest):
         self.assertTrue(metadata.data['arch'])
         display_version = f'{version}-dev' + (f'.{revision}' if revision else '')
         self.wait_text('关于拾喵', display_version, revision or '未记录', f'Linux ({metadata.data["arch"]})')
-        self._js('document.querySelector(".changelog summary").click()')
         changelog = root / 'CHANGELOG.md'
-        if changelog.exists():
-            self.assertEqual(self._js('return document.querySelector(".changelog pre").textContent'),
-                             changelog.read_text())
+        source = changelog.read_text() if changelog.exists() else ''
+        entries = re.split(r'^##[ \t]+([^\n]+)\n', source, flags=re.MULTILINE)
+        if len(entries) > 1:
+            expected = [[v.strip(), notes.strip()] for v, notes in zip(entries[1::2], entries[2::2])]
+            visible = self._js('''
+                return [...document.querySelectorAll('.changelog .release')]
+                    .filter(row => row.getClientRects().length)
+                    .map(row => [row.querySelector('strong').innerText, row.querySelector('p').innerText])
+            ''')
+            self.assertEqual(visible, expected)
         else:
             self.wait_text('此构建未附带更新日志。')
+        self.screenshot('about')
         with self.observe('open_project_home') as opened:
             self.click('GitHub 项目')
         self.assertTrue(opened.ok, opened.error)

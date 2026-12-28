@@ -57,6 +57,15 @@ pub enum VideoFormat {
     Webm,
 }
 
+impl VideoFormat {
+    pub const fn mime_type(self) -> &'static str {
+        match self {
+            Self::Mp4 => "video/mp4",
+            Self::Webm => "video/webm",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum MediaSlot {
     Image(usize),

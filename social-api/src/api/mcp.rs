@@ -1,16 +1,58 @@
-use super::http::{self, Data};
+use super::http::{self, ApiState, Data};
 use axum::{
     body::Bytes,
     extract::State,
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use serde::{de::DeserializeOwned, Deserialize};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
-use social_dto::contracts::api::MetricToolRequest;
+use social_dto::contracts::api::{
+    ArticleImageMetaDto, ArticleVideoFrameMetaDto, ArticleVideoFramesMetaDto, ImageToolRequest,
+    MetricToolRequest, VideoFramesToolRequest, VideoInfoToolRequest,
+};
 use social_model::models::api::{QueryError, QueryResult};
 use social_service::services::archive;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum McpContent {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: &'static str,
+    },
+}
+
+#[derive(Serialize)]
+struct ToolCallResult {
+    #[serde(rename = "isError")]
+    is_error: bool,
+    content: Vec<McpContent>,
+}
+
+#[derive(Serialize)]
+struct ToolCallEnvelope<'a> {
+    jsonrpc: &'static str,
+    id: &'a Value,
+    result: ToolCallResult,
+}
 
 fn tools() -> Value {
     let string = json!({"type":"string"});
@@ -46,12 +88,33 @@ fn tools() -> Value {
     batch["limit"] = json!({"type":"integer","minimum":1,"maximum":20});
     let mut article = schema(json!({"id":string,"format":format}));
     article["required"] = json!(["id"]);
+    let mut image = schema(json!({
+        "id": string,
+        "cover": {"type":"boolean","description":"为 true 时读取文章封面图，不可与 position 同时为有效目标；传 position 时可省略或为 false"},
+        "position": {"type":"integer","minimum":0,"description":"正文图片块的 position，与 cover: true 二选一"}
+    }));
+    image["required"] = json!(["id"]);
+    let mut video_info = schema(json!({
+        "id": string,
+        "position": {"type":"integer","minimum":0,"description":"正文视频块的 position"}
+    }));
+    video_info["required"] = json!(["id", "position"]);
+    let mut video_frames = schema(json!({
+        "id": string,
+        "position": {"type":"integer","minimum":0,"description":"正文视频块的 position"},
+        "count": {"type":"integer","minimum":1,"maximum":8,"description":"概览模式均匀抽帧数量（默认 4，上限 8；不可与 timestamps 同时传入；两者均省略时默认 count=4）"},
+        "timestamps": {"type":"array","items":{"type":"number","minimum":0},"minItems":1,"maxItems":8,"description":"精看模式指定秒数列表（1 至 8 个，不可与 count 同时传入，不可超出视频时长）"}
+    }));
+    video_frames["required"] = json!(["id", "position"]);
     json!({"tools":[
     {"name":"list_authors","description":"查询作者及归档统计","inputSchema":schema(json!({"q":string,"onlyWithArticles":{"type":"boolean"}}))},
     {"name":"list_articles","description":"筛选文章元数据，互动条件基于最新快照","inputSchema":schema(list)},
-    {"name":"get_article","description":"以文章 ID 获取最新正文","inputSchema":article},
+    {"name":"get_article","description":"以文章 ID 获取最新正文与图片、视频索引","inputSchema":article},
     {"name":"get_articles_batch","description":"按 ids 或筛选条件取最多 20 篇正文，二选一","inputSchema":schema(batch)},
-    {"name":"get_article_metrics","description":"按 id 或 ids 获取最新互动，二选一","inputSchema":schema(json!({"id":string,"ids":ids(100)}))}
+    {"name":"get_article_metrics","description":"按 id 或 ids 获取最新互动，二选一","inputSchema":schema(json!({"id":string,"ids":ids(100)}))},
+    {"name":"get_article_image","description":"按文章 ID 获取封面图或正文指定 position 的本地归档图片，返回多模态图像内容","inputSchema":image},
+    {"name":"get_article_video_info","description":"按文章 ID 与视频块 position 获取本地归档视频的时长、分辨率、音轨与大小等元信息（仅 Linux 支持）","inputSchema":video_info},
+    {"name":"get_article_video_frames","description":"按文章 ID 与视频块 position 均匀抽帧或按指定秒数抽取视频画面，返回多模态图像列表（仅 Linux 支持）","inputSchema":video_frames}
     ]})
 }
 #[derive(Deserialize)]
@@ -63,13 +126,16 @@ fn decode<T: DeserializeOwned>(value: Value) -> QueryResult<T> {
     serde_json::from_value(value)
         .map_err(|_| QueryError::Invalid("工具参数无效，请检查字段名、类型和必填参数"))
 }
-fn invoke(data: Data, params: Value) -> QueryResult<Value> {
-    let call: Call = decode(params)?;
+fn text_content<T: Serialize>(value: T) -> QueryResult<Vec<McpContent>> {
+    let text = serde_json::to_string(&value).map_err(|_| QueryError::Internal)?;
+    Ok(vec![McpContent::Text { text }])
+}
+fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpContent>> {
     let mut args = call.arguments.unwrap_or_else(|| json!({}));
-    Ok(match call.name.as_str() {
-        "list_authors" => json!(archive::authors(&data, decode(args)?)?),
-        "list_articles" => json!(archive::query_articles(&data, decode(args)?)?),
-        "get_article" => json!(http::content(data, decode(args)?)?),
+    match call.name.as_str() {
+        "list_authors" => text_content(archive::authors(&data, decode(args)?)?),
+        "list_articles" => text_content(archive::query_articles(&data, decode(args)?)?),
+        "get_article" => text_content(http::content(data, decode(args)?)?),
         "get_articles_batch" => {
             if args.get("ids").is_none() && args.get("filter").is_none() {
                 let fields = args
@@ -86,23 +152,105 @@ fn invoke(data: Data, params: Value) -> QueryResult<Value> {
                     fields.insert("limit".into(), v);
                 }
             }
-            json!(http::contents(data, decode(args)?)?)
+            text_content(http::contents(data, decode(args)?)?)
         }
         "get_article_metrics" => {
             let r: MetricToolRequest = decode(args)?;
             match (r.id, r.ids) {
-                (Some(id), None) => json!(archive::latest_metrics(&data, &id)?),
-                (None, Some(ids)) => json!(http::metric_items(data, ids)?),
-                _ => return Err(QueryError::Invalid("请提供 id 或 ids，二选一")),
+                (Some(id), None) => text_content(archive::latest_metrics(&data, &id)?),
+                (None, Some(ids)) => text_content(http::metric_items(data, ids)?),
+                _ => Err(QueryError::Invalid("请提供 id 或 ids，二选一")),
             }
         }
-        _ => return Err(QueryError::Invalid("未知工具")),
-    })
+        "get_article_image" => {
+            let r: ImageToolRequest = decode(args)?;
+            let image = match (r.cover, r.position) {
+                (Some(true), None) => archive::article_cover(&data, &r.id)?,
+                (None | Some(false), Some(position)) => {
+                    archive::article_image(&data, &r.id, position)?
+                }
+                _ => {
+                    return Err(QueryError::Invalid(
+                        "请提供 cover: true 或非负整数 position，二选一",
+                    ))
+                }
+            };
+            let meta = ArticleImageMetaDto {
+                article_id: image.article_id,
+                kind: image.kind,
+                position: image.position,
+                mime_type: image.mime_type,
+                bytes: image.bytes.len(),
+            };
+            let meta_text = serde_json::to_string(&meta).map_err(|_| QueryError::Internal)?;
+            Ok(vec![
+                McpContent::Text { text: meta_text },
+                McpContent::Image {
+                    data: STANDARD.encode(&image.bytes),
+                    mime_type: image.mime_type,
+                },
+            ])
+        }
+        "get_article_video_info" => {
+            let r: VideoInfoToolRequest = decode(args)?;
+            text_content(archive::article_video_info(
+                &data, &r.id, r.position, cancel,
+            )?)
+        }
+        "get_article_video_frames" => {
+            let r: VideoFramesToolRequest = decode(args)?;
+            let result = archive::article_video_frames(
+                &data,
+                &r.id,
+                r.position,
+                r.count,
+                r.timestamps,
+                cancel,
+            )?;
+            let frames_meta: Vec<_> = result
+                .frames
+                .iter()
+                .enumerate()
+                .map(|(index, frame)| ArticleVideoFrameMetaDto {
+                    index,
+                    timestamp_seconds: frame.timestamp_seconds,
+                    mime_type: frame.mime_type,
+                    bytes: frame.bytes.len(),
+                })
+                .collect();
+            let meta = ArticleVideoFramesMetaDto {
+                article_id: result.article_id,
+                position: result.position,
+                duration_seconds: result.duration_seconds,
+                frame_count: frames_meta.len(),
+                frames: frames_meta,
+            };
+            let meta_text = serde_json::to_string(&meta).map_err(|_| QueryError::Internal)?;
+            let mut content = Vec::with_capacity(result.frames.len() + 1);
+            content.push(McpContent::Text { text: meta_text });
+            for frame in result.frames {
+                content.push(McpContent::Image {
+                    data: STANDARD.encode(&frame.bytes),
+                    mime_type: frame.mime_type,
+                });
+            }
+            Ok(content)
+        }
+        _ => Err(QueryError::Invalid("未知工具")),
+    }
 }
 fn rpc_error(id: Value, code: i32, message: &str) -> Response {
     Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
 }
-pub(super) async fn handle(State(data): State<Data>, body: Bytes) -> Response {
+fn tool_error_response(id: &Value, message: &str) -> Response {
+    Json(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"isError": true, "content": [{"type": "text", "text": message}]}
+    }))
+    .into_response()
+}
+pub(super) async fn handle(State(state): State<ApiState>, body: Bytes) -> Response {
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return rpc_error(Value::Null, -32700, "JSON 解析失败");
     };
@@ -133,15 +281,82 @@ pub(super) async fn handle(State(data): State<Data>, body: Bytes) -> Response {
         "ping" => json!({}),
         "tools/list" => tools(),
         "tools/call" => {
-            let params = params.clone();
-            let (is_error, text) = match tokio::task::spawn_blocking(move || invoke(data, params))
-                .await
-                .unwrap_or(Err(QueryError::Internal))
-            {
-                Ok(v) => (false, v.to_string()),
-                Err(e) => (true, http::error(e).1.to_owned()),
+            let call: Call = match decode(params.clone()) {
+                Ok(call) => call,
+                Err(e) => return tool_error_response(id, http::error(e).1),
             };
-            json!({"isError":is_error,"content":[{"type":"text","text":text}]})
+            let media_permit = if matches!(
+                call.name.as_str(),
+                "get_article_image" | "get_article_video_frames"
+            ) {
+                match state.media.clone().try_acquire_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return tool_error_response(id, "媒体读取并发已满，请稍后重试"),
+                }
+            } else {
+                None
+            };
+            let video_permit = if matches!(
+                call.name.as_str(),
+                "get_article_video_info" | "get_article_video_frames"
+            ) {
+                match state.video_tools.clone().try_acquire_owned() {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return tool_error_response(id, "视频处理繁忙，请稍后重试"),
+                }
+            } else {
+                None
+            };
+            let cancel = Arc::new(AtomicBool::new(false));
+            let _cancel_guard = CancelOnDrop(cancel.clone());
+            let data = state.data;
+            let rpc_id = id.clone();
+            // Move permits into the blocking closure so cancelling the HTTP request
+            // keeps them held until the blocking read/encoding finishes and drops buffers.
+            let (serialized, media_permit) = tokio::task::spawn_blocking(move || {
+                let _video_permit = video_permit;
+                let (is_error, content) = match invoke(data, call, &cancel) {
+                    Ok(content) => (false, content),
+                    Err(e) => (
+                        true,
+                        vec![McpContent::Text {
+                            text: http::error(e).1.to_owned(),
+                        }],
+                    ),
+                };
+                let envelope = ToolCallEnvelope {
+                    jsonrpc: "2.0",
+                    id: &rpc_id,
+                    result: ToolCallResult { is_error, content },
+                };
+                let bytes = serde_json::to_vec(&envelope).unwrap_or_else(|_| {
+                    "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32603,\"message\":\"响应编码失败\"}}"
+                        .as_bytes()
+                        .to_vec()
+                });
+                (bytes, media_permit)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                let bytes = serde_json::to_vec(&ToolCallEnvelope {
+                    jsonrpc: "2.0",
+                    id,
+                    result: ToolCallResult {
+                        is_error: true,
+                        content: vec![McpContent::Text {
+                            text: "查询失败".into(),
+                        }],
+                    },
+                })
+                .unwrap_or_default();
+                (bytes, None)
+            });
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, serialized.len())
+                .body(http::held_bytes_body(serialized, media_permit))
+                .unwrap();
         }
         _ => return rpc_error(id.clone(), -32601, "未知方法"),
     };

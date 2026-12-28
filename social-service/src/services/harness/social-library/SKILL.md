@@ -2,7 +2,7 @@
 name: social-library
 description: 从本地「内容工作台」素材库检索、筛选并读取已归档文章和最新互动数据，用于写作、学习与创作参考。当用户要求查找、总结、分析或学习已采集的作者文章时使用。
 ---
-<!-- social-library-version: 1 -->
+<!-- social-library-version: 3 -->
 
 ## 读取边界
 
@@ -12,15 +12,18 @@ description: 从本地「内容工作台」素材库检索、筛选并读取已�
 
 1. 摸底：不确定作者账号或库内范围时，先用 `list_authors` 查看 handle 和文章数。
 2. 筛选：用 `list_articles` 缩小候选范围，保留文章 `id`。例如按作者、时间与关键词筛选完整长文：`{"author":"@example","from":"2026-01-01","q":"知识库","state":"full","minLikes":10,"sort":"likes","order":"desc"}`。学习完整写法时优先用 `state: "full"`，不要把摘要当全文。
-3. 按需读取：单篇用 `get_article`，多篇用 `get_articles_batch`，只取最新正文和元数据，默认为 Markdown。分析传播表现时再用 `get_article_metrics` 获取最新一条互动快照。引用文章时附作者、标题与原文链接。
+3. 按需读取：单篇用 `get_article`，多篇用 `get_articles_batch`，只取最新正文、图片与视频索引和元数据，默认为 Markdown。需要查看配图或封面图时，按 `images`（或 Markdown 中的 `[图片 position=N]`）调用 `get_article_image` 按需读取 `available: true` 的图片。需要查看视频画面时，按 `videos`（或 `[视频 position=N]`）先用 `get_article_video_info` 了解时长与分辨率，再用 `get_article_video_frames` 概览抽帧或按秒精看。分析传播表现时再用 `get_article_metrics` 获取最新一条互动快照。引用文章时附作者、标题与原文链接。
 
 ## 工具与参数
 
 - `list_authors`：可传 `q`、`onlyWithArticles`。
 - `list_articles`：可组合 `author`、`from`、`to`、`title`、`q`、`state`、`favorite`。发布时间支持 `YYYY-MM-DD`（服务端本地日期）、ISO 8601 或 UTC 毫秒，含两端。最新互动阈值为 `minViews`、`minLikes`、`minBookmarks`、`minReplies`、`minReposts`；`sort` 支持 `published`、`views`、`likes`、`bookmarks`、`replies`、`reposts`，`order` 为 `asc` 或 `desc`。`limit` 默认 20、最大 100，按 `offset` 翻页。
-- `get_article`：传字符串 `id`；需要结构化块时传 `format: "json"`。
+- `get_article`：传字符串 `id`；需要结构化块时传 `format: "json"`。返回结果包含 `images` 与 `videos` 清单（`available: true` 表示本地归档原文件存在且格式头有效，不保证视频一定可解码）。
 - `get_articles_batch`：传 `ids` 或筛选条件，二选一，每批最多 20 篇。核对 `missingIds`。
 - `get_article_metrics`：传 `id` 或 `ids`，二选一，每批最多 100 篇。`null` 表示未观测或数值未知，不是 0。
+- `get_article_image`：传文章 `id`，并传 `cover: true`（读取封面图）或非负整数 `position`（读取正文对应位置图片），二选一。仅在需要看图时按需调用，优先读取 `available: true` 的图片。
+- `get_article_video_info`：传文章 `id` 与视频块非负整数 `position`，获取本地归档视频的时长、分辨率、是否含音轨、MIME 与大小（仅 Linux 支持）。
+- `get_article_video_frames`：传文章 `id` 与视频块非负整数 `position`，可选 `count`（默认 4、上限 8，均匀概览抽帧；极短或未知时长视频可能只返回 1 帧）或 `timestamps`（1～8 个不超过视频时长的秒数，精看指定画面，临近结尾若无帧会自动有限回退并返回实际定位秒数），两者不可同时传入；返回多模态 JPEG 图像序列（仅 Linux 支持）。
 
 ## 异常处理
 

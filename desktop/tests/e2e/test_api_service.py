@@ -83,7 +83,20 @@ class TestApiService(AppTest):
             self.assertEqual(json.load(r)['data'], [])
         rpc = json.dumps({'jsonrpc': '2.0', 'method': 'tools/list', 'id': 1}).encode()
         with LOCAL.open(Request(base + '/mcp', data=rpc, headers=headers), timeout=5) as r:
-            self.assertEqual(len(json.load(r)['result']['tools']), 5)
+            names = [tool['name'] for tool in json.load(r)['result']['tools']]
+            self.assertEqual(
+                names,
+                [
+                    'list_authors',
+                    'list_articles',
+                    'get_article',
+                    'get_articles_batch',
+                    'get_article_metrics',
+                    'get_article_image',
+                    'get_article_video_info',
+                    'get_article_video_frames',
+                ],
+            )
         self.click('随机生成')
         self.click('放弃修改')
         self.assertEqual(self.value('访问 Token'), token)

@@ -72,6 +72,42 @@ cargo build --workspace --locked --release
 
 公共库、依赖和构建规格不变时，开发启动、Debug、测试、各 worktree、暂存检查、Release 和 DEB 打包每个入口的第三方重编数都必须为 **0**。逐项保留实际构建日志，分开记录自研与第三方重编数量、原因及未验证项。DEB 另在 `desktop/` 用 `xvfb-run -a python3 -B tests/e2e/deb_smoke.py /实际路径/包名.deb` 验证解包启动，使用隔离数据，不用日常库。
 
+## 版本号与 GitHub Actions 发布
+
+在 `desktop/` 下查看和校验版本：
+
+```sh
+npm run version:show     # 查看当前版本
+npm run version:check    # 核对版本格式、清单、锁文件和打包配置
+```
+
+准备发布时，按改动类型**只执行一条**。以下示例都从 `0.1.0` 开始：
+
+```sh
+npm run version:patch    # 修复问题：0.1.0 → 0.1.1
+npm run version:minor    # 新增功能：0.1.0 → 0.2.0
+npm run version:major    # 重大升级：0.1.0 → 1.0.0
+```
+
+升版命令只更新本地清单和锁文件，不提交、不发布。请在仓库根目录的 [CHANGELOG.md](CHANGELOG.md) 中写入对应的二级标题（如 `## 0.1.1`）和更新说明，与版本文件一起提交。仅在本地重新打包用 `npm run build:deb`，无需升版。
+
+GitHub `main` 收到推送后，[Release PickMeow](.github/workflows/release.yml) 会比较推送前后的版本号。版本不变就跳过构建；升版后自动检查、构建 Ubuntu x64 DEB、验证安装包能否启动，全部通过后发布。
+
+用已登录的 GitHub CLI（`gh`）查看进度。将 `RUN_ID` 换成列表中对应的运行编号：
+
+```sh
+gh run list -R zcb617/PickMeow -w release.yml -b main --event push --limit 10
+gh run watch RUN_ID -R zcb617/PickMeow                 # 实时查看进度
+gh run view RUN_ID -R zcb617/PickMeow --log-failed     # 查看失败步骤的日志
+gh release view v0.1.1 -R zcb617/PickMeow              # 换成实际标签，核对说明和附件
+```
+
+**仅在临时故障排除后重试。** `RUN_ID` 必须是原来失败的 `main` 推送任务编号，不是提交号。下面的命令会重新构建原提交，成功后会正式发布。若要修改代码或更新说明，请修复后重新升版。
+
+```sh
+gh workflow run release.yml -R zcb617/PickMeow --ref main -f failed_run_id=RUN_ID
+```
+
 ## Git 钩子
 
 在 `desktop/` 执行 `npm ci` 时，`prepare` 把本仓库的 `core.hooksPath` 设为 `.githooks`。已有自定义钩子时先协调；`--ignore-scripts` 不执行此设置。新开发工作区从桌面仓库创建，例如 `git worktree add -b feature-test /path/to/feature-test`（目标应在运营仓库外）。初始化及失败重试见[桌面工程说明](desktop/README.md#新建开发工作区)。

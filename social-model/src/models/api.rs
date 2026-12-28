@@ -28,6 +28,8 @@ pub enum ApiServiceRuntime {
 pub enum QueryError {
     Invalid(&'static str),
     NotFound,
+    MediaNotFound(&'static str),
+    Unavailable(&'static str),
     Internal,
 }
 pub type QueryResult<T> = Result<T, QueryError>;
@@ -150,14 +152,69 @@ pub struct ArticlePage {
     pub offset: u32,
     pub items: Vec<ArticleSummary>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArticleImageKind {
+    Cover,
+    Block,
+}
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleImageRef {
+    pub kind: ArticleImageKind,
+    pub position: Option<i64>,
+    pub available: bool,
+}
+pub struct ArticleImage {
+    pub article_id: String,
+    pub kind: ArticleImageKind,
+    pub position: Option<i64>,
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleVideoRef {
+    pub position: i64,
+    pub available: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArticleVideoInfo {
+    pub article_id: String,
+    pub position: i64,
+    pub mime_type: &'static str,
+    pub bytes: u64,
+    pub duration_seconds: Option<f64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub has_audio: bool,
+}
+pub struct ArticleVideoFrame {
+    pub timestamp_seconds: f64,
+    pub mime_type: &'static str,
+    pub bytes: Vec<u8>,
+}
+pub struct ArticleVideoFrames {
+    pub article_id: String,
+    pub position: i64,
+    pub duration_seconds: Option<f64>,
+    pub frames: Vec<ArticleVideoFrame>,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PublicBlock {
+    pub position: i64,
     pub kind: String,
     pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
 }
 pub struct ArticleContent {
     pub summary: ArticleSummary,
     pub collected_ms: Option<i64>,
+    pub images: Vec<ArticleImageRef>,
+    pub videos: Vec<ArticleVideoRef>,
     pub blocks: Vec<PublicBlock>,
     pub markdown: String,
 }

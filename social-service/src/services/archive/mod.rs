@@ -2,7 +2,9 @@ mod external;
 #[cfg(feature = "test-support")]
 pub use crate::repositories::archive::external::seed_api_fixture;
 pub use external::{
-    article_content, articles_batch, authors, latest_metrics, latest_metrics_batch, query_articles,
+    article_content, article_cover, article_image, article_video_frames, article_video_info,
+    articles_batch, authors, latest_metrics, latest_metrics_batch, open_external_video,
+    query_articles, ExternalVideoStream,
 };
 mod online;
 mod video;
