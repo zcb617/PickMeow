@@ -1,7 +1,5 @@
-use super::{
-    archive, reserve_tasks, short_post, version, youtube, ImportResult, Phase, UpdateAction,
-    UpdateSettings, Updater,
-};
+use super::{version, ImportResult, Phase, UpdateAction, UpdateSettings, Updater};
+use crate::services::{archive, short_post, youtube};
 use std::time::Duration;
 use std::{
     fs,
@@ -128,23 +126,27 @@ async fn cancel_inflight_download_removes_partial_and_allows_retry() -> ImportRe
     Ok(())
 }
 
-#[test]
-fn busy_collection_prevents_installation_and_releases_other_slots() -> ImportResult<()> {
-    let _serial = archive::JOB_TEST.lock().unwrap();
+#[tokio::test]
+async fn collection_does_not_block_installation() -> ImportResult<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path();
-    let _video = youtube::try_lease(path)?.unwrap();
-    assert!(reserve_tasks(path).is_err());
-    assert!(short_post::try_lease(path)?.is_some());
-    drop(_video);
+    let cache = path.join("cache");
+    let service = Updater::new(path.into(), cache.clone(), "0.2.8", true);
+    service
+        .check(&serve(manifest(&serve("data".into()))))
+        .await?;
+    service.run(UpdateAction::Download, || {}).await?;
+    finished(&service).await;
+
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let _article = archive::job_lock()?;
     let _post = short_post::try_lease(path)?.unwrap();
-    assert!(reserve_tasks(path).is_err());
-    drop(_post);
-    let _article = archive::reserve_for_update(path)?;
-    assert!(reserve_tasks(path).is_err());
-    drop(_article);
-    let _reserved = reserve_tasks(path)?;
-    assert!(short_post::try_lease(path)?.is_none());
-    assert!(youtube::try_lease(path)?.is_none());
+    let _video = youtube::try_lease(path)?.unwrap();
+    assert_eq!(
+        service.begin_install()?,
+        cache.join("social-desktop_0.2.10_amd64.deb")
+    );
+    assert_eq!(service.status().phase, Phase::Installing);
+    assert!(service.begin_install().is_err());
     Ok(())
 }

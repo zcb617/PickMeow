@@ -5,7 +5,6 @@ use crate::{
     },
     platforms::updates as platform,
     repositories::updates as store,
-    services::{archive, short_post, youtube},
 };
 use std::{
     path::PathBuf,
@@ -17,13 +16,6 @@ use tokio::sync::oneshot;
 #[cfg(test)]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod tests;
-
-fn reserve_tasks(data: &std::path::Path) -> ImportResult<Box<dyn Send + Sync>> {
-    let articles = archive::reserve_for_update(data)?;
-    let posts = short_post::try_lease(data)?.ok_or("正在采集 X 短文")?;
-    let videos = youtube::reserve_for_update(data)?;
-    Ok(Box::new((articles, posts, videos)))
-}
 
 fn version(value: &str) -> ImportResult<[u64; 3]> {
     let mut parts = value.split('.');
@@ -45,8 +37,6 @@ struct State {
     status: UpdateStatus,
     manifest: Option<Manifest>,
     cancel: Option<oneshot::Sender<()>>,
-    // Retain the task reservations until the old process exits.
-    reservations: Option<Box<dyn Send + Sync>>,
 }
 
 pub struct Updater {
@@ -80,7 +70,6 @@ impl Updater {
             },
             manifest: None,
             cancel: None,
-            reservations: None,
         };
         store::clean_interrupted(&cache);
         let updater = Self {
@@ -279,32 +268,32 @@ impl Updater {
         Ok(())
     }
 
-    async fn install(&self, exit: impl FnOnce()) -> ImportResult<()> {
+    fn begin_install(&self) -> ImportResult<PathBuf> {
         if !self.release {
             return Err("仅正式版支持安装更新".into());
         }
-        let path = {
-            let mut state = self.state.lock().unwrap();
-            if state.status.phase != Phase::Ready {
-                return Err("更新尚未下载完成".into());
-            }
-            let pkg = platform::package(state.manifest.as_ref().ok_or("请先检查更新")?)?;
-            if !store::downloaded(&self.cache, &pkg.filename) {
-                state.status.phase = Phase::Available;
-                return Err("安装包已被清理，请重新下载".into());
-            }
-            let path = self.cache.join(&pkg.filename);
-            state.reservations = Some(reserve_tasks(&self.data)?);
-            state.status.phase = Phase::Installing;
-            path
-        };
+        let mut state = self.state.lock().unwrap();
+        if state.status.phase != Phase::Ready {
+            return Err("更新尚未下载完成".into());
+        }
+        let pkg = platform::package(state.manifest.as_ref().ok_or("请先检查更新")?)?;
+        if !store::downloaded(&self.cache, &pkg.filename) {
+            state.status.phase = Phase::Available;
+            return Err("安装包已被清理，请重新下载".into());
+        }
+        let path = self.cache.join(&pkg.filename);
+        state.status.phase = Phase::Installing;
+        Ok(path)
+    }
+
+    async fn install(&self, exit: impl FnOnce()) -> ImportResult<()> {
+        let path = self.begin_install()?;
         let result = tokio::task::spawn_blocking(move || platform::install(&path))
             .await
             .unwrap_or_else(|_| Err("系统安装程序异常".into()));
         if let Err(err) = result {
             let mut state = self.state.lock().unwrap();
             state.status.phase = Phase::Ready;
-            state.reservations = None;
             return Err(err);
         }
         exit();

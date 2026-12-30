@@ -11,13 +11,6 @@ pub use library::{
     open_channel, open_source, set_favorite, sync_metrics,
 };
 
-pub(super) fn reserve_for_update(data: &Path) -> ImportResult<impl Send + Sync> {
-    let guard = try_lease(data)?.ok_or("正在采集 YouTube 视频")?;
-    let metrics =
-        crate::repositories::youtube::metrics_lease(data)?.ok_or("正在同步 YouTube 互动数据")?;
-    Ok((guard, metrics))
-}
-
 pub fn shutdown_ytd_invocations() -> bool {
     crate::platforms::youtube::shutdown_ytd_invocations()
 }
