@@ -19,9 +19,12 @@ use crate::{
     platforms::{browser, x},
     repositories::archive::{files, Action, Library},
 };
+#[cfg(test)]
+pub(crate) use online::collect;
+pub(super) use online::collect_with_progress;
 pub use online::{
-    collect, history, metrics, repair_batch_media, repair_media, resync_article,
-    shutdown_x_article_jobs, stop_author, sync_author, Batch,
+    history, metrics, repair_batch_media, repair_media, resync_article, shutdown_x_article_jobs,
+    stop_author, sync_author, Batch,
 };
 use std::path::{Path, PathBuf};
 use tokio::sync::{Mutex, MutexGuard};
@@ -34,6 +37,7 @@ pub fn set_article_video_project(directory: PathBuf) -> Result<(), &'static str>
 pub struct ScheduledRun {
     pub(super) settings: crate::models::browser::Settings,
     pub(super) slot: i64,
+    pub(super) latest_slot: fn(&Path) -> ImportResult<Option<i64>>,
 }
 
 /// Import and collection share a single writer. Reserve it before the folder

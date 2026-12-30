@@ -50,12 +50,26 @@ impl Shots {
 }
 
 /// Shared single-URL job for manual collection and future scheduling.
-pub async fn collect(data: &Path, port_file: Option<&Path>, url: &str) -> ImportResult<Collected> {
+#[cfg(test)]
+pub(crate) async fn collect(
+    data: &Path,
+    port_file: Option<&Path>,
+    url: &str,
+) -> ImportResult<Collected> {
+    collect_with_progress(data, port_file, url, |_| true).await
+}
+
+pub(in crate::services) async fn collect_with_progress(
+    data: &Path,
+    port_file: Option<&Path>,
+    url: &str,
+    waiting: impl Fn(bool) -> bool,
+) -> ImportResult<Collected> {
     let target = x::parse_target(url)
         .map(|(id, handle)| format!("@{handle} · {id}"))
         .unwrap_or_else(|_| "单篇链接".into());
     let op = history::manual::start("article", target, None)?;
-    let result = collect_one(data, port_file, url, None, &mut Shots::default())
+    let result = collect_one(data, port_file, url, None, &mut Shots::default(), waiting)
         .await
         .map(|(item, _)| item);
     history::manual::finish(data, op, result, |op, item| {
@@ -80,6 +94,7 @@ async fn collect_one(
     url: &str,
     expected: Option<(&Settings, i64, Option<crate::models::metrics::Schedule>)>,
     shots: &mut Shots,
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<(Collected, String)> {
     let target = target(data, url)?;
     let existing = Library::open(data)?.find(&target.id)?;
@@ -104,6 +119,11 @@ async fn collect_one(
     let settings = match expected {
         Some((settings, ..)) => settings.clone(),
         None => browser::load(data)?,
+    };
+    let _browser = if expected.is_none() {
+        Some(browser::acquire_reported(&settings, || true, waiting).await?)
+    } else {
+        None
     };
     let sync = sync_settings::load(data)?;
     let job = ARTICLE_JOBS.begin()?;
@@ -168,6 +188,7 @@ pub async fn resync_article(
     data: &Path,
     port_file: Option<&Path>,
     id: &str,
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<Resynced> {
     let _lease = history_store::lease(data)?.ok_or("另一客户端正在采集")?;
     let existing = Library::open(data)?.find(id)?.ok_or("文章不存在")?;
@@ -177,7 +198,7 @@ pub async fn resync_article(
         Some(existing.id.clone()),
     )?;
     op.summary = "重新同步".into();
-    let result = resync_one(data, port_file, &existing).await;
+    let result = resync_one(data, port_file, &existing, waiting).await;
     history::manual::finish(data, op, result, |op, item| {
         op.article = Some(item.id.clone());
         op.summary = if item.missing.is_empty() {
@@ -192,6 +213,7 @@ async fn resync_one(
     data: &Path,
     port_file: Option<&Path>,
     existing: &crate::models::archive::Article,
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<Resynced> {
     let (parsed_id, handle) = x::parse_target(&existing.url)?;
     if parsed_id != existing.id
@@ -214,6 +236,7 @@ async fn resync_one(
         name: author_dir,
     };
     let settings = browser::load(data)?;
+    let _browser = browser::acquire_reported(&settings, || true, waiting).await?;
     let sync = sync_settings::load(data)?;
     let job = ARTICLE_JOBS.begin()?;
     let (root, stage) = files::stage(data, &target.name)?;

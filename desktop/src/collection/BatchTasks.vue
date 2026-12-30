@@ -113,6 +113,7 @@ const emit = defineEmits<{
   article: [id: string];
   collected: [id: string, content: CollectionKind, notice: string];
   badge: [text: string];
+  archiveBrowserWaiting: [waiting: boolean];
   repairing: [running: boolean];
 }>();
 
@@ -357,6 +358,9 @@ const loadingError = ref('');
 const retryingArticles = ref(false);
 const submitting = ref(0);
 const paused = ref('');
+const waitingText = '等待浏览器使用权';
+const browserWaiting = ref(false);
+const postsBrowserWaiting = ref(false);
 const pending = ref<BatchAction>();
 const round = ref<Extract<BatchEvent, { type: 'start' }>>();
 const roundStarted = ref(0);
@@ -372,8 +376,9 @@ const authorRun = ref<{
   started: number;
   progress?: AuthorProgress;
   stopping: boolean;
+  waiting: boolean;
 }>();
-const linkRun = ref<{ url: string; started: number }>();
+const linkRun = ref<{ url: string; started: number; waiting: boolean }>();
 const postCompletion = ref<PostTask['status']>();
 const completedRun = ref<CompletedRun>();
 
@@ -400,6 +405,13 @@ const articleActionsDisabled = computed(
     props.singleRepair,
 );
 const badge = computed(() => {
+  if (
+    browserWaiting.value ||
+    postsBrowserWaiting.value ||
+    authorRun.value?.waiting ||
+    linkRun.value?.waiting
+  )
+    return waitingText;
   if (mediaTask.value) return '补采媒体中';
   if (round.value) return paused.value ? '已暂停' : '采集中';
   if (authorRun.value || linkRun.value) return '采集中';
@@ -536,6 +548,15 @@ function update(event: BatchEvent) {
       youtubeDirty ||= !event.error;
       void refreshYoutube();
       break;
+    case 'browserwaiting':
+      browserWaiting.value = event.waiting;
+      if (!round.value) emit('archiveBrowserWaiting', event.waiting);
+      paused.value = '';
+      if (pending.value === 'continue') pending.value = undefined;
+      break;
+    case 'postsbrowserwaiting':
+      postsBrowserWaiting.value = event.waiting;
+      break;
     case 'postschanged':
       postScheduleError.value = event.error ?? '';
       postsChanged = true;
@@ -577,11 +598,13 @@ function update(event: BatchEvent) {
       }
       review.value = null;
       round.value = current.value = pending.value = undefined;
+      browserWaiting.value = false;
       paused.value = '';
       void refresh();
       break;
     }
     case 'start':
+      browserWaiting.value = false;
       paused.value = scheduleError.value = '';
       completedRun.value = undefined;
       round.value = event;
@@ -604,6 +627,7 @@ function update(event: BatchEvent) {
       if (event.report?.added) emit('updated');
       break;
     case 'paused':
+      browserWaiting.value = false;
       paused.value = event.reason;
       pending.value = undefined;
   }
@@ -816,11 +840,13 @@ async function handleCollectSubmit({ request, name }: CollectSelection) {
         browser: browser.value,
         started: startedAt,
         stopping: false,
+        waiting: false,
       }
     : undefined;
   let authorEnded: number | undefined;
   if (singleAuthor && !articleActionsDisabled.value) authorRun.value = singleAuthor;
-  if (request.mode === 'link') linkRun.value = { url: request.url, started: startedAt };
+  if (request.mode === 'link')
+    linkRun.value = { url: request.url, started: startedAt, waiting: false };
   try {
     // The Service arbitrates each kind separately, including a task that started
     // after the dialog opened. Submit the whole selection so one kind cannot hide the other.
@@ -830,7 +856,10 @@ async function handleCollectSubmit({ request, name }: CollectSelection) {
         if (authorRun.value?.requestId === requestId) authorRun.value = undefined;
       } else if (singleAuthor && authorEnded === undefined) {
         if (authorRun.value?.requestId !== requestId) authorRun.value = singleAuthor;
-        authorRun.value.progress = event.progress;
+        if (event.type === 'browserWaiting') authorRun.value.waiting = event.waiting;
+        else authorRun.value.progress = event.progress;
+      } else if (event.type === 'browserWaiting' && request.mode === 'link' && linkRun.value) {
+        linkRun.value.waiting = event.waiting;
       }
     });
     if (result.mode === 'link') {
@@ -998,6 +1027,7 @@ async function control(action: BatchAction) {
     </div>
     <RepairStatus
       v-if="mediaTask"
+      :waiting="browserWaiting"
       v-show="platform === 'x'"
       :progress="mediaTask.event?.progress"
       :title="
@@ -1142,7 +1172,13 @@ async function control(action: BatchAction) {
       </template>
     </section>
     <section v-if="tab === 'current' && platform === 'x'" class="current">
-      <div v-if="livePost" class="status-card" role="status">
+      <div v-if="postsBrowserWaiting" class="status-card" role="status">
+        <div class="status-top">
+          <span class="pill paused"><i class="dot" aria-hidden="true" />{{ waitingText }}</span>
+          <strong>采集短文</strong>
+        </div>
+      </div>
+      <div v-else-if="livePost" class="status-card" role="status">
         <div class="status-top">
           <span class="pill running"><i class="dot" aria-hidden="true" />采集中</span>
           <strong
@@ -1185,12 +1221,20 @@ async function control(action: BatchAction) {
           <div class="status-actions"><button @click="tab = 'history'">在历史记录查看</button></div>
         </div>
       </div>
+      <div v-if="browserWaiting && !round && !mediaTask" class="status-card" role="status">
+        <div class="status-top">
+          <span class="pill paused"><i class="dot" aria-hidden="true" />{{ waitingText }}</span>
+          <strong>采集长文</strong>
+        </div>
+      </div>
       <!-- 运行态：批量采集 -->
       <template v-if="round">
         <div class="status-card" role="status">
           <div class="status-top">
-            <span class="pill" :class="paused ? 'paused' : 'running'"
-              ><i class="dot" aria-hidden="true" />{{ paused ? '已暂停' : '采集中' }}</span
+            <span class="pill" :class="paused || browserWaiting ? 'paused' : 'running'"
+              ><i class="dot" aria-hidden="true" />{{
+                paused ? '已暂停' : browserWaiting ? waitingText : '采集中'
+              }}</span
             >
             <strong
               >{{ triggerName[round.trigger] }} · {{ batchScope(round) }}（{{
@@ -1222,6 +1266,7 @@ async function control(action: BatchAction) {
                 正在{{ pending === 'stop' ? '终止' : '暂停' }}，已开始的单篇会先处理完。
               </span>
               <span v-else-if="paused">已暂停，点击「继续采集」将从当前位置继续。</span>
+              <span v-else-if="browserWaiting">{{ waitingText }}</span>
               <span v-else-if="current">
                 {{ current.retry ? '自动重试' : '正在采集' }}
                 <strong>@{{ current.handle }}</strong> ·
@@ -1246,7 +1291,9 @@ async function control(action: BatchAction) {
       <template v-else-if="authorRun">
         <div class="status-card" role="status">
           <div class="status-top">
-            <span class="pill running"><i class="dot" aria-hidden="true" />采集中</span>
+            <span class="pill" :class="authorRun.waiting ? 'paused' : 'running'">
+              <i class="dot" aria-hidden="true" />{{ authorRun.waiting ? waitingText : '采集中' }}
+            </span>
             <strong>手动 · 单作者采集（{{ authorRun.name }} @{{ authorRun.handle }}）</strong>
             <span class="status-meta">{{ authorRun.browser }} · {{ date(authorRun.started) }}</span>
             <div class="status-actions">
@@ -1268,6 +1315,7 @@ async function control(action: BatchAction) {
             </div>
             <div class="progress-info">
               <span v-if="authorRun.stopping">正在停止，当前文章处理完后不再打开下一篇。</span>
+              <span v-else-if="authorRun.waiting">{{ waitingText }}</span>
               <span v-else-if="authorRun.progress?.phase === 'collect'">
                 正在抓取文章 · 已完成
                 <strong>{{ authorRun.progress.done }} / {{ authorRun.progress.found }}</strong> 篇
@@ -1285,7 +1333,9 @@ async function control(action: BatchAction) {
       <template v-else-if="linkRun">
         <div class="status-card" role="status">
           <div class="status-top">
-            <span class="pill running"><i class="dot" aria-hidden="true" />采集中</span>
+            <span class="pill" :class="linkRun.waiting ? 'paused' : 'running'">
+              <i class="dot" aria-hidden="true" />{{ linkRun.waiting ? waitingText : '采集中' }}
+            </span>
             <strong>手动 · 单篇链接采集</strong>
             <span class="status-meta">{{ date(linkRun.started) }}</span>
           </div>
@@ -1476,7 +1526,7 @@ async function control(action: BatchAction) {
       <CollectModal
         ref="modal"
         :articles-busy="articleActionsDisabled"
-        :posts-busy="!!livePost"
+        :posts-busy="!!livePost || postsBrowserWaiting"
         :youtube-busy="youtubeBusy"
         @submit="handleCollectSubmit"
       />

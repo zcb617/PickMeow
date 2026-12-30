@@ -103,7 +103,7 @@ fn prepare_task(
     )
 }
 
-fn manual_lease(data: &Path) -> ImportResult<Lease> {
+pub(in crate::services) fn manual_lease(data: &Path) -> ImportResult<Lease> {
     let lease = try_lease(data)?.ok_or("已有短文采集任务正在进行")?;
     lease.recover(data)?;
     Ok(lease)
@@ -111,10 +111,10 @@ fn manual_lease(data: &Path) -> ImportResult<Lease> {
 
 pub(in crate::services) fn prepare_authors(
     data: &Path,
+    lease: Lease,
     specified: Option<&[String]>,
     window: RangeInclusive<i64>,
 ) -> ImportResult<Prepared> {
-    let lease = manual_lease(data)?;
     let handles = match specified {
         Some(handles) => account::require_collectable_handles(data, handles)?,
         None => account::accounts(data)?

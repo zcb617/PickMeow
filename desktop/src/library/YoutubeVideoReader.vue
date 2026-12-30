@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watchEffect } from 'vue';
 import {
   getYoutubeVideo,
+  openYoutubeChannel,
   openYoutubeSource,
   syncYoutubeMetrics,
   youtubeMetricHistory,
@@ -123,14 +124,15 @@ async function syncMetrics() {
     emit('metricsChanged', synced);
   }
 }
-async function openSource() {
+async function openSource(target: 'channel' | 'video') {
   if (opening.value) return;
   opening.value = true;
   sourceError.value = '';
   try {
-    await openYoutubeSource(props.id);
+    if (target === 'channel') await openYoutubeChannel(props.id);
+    else await openYoutubeSource(props.id);
   } catch (e) {
-    sourceError.value = `无法打开原视频：${e}`;
+    sourceError.value = `无法打开${target === 'channel' ? '频道主页' : '原视频'}：${e}`;
   } finally {
     opening.value = false;
   }
@@ -160,13 +162,20 @@ onMounted(() => {
           />
         </h2>
         <div class="by">
-          <YoutubeChannelAvatar :video="summary" :src="avatars[summary.channelId]" />
-          <span
-            ><HighlightedText
+          <button
+            type="button"
+            class="channel-home"
+            title="在系统浏览器中打开 YouTube 频道主页"
+            :disabled="opening"
+            @click="openSource('channel')"
+          >
+            <YoutubeChannelAvatar :video="summary" :src="avatars[summary.channelId]" />
+            <HighlightedText
               :text="summary.channelName"
               :spans="youtubeSearchSpans(summary.channelName, keyword)"
-            />{{ ` · ${summary.publishedDate} 发布` }}</span
-          >
+            />
+          </button>
+          <span>· {{ summary.publishedDate }} 发布</span>
 
           <button
             type="button"
@@ -236,7 +245,7 @@ onMounted(() => {
           type="button"
           :disabled="opening"
           title="在系统浏览器中打开原视频"
-          @click="openSource"
+          @click="openSource('video')"
         >
           {{ summary.url }} ↗
         </button>

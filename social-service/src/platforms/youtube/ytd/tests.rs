@@ -221,6 +221,12 @@ fn video_links_are_normalized_and_explicit_types_are_rejected() {
         );
     }
     assert_eq!(video_url("../id"), Err(YoutubeError::InvalidLink));
+    use crate::platforms::youtube::channel_url;
+    assert_eq!(
+        channel_url(CHANNEL).unwrap(),
+        format!("https://www.youtube.com/channel/{CHANNEL}")
+    );
+    assert_eq!(channel_url("../id"), Err(YoutubeError::InvalidLink));
     assert_eq!(
         channel_videos_url("https://m.youtube.com/@%E6%B5%8B%E8%AF%95/videos/?a=1").unwrap(),
         (

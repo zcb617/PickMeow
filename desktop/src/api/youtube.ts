@@ -37,6 +37,10 @@ export async function setYoutubeFavorite(id: string, enabled: boolean) {
   await unwrapResponse(commands.setYoutubeFavorite(id, enabled), 'empty')
 }
 export const youtubeFavoriteCount = () => unwrapResponse(commands.youtubeFavoriteCount())
+export async function openYoutubeChannel(id: string) {
+  await unwrapResponse(commands.openYoutubeChannel(id), 'empty')
+}
+
 export async function openYoutubeSource(id: string) {
   await unwrapResponse(commands.openYoutubeSource(id), 'empty')
 }

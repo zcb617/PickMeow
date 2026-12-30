@@ -211,23 +211,7 @@ fn articles_at(
         return Ok(());
     }
     archive::try_job(|| {
-        let mut claimed = None;
-        browser::update_schedule(data, |settings, current| {
-            let Some(slot) = articles_due(current, clock().naive_local())? else {
-                return Ok(false);
-            };
-            current.through = Some(slot);
-            claimed = Some(ScheduledRun {
-                settings: settings.clone(),
-                slot: slot
-                    .and_local_timezone(Local)
-                    .earliest()
-                    .ok_or("本地计划时间无效")?
-                    .timestamp_millis(),
-            });
-            Ok(true)
-        })?;
-        if let Some(run_at) = claimed {
+        if let Some(run_at) = claim_articles(data, clock)? {
             run(run_at)?;
         }
         Ok(())
@@ -235,25 +219,69 @@ fn articles_at(
     Ok(())
 }
 
-/// One dedicated worker runs this to completion before checking the next interval.
-/// The browser job lock and long-form pause/stop signals are deliberately not involved.
+fn claim_articles(
+    data: &Path,
+    clock: impl FnOnce() -> DateTime<Local>,
+) -> ImportResult<Option<ScheduledRun>> {
+    let mut claimed = None;
+    browser::update_schedule(data, |settings, current| {
+        let Some(slot) = articles_due(current, clock().naive_local())? else {
+            return Ok(false);
+        };
+        current.through = Some(slot);
+        claimed = Some(ScheduledRun {
+            settings: settings.clone(),
+            slot: slot
+                .and_local_timezone(Local)
+                .earliest()
+                .ok_or("本地计划时间无效")?
+                .timestamp_millis(),
+            latest_slot: |data| Ok(claim_articles(data, Local::now)?.map(|run| run.slot)),
+        });
+        Ok(true)
+    })?;
+    Ok(claimed)
+}
+
+/// The short-post worker executes one batch at a time, without long-form controls.
 pub async fn tick_posts(
     data: &Path,
     port: Option<&Path>,
     batch: &archive::Batch,
 ) -> ImportResult<()> {
-    let Some((task, config)) = claim_posts(data, Utc::now)? else {
+    posts_at(data, port, batch, Utc::now).await
+}
+
+async fn posts_at(
+    data: &Path,
+    port: Option<&Path>,
+    batch: &archive::Batch,
+    clock: impl Fn() -> DateTime<Utc>,
+) -> ImportResult<()> {
+    let (settings, schedule) = browser::configuration(data)?;
+    if post_due(&schedule, clock())?.is_none() {
+        return Ok(());
+    }
+    let Some(lease) = short_post::try_lease(data)? else {
         return Ok(());
     };
-    collection::run(
+    lease.recover(data)?;
+    let collector = schedule.plan.post.collector;
+    collection::scheduled_posts(
         data,
         port,
         batch,
-        collection::Job::ScheduledPosts(task, config),
-        |_| true,
+        short_post::PostSourceConfig {
+            collector,
+            settings,
+        },
+        || {
+            // Claim the newest trigger only once execution can start. Until then the
+            // previous cursor and the lower bound of a new author's window stay intact.
+            Ok(claim_posts_with_lease(data, lease, clock)?.map(|(task, _)| task))
+        },
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 /// YouTube uses its own data-directory lease and a daily plan independent of X.
@@ -305,6 +333,7 @@ fn claim_youtube(
     Ok(claimed)
 }
 
+#[cfg(test)]
 fn claim_posts(
     data: &Path,
     clock: impl Fn() -> DateTime<Utc>,
@@ -317,6 +346,14 @@ fn claim_posts(
         return Ok(None);
     };
     lease.recover(data)?;
+    claim_posts_with_lease(data, lease, clock)
+}
+
+fn claim_posts_with_lease(
+    data: &Path,
+    lease: short_post::Lease,
+    clock: impl FnOnce() -> DateTime<Utc>,
+) -> ImportResult<Option<(short_post::Prepared, short_post::PostSourceConfig)>> {
     let mut claimed = None;
     let saved = browser::update_schedule(data, |settings, current| {
         let Some(PostWindow { from, to: slot }) = post_due(current, clock())? else {

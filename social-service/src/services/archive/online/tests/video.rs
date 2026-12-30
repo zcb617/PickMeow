@@ -205,7 +205,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     sync_settings::save(data, custom)?;
     fs::write(data.join("project/video-max-mib"), "36")?;
     fs::write(data.join("project/bulk"), "")?;
-    let result = block_on(archive::repair_media(data, None, ID, |_| {}))?;
+    let result = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(result.saved, 1);
     assert_eq!(
         detail(data, ID)?.blocks[4].file.as_deref(),
@@ -231,7 +231,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     )?;
     // A larger setting must let a normal capture continue past the old 240s deadline.
     TEST_MEDIA_ELAPSED.set(Duration::from_secs(241));
-    let resynced = block_on(archive::resync_article(data, None, ID))?;
+    let resynced = block_on(archive::resync_article(data, None, ID, |_| true))?;
     TEST_MEDIA_ELAPSED.set(Duration::ZERO);
     assert!(resynced.missing.is_empty());
     assert_ne!(resynced.article.relative, old.relative);
@@ -245,7 +245,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
         "first.mp4\nsecond.webm\nsecond.webm\nfirst.mp4\nsecond.webm\n"
     );
     fs::write(data.join("project/limit"), "")?;
-    let restricted = block_on(archive::resync_article(data, None, ID))?;
+    let restricted = block_on(archive::resync_article(data, None, ID, |_| true))?;
     assert!(restricted.restricted);
     assert_eq!(restricted.missing.len(), 2);
     assert!(restricted
@@ -266,7 +266,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     );
     fs::remove_file(data.join("project/limit"))?;
     fs::write(data.join("project/bulk"), "")?;
-    let bulk = block_on(archive::resync_article(data, None, ID))?;
+    let bulk = block_on(archive::resync_article(data, None, ID, |_| true))?;
     assert!(bulk.missing.is_empty());
     let archive = Path::new(&bulk.article.root).join(&bulk.article.relative);
     let saved: Vec<_> = bulk
@@ -357,7 +357,7 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
     };
     change_limit(36)?;
     assert_sources(&archive::detail(data, ID)?, known, unknown);
-    let resynced = block_on(archive::resync_article(data, None, ID))?;
+    let resynced = block_on(archive::resync_article(data, None, ID, |_| true))?;
     let new_known = "视频大小 116.6 MiB，超过同步上限 36 MiB";
     let new_unknown = "视频超过同步上限 36 MiB";
     assert_sources(&resynced.article, new_known, new_unknown);
@@ -370,7 +370,7 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
     );
     fs::remove_file(data.join("project/known-size"))?;
     change_limit(40)?;
-    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}))?;
+    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
     assert_eq!(repaired.remaining, ["视频/002：视频超过同步上限 40 MiB"]);
     for current in [
@@ -510,7 +510,7 @@ fn twenty_images_and_three_videos_repair_only_the_failed_video() -> ImportResult
         fs::read_to_string(data.join("project/calls"))?,
         "first.mp4\nsecond.webm\nthird.mp4\n"
     );
-    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}))?;
+    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
     let article = detail(data, ID)?;
     assert_eq!(article.blocks[22].file.as_deref(), Some("视频/002.webm"));
@@ -583,7 +583,7 @@ fn last_video_exhausting_article_time_never_publishes_any_staged_media() -> Impo
     let raw = fs::read(path.join("原始数据.json"))?;
     let versions = archive::versions(data, ID)?.len();
     assert!(
-        find_timeout(block_on(archive::resync_article(data, None, ID)).map(|_| ()))?
+        find_timeout(block_on(archive::resync_article(data, None, ID, |_| true)).map(|_| ()))?
             .contains("超过 3 秒")
     );
     assert_eq!(archive::versions(data, ID)?.len(), versions);
@@ -592,7 +592,7 @@ fn last_video_exhausting_article_time_never_publishes_any_staged_media() -> Impo
     assert_eq!(calls()?, "first.mp4\nsecond.webm\nfirst.mp4\nsecond.webm\n");
 
     assert!(with_limit(&mut || find_timeout(
-        block_on(archive::repair_media(data, None, ID, |_| {})).map(|_| ())
+        block_on(archive::repair_media(data, None, ID, |_| {}, |_| true)).map(|_| ())
     ))?
     .contains("补采媒体超时（超过 600 秒）"));
     assert_eq!(
@@ -644,7 +644,7 @@ fn a_failed_video_setup_is_not_repeated_and_does_not_skip_the_following_image() 
         "attempt\n"
     );
     assert!(!data.join("project/calls").exists());
-    let repair = block_on(archive::repair_media(data, None, ID, |_| {}))?;
+    let repair = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repair.remaining.len(), 3);
     assert_eq!(
         fs::read_to_string(data.join("project/checks"))?,

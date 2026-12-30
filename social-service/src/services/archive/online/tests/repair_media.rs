@@ -7,7 +7,7 @@ use crate::{
 };
 
 async fn repair_media(data: &Path, port: Option<&Path>, id: &str) -> ImportResult<MediaRepair> {
-    archive::repair_media(data, port, id, |_| {}).await
+    archive::repair_media(data, port, id, |_| {}, |_| true).await
 }
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -36,9 +36,13 @@ fn recover_missing_url_without_changing_text_or_snapshots() -> ImportResult<()> 
     let listener = mock_browser(data)?;
     let server = std::thread::spawn(move || serve_tab(&listener, URL, page()));
     let mut events = vec![];
-    let result = block_on(archive::repair_media(data, None, ID, |event| {
-        events.push(event)
-    }))?;
+    let result = block_on(archive::repair_media(
+        data,
+        None,
+        ID,
+        |event| events.push(event),
+        |_| true,
+    ))?;
     assert_eq!(
         events,
         [
@@ -70,7 +74,14 @@ fn recover_missing_url_without_changing_text_or_snapshots() -> ImportResult<()> 
     assert!(rows[0].favorite && rows[0].managed && rows[0].missing == 0);
     assert_eq!(detail(data, ID)?.body, old.body);
     assert_eq!(
-        block_on(archive::repair_media(data, None, ID, |_| panic!("no work")))?.saved,
+        block_on(archive::repair_media(
+            data,
+            None,
+            ID,
+            |_| panic!("no work"),
+            |_| true
+        ))?
+        .saved,
         0
     );
     assert_eq!(
@@ -98,9 +109,13 @@ fn progress_counts_failed_items_and_continues_to_next_download() -> ImportResult
     });
     block_on(archive::collect(data, None, URL))?;
     let mut events = vec![];
-    let result = block_on(archive::repair_media(data, None, ID, |event| {
-        events.push(event)
-    }))?;
+    let result = block_on(archive::repair_media(
+        data,
+        None,
+        ID,
+        |event| events.push(event),
+        |_| true,
+    ))?;
     server.join().unwrap();
     assert_eq!(result.remaining.len(), 2);
     assert_eq!(

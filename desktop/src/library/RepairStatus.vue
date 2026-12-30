@@ -2,7 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import type { RepairProgress } from '../api/library';
 
-const props = defineProps<{ title: string; progress?: RepairProgress }>();
+defineProps<{ title: string; progress?: RepairProgress; waiting?: boolean }>();
 const started = performance.now();
 const seconds = ref(0);
 let timer: ReturnType<typeof setInterval>;
@@ -24,7 +24,8 @@ const elapsed = computed(
       <span>已用时 {{ elapsed }}</span>
     </div>
     <div role="status">
-      <template v-if="progress?.phase === 'downloading'">
+      <template v-if="waiting">等待浏览器使用权</template>
+      <template v-else-if="progress?.phase === 'downloading'">
         正在处理第 {{ progress.done + 1 }} / {{ progress.total }} 项 · {{ progress.item }}
         <span class="counts"
           >已下载 {{ progress.done - progress.failed }} 项<span v-if="progress.failed" class="warn">

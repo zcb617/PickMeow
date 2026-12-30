@@ -70,6 +70,7 @@
     "get_youtube_cover",
     "set_youtube_favorite",
     "youtube_favorite_count",
+    "open_youtube_channel",
     "open_youtube_source",
     "youtube_metric_history",
     "sync_youtube_metrics",

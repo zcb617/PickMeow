@@ -110,8 +110,8 @@ fn same_content_multiple_resyncs_keep_unique_archives_shared_state_and_survive_r
         serve_tab(&listener, URL, same.clone());
         serve_tab(&listener, URL, same);
     });
-    let r2 = block_on(resync_article(data, None, ID))?;
-    let r3 = block_on(resync_article(data, None, ID))?;
+    let r2 = block_on(resync_article(data, None, ID, |_| true))?;
+    let r3 = block_on(resync_article(data, None, ID, |_| true))?;
     server.join().unwrap();
 
     assert_ne!(r2.version_id, r3.version_id);
@@ -211,7 +211,7 @@ fn changed_content_media_switch_and_repair_never_mutate_old_version() -> ImportR
     };
     let v1_json_before = fs::read(v1_dir.join("原始数据.json"))?;
 
-    let resynced = block_on(resync_article(data, None, ID))?;
+    let resynced = block_on(resync_article(data, None, ID, |_| true))?;
     let v2_id = resynced.version_id;
     assert_eq!(resynced.missing.len(), 1);
     assert_eq!(resynced.versions.len(), 2);
@@ -268,7 +268,7 @@ fn changed_content_media_switch_and_repair_never_mutate_old_version() -> ImportR
     assert!(!current[1].is_latest && current[1].version_id == v1_id);
 
     // Repairing missing media updates ONLY latest (v2), creates NO new version, leaves v1 untouched.
-    let repaired = block_on(repair_media(data, None, ID, |_| {}))?;
+    let repaired = block_on(repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
     assert!(repaired.remaining.is_empty());
     assert_eq!(versions(data, ID)?.len(), 2);
@@ -285,7 +285,7 @@ fn changed_content_media_switch_and_repair_never_mutate_old_version() -> ImportR
     assert_eq!(fs::read(v1_dir.join("原始数据.json"))?, v1_json_before);
 
     // Manual metric sync does NOT create a new content version.
-    let hist = block_on(metrics::sync_one(data, None, ID))?;
+    let hist = block_on(metrics::sync_one(data, None, ID, |_| true))?;
     server.join().unwrap();
     assert_eq!(hist.rows.len(), 2);
     assert_eq!(versions(data, ID)?.len(), 2);
@@ -319,7 +319,7 @@ fn paused_and_unfollowed_author_resync_keeps_switch_and_checkpoint() -> ImportRe
             .to_string(),
         "该作者已暂停采集"
     );
-    let r2 = block_on(resync_article(data, None, ID))?;
+    let r2 = block_on(resync_article(data, None, ID, |_| true))?;
     assert_eq!(r2.versions.len(), 2);
     let follows = account::list(data)?;
     assert!(!follows[0].enabled);
@@ -332,7 +332,7 @@ fn paused_and_unfollowed_author_resync_keeps_switch_and_checkpoint() -> ImportRe
 
     // Unfollow author: manual resync still succeeds, without re-following or touching checkpoint.
     account::unfollow(data, author_id)?;
-    let r3 = block_on(resync_article(data, None, ID))?;
+    let r3 = block_on(resync_article(data, None, ID, |_| true))?;
     server.join().unwrap();
     assert_eq!(r3.versions.len(), 3);
     assert!(account::list(data)?.is_empty());
@@ -380,7 +380,7 @@ fn external_readonly_archive_is_preserved_and_reimport_does_not_regress() -> Imp
 
     let listener = mock_browser(&data)?;
     let server = std::thread::spawn(move || serve_tab(&listener, URL, page_v2_changed(false)));
-    let resynced = block_on(resync_article(&data, None, ID))?;
+    let resynced = block_on(resync_article(&data, None, ID, |_| true))?;
     server.join().unwrap();
 
     // External archive is untouched; v2 is managed; both versions load their own covers/images.
@@ -445,25 +445,25 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
         );
     });
 
-    let err_deleted = block_on(resync_article(data, None, ID))
+    let err_deleted = block_on(resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_deleted.contains("已删除"));
 
-    let err_blocked = block_on(resync_article(data, None, ID))
+    let err_blocked = block_on(resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_blocked.contains("需要登录") && !err_blocked.contains("已删除"));
 
-    let err_redirect = block_on(resync_article(data, None, ID))
+    let err_redirect = block_on(resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_redirect.contains("跳转") && !err_redirect.contains("已删除"));
 
-    let err_incomplete = block_on(resync_article(data, None, ID))
+    let err_incomplete = block_on(resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
@@ -472,7 +472,7 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
 
     // Non-existent article & tampered source_url rejected without hitting browser.
     assert_eq!(
-        block_on(resync_article(data, None, "999999"))
+        block_on(resync_article(data, None, "999999", |_| true))
             .err()
             .unwrap()
             .to_string(),
@@ -487,7 +487,7 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
         [ID],
     )?;
     assert_eq!(
-        block_on(resync_article(data, None, ID))
+        block_on(resync_article(data, None, ID, |_| true))
             .err()
             .unwrap()
             .to_string(),
@@ -558,7 +558,7 @@ fn db_commit_failure_cleans_new_archive_and_success_updates_batch_media() -> Imp
         "CREATE TRIGGER reject_version BEFORE INSERT ON article_versions
          BEGIN SELECT RAISE(ABORT, '入库写入失败'); END;",
     )?;
-    let failed = block_on(resync_article(data, None, "101"))
+    let failed = block_on(resync_article(data, None, "101", |_| true))
         .err()
         .unwrap()
         .to_string();
@@ -569,7 +569,7 @@ fn db_commit_failure_cleans_new_archive_and_success_updates_batch_media() -> Imp
 
     // Remove trigger and succeed: v2 saved, batch_media remaining updated to 0.
     db::open(data)?.execute_batch("DROP TRIGGER reject_version;")?;
-    let ok = block_on(resync_article(data, None, "101"))?;
+    let ok = block_on(resync_article(data, None, "101", |_| true))?;
     server.join().unwrap();
     assert_eq!(ok.versions.len(), 2);
     assert!(ok.missing.is_empty());

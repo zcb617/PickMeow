@@ -114,13 +114,21 @@ pub(super) fn failure(a: &Candidate, message: String) -> ImportResult<Failure> {
     })
 }
 
-pub async fn sync_one(data: &Path, port: Option<&Path>, id: &str) -> ImportResult<History> {
+pub async fn sync_one(
+    data: &Path,
+    port: Option<&Path>,
+    id: &str,
+    waiting: impl Fn(bool) -> bool,
+) -> ImportResult<History> {
     let _lease = lease(data)?.ok_or("另一客户端正在采集")?;
     let a = store::candidates(data, Some(id), None)?
         .pop()
         .ok_or("文章不存在")?;
     let result = match browser::load(data) {
-        Ok(settings) => observe_article(port, &settings, &a).await,
+        Ok(settings) => {
+            let _browser = browser::acquire_reported(&settings, || true, waiting).await?;
+            observe_article(port, &settings, &a).await
+        }
         Err(error) => Err(error),
     };
     match result {

@@ -45,14 +45,13 @@ fn run_claim(
     data: &Path,
     (task, config): (short_post::Prepared, short_post::PostSourceConfig),
 ) -> ImportResult<()> {
-    block_on(collection::run(
+    block_on(collection::scheduled_posts(
         data,
         None,
         &archive::Batch::default(),
-        collection::Job::ScheduledPosts(task, config),
-        |_| true,
+        config,
+        || Ok(Some(task)),
     ))
-    .map(|_| ())
 }
 
 fn slots(data: &Path, now: NaiveDateTime) -> ImportResult<Vec<(CollectionKind, i64)>> {
@@ -593,9 +592,11 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
         ..Default::default()
     };
     plan.post.collector = PostCollector::XBrowser;
-    let valid = fixture::post("101", "Target", 20);
+    let mut valid = fixture::post("101", "Target", 20);
+    valid["legacy"]["is_quote_status"] = json!(true);
+    valid["quoted_status_result"] = json!({});
     let mut invalid = valid.clone();
-    invalid["legacy"]["is_quote_status"] = json!(true);
+    invalid["legacy"]["full_text"] = json!(null);
     let (settings, server) = fixture::serve(
         "Target",
         fixture::Scenario::Pages(vec![fixture::page(
@@ -630,7 +631,7 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     assert!(checkpoint()?.is_none());
     assert_eq!(short_post::list_posts(data)?[0].post.text, "正文");
 
-    // A retry may hit the same post but must neither overwrite its good payload with a broken quote
+    // A retry may hit the same post but must neither overwrite its good payload with missing author text
     // nor advance the success checkpoint when the selected collector warns about coverage.
     let (settings, server) = fixture::serve(
         "Target",
@@ -650,10 +651,8 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
         start.timestamp_millis()
     );
 
-    let mut valid = valid;
     let mut direct = fixture::post("201", "Other", 10);
     direct["legacy"]["is_quote_status"] = json!(true);
-    valid["legacy"]["is_quote_status"] = json!(true);
     valid["quoted_status_result"]["result"] = direct;
     let (settings, server) = fixture::serve(
         "Target",
@@ -706,6 +705,159 @@ async fn scheduled_xbrowser_passes_the_local_chrome_port_file() -> ImportResult<
     let task = &short_post::history(data, true)?[0];
     assert_eq!((task.status, task.added), (TaskStatus::Success, 1));
     assert!(browser.join().unwrap().closed);
+    Ok(())
+}
+
+#[test]
+fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> ImportResult<()> {
+    use crate::models::batch::Control;
+    use std::sync::{Arc, Mutex};
+
+    let _serial = archive::JOB_TEST.lock().unwrap();
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/one", "", "")?;
+    let listener = archive::mock_browser(data)?;
+    set_plan(data, plan(&["17:00", "17:15", "17:30"]), at(19, 16, 0))?;
+    let settings = browser::load(data)?;
+    let other = Mutex::new(block_on(browser::acquire(
+        &settings,
+        || true,
+        || panic!("free"),
+    ))?);
+    let server = std::thread::spawn(move || {
+        archive::serve_tab(
+            &listener,
+            "https://x.com/one/articles",
+            json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0}),
+        );
+    });
+    let batch = Arc::new(archive::Batch::default());
+    let control = Arc::downgrade(&batch);
+    batch.watch(move |event| match event {
+        Event::BrowserWaiting { waiting: true } => {
+            control.upgrade().unwrap().control(Control::Pause)
+        }
+        Event::Paused { .. } => {
+            drop(
+                other
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("the initial wait must occur"),
+            );
+            control.upgrade().unwrap().control(Control::Continue);
+        }
+        _ => (),
+    });
+    articles_at(
+        data,
+        || local(at(19, 17, 0)),
+        |mut run| {
+            assert_eq!(run.slot, local(at(19, 17, 0)).timestamp_millis());
+            run.latest_slot =
+                |data| Ok(claim_articles(data, || local(at(19, 17, 40)))?.map(|next| next.slot));
+            block_on(batch.scheduled(data, None, run))
+        },
+    )?;
+    server.join().unwrap();
+    let records = archive::history::list(data)?.records;
+    let cutoff = local(at(19, 17, 30)).timestamp_millis();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].round.started, cutoff);
+    let attempts = archive::history::details(data, records[0].id)?;
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].report.as_ref().unwrap().to, cutoff);
+    tick_articles_at(data, at(19, 17, 40), |_| {
+        panic!("older triggers must not replay")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn waiting_scheduled_browser_posts_claim_one_latest_window_and_keep_its_lower_bound(
+) -> ImportResult<()> {
+    use crate::{
+        models::{batch::TaskStatus, schedule::PostCollector},
+        platforms::x::short_post::xbrowser_fixture as fixture,
+    };
+    use std::sync::{
+        atomic::{AtomicI64, Ordering},
+        Arc, Mutex,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/Target", "", "")?;
+    let start = local(at(19, 16, 45)).to_utc();
+    let due = local(at(19, 17, 0)).to_utc();
+    let latest = local(at(19, 17, 30)).to_utc();
+    let mut post = fixture::post("101", "Target", 20);
+    post["legacy"]["created_at"] = json!((latest - TimeDelta::minutes(1))
+        .format("%a %b %d %H:%M:%S %z %Y")
+        .to_string());
+    let (settings, server) = fixture::serve(
+        "Target",
+        fixture::Scenario::Pages(vec![fixture::page(vec![post], true)]),
+    );
+    let other = Mutex::new(browser::acquire(&settings, || true, || panic!("free")).await?);
+    let mut plan = Plan {
+        post: post_plan(15, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    plan.post.collector = PostCollector::XBrowser;
+    save_at(data, settings, plan, || start.with_timezone(&Local))?;
+    let batch = archive::Batch::default();
+    let now = Arc::new(AtomicI64::new(due.timestamp_millis()));
+    let clock = now.clone();
+    let path = dir.path().to_owned();
+    batch.watch(move |event| {
+        if matches!(event, Event::PostsBrowserWaiting { waiting: true }) {
+            assert!(short_post::history(&path, false).unwrap().is_empty());
+            assert_eq!(
+                browser::configuration(&path).unwrap().1.post_through,
+                Some(start)
+            );
+            clock.store(
+                (latest + TimeDelta::minutes(10)).timestamp_millis(),
+                Ordering::Relaxed,
+            );
+            drop(
+                other
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("only one wait notification"),
+            );
+        }
+    });
+    let elapsed = std::time::Instant::now();
+    posts_at(data, None, &batch, || {
+        DateTime::from_timestamp_millis(now.load(Ordering::Relaxed)).unwrap()
+    })
+    .await?;
+    assert!(
+        elapsed.elapsed() >= Duration::from_secs(30),
+        "release must not wake the waiter early"
+    );
+    assert!(server.join().unwrap().closed);
+    let history = short_post::history(data, false)?;
+    assert_eq!(history.len(), 1);
+    let task = &history[0];
+    assert_eq!(
+        (task.from_ms, task.to_ms, task.status, task.added),
+        (
+            start.timestamp_millis(),
+            latest.timestamp_millis(),
+            TaskStatus::Success,
+            1
+        )
+    );
+    assert_eq!(
+        short_post::details(data, task.id)?[0].from_ms,
+        start.timestamp_millis()
+    );
+    assert_eq!(browser::configuration(data)?.1.post_through, Some(latest));
     Ok(())
 }
 
@@ -874,8 +1026,12 @@ fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> Imp
     let due = local(at(19, 8, 0)).to_utc();
     set_plan(data, plan, start)?;
     let due_ms = due.timestamp_millis();
-    let manual =
-        short_post::prepare_authors(data, Some(&["one".into()]), due_ms..=due_ms + 60_000)?;
+    let manual = short_post::prepare_authors(
+        data,
+        short_post::manual_lease(data)?,
+        Some(&["one".into()]),
+        due_ms..=due_ms + 60_000,
+    )?;
     assert!(claim_posts(data, || due)?.is_none());
     short_post::recover(data)?;
     let tasks = short_post::history(data, false)?;

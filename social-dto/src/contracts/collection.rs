@@ -117,6 +117,7 @@ impl From<CollectRequest> for collection::Request {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CollectionProgress {
     Author { progress: AuthorProgressDto },
+    BrowserWaiting { waiting: bool },
     AuthorFinished { ended: JsInteger },
 }
 
@@ -128,6 +129,7 @@ impl TryFrom<collection::Progress> for CollectionProgress {
             collection::Progress::Author(progress) => Self::Author {
                 progress: progress.try_into()?,
             },
+            collection::Progress::BrowserWaiting { waiting } => Self::BrowserWaiting { waiting },
             collection::Progress::AuthorFinished { ended_ms } => Self::AuthorFinished {
                 ended: ended_ms.try_into()?,
             },

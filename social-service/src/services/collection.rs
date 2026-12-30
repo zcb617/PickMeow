@@ -28,7 +28,6 @@ fn recent_window(minutes: Option<u32>, to_ms: i64) -> ImportResult<RangeInclusiv
 pub enum Job {
     Manual(Request, CollectionSource),
     ScheduledArticles(archive::ScheduledRun),
-    ScheduledPosts(short_post::Prepared, short_post::PostSourceConfig),
     ScheduledYoutube(youtube::Prepared),
 }
 
@@ -43,12 +42,6 @@ pub async fn run(
     let result = match job {
         Job::ScheduledArticles(run) => {
             batch.scheduled(data, port, run).await?;
-            return Ok(None);
-        }
-        Job::ScheduledPosts(task, config) => {
-            let service = CollectionSource::default().service(data, config, port);
-            short_post::execute_with_source(data, task, &service, || batch.posts_changed(None))
-                .await?;
             return Ok(None);
         }
         Job::ScheduledYoutube(task) => {
@@ -116,10 +109,7 @@ pub async fn run(
                     let result = async {
                         let _lock = archive::job_lock()?;
                         account::require_collectable(data, handle)?;
-                        archive::sync_author(data, port, handle, window, |event| {
-                            progress(Progress::Author(event))
-                        })
-                        .await
+                        archive::sync_author(data, port, handle, window, &progress).await
                     }
                     .await;
                     let ended_ms = chrono::Utc::now().timestamp_millis();
@@ -142,8 +132,23 @@ pub async fn run(
                 Some(
                     async {
                         let service = source.service(data, config?, port);
-                        let task = short_post::prepare_authors(data, authors.as_deref(), window)?;
-                        short_post::execute_with_source(data, task, &service, changed).await
+                        let lease = short_post::manual_lease(data)?;
+                        service
+                            .run_batch(
+                                || {
+                                    short_post::prepare_authors(
+                                        data,
+                                        lease,
+                                        authors.as_deref(),
+                                        window,
+                                    )
+                                    .map(Some)
+                                },
+                                |waiting| batch.posts_browser_waiting(waiting),
+                                changed,
+                            )
+                            .await?
+                            .ok_or_else(|| "无法创建手动短文任务".into())
                     }
                     .await,
                 )
@@ -155,25 +160,46 @@ pub async fn run(
             let (id, handle) = x::parse_target(&url)?;
             account::require_collectable(data, &handle)?;
             let post = source.lookup_link(&handle, &id).await?;
-            archive_link(data, port, &url, &handle, id, post, changed).await?
+            archive_link(data, port, &url, (id, &handle), post, changed, progress).await?
         }
     };
     Ok(Some(result))
+}
+
+pub(super) async fn scheduled_posts(
+    data: &Path,
+    port: Option<&Path>,
+    batch: &archive::Batch,
+    config: short_post::PostSourceConfig,
+    prepare: impl FnOnce() -> ImportResult<Option<short_post::Prepared>>,
+) -> ImportResult<()> {
+    CollectionSource::default()
+        .service(data, config, port)
+        .run_batch(
+            prepare,
+            |waiting| batch.posts_browser_waiting(waiting),
+            || batch.posts_changed(None),
+        )
+        .await?;
+    Ok(())
 }
 
 async fn archive_link(
     data: &Path,
     port: Option<&Path>,
     url: &str,
-    handle: &str,
-    id: String,
+    (id, handle): (String, &str),
     post: LinkedPost,
     changed: impl Fn(),
+    progress: impl Fn(Progress) -> bool,
 ) -> ImportResult<ManualResult> {
     let (content, existing, warnings) = match post {
         LinkedPost::Article => {
             let _lock = archive::job_lock()?;
-            let item = archive::collect(data, port, url).await?;
+            let item = archive::collect_with_progress(data, port, url, |waiting| {
+                progress(Progress::BrowserWaiting { waiting })
+            })
+            .await?;
             (CollectionKind::Articles, item.existing, item.missing)
         }
         LinkedPost::Short(post) => {
@@ -236,10 +262,10 @@ mod tests {
                 data,
                 None,
                 url,
-                "one",
-                "707".into(),
+                ("707".into(), "one"),
                 LinkedPost::Short(Box::new(post.clone())),
                 || {},
+                |_| true,
             )
         };
         assert!(matches!(
@@ -352,6 +378,14 @@ mod tests {
         let calls = browser.join().unwrap();
         assert_eq!((calls.bodies, calls.scrolls, calls.closed), (1, 0, true));
         short_post::set_favorite(data, "101", true)?;
+        let settings = browser::load(data)?;
+        let _browser_owner = browser::acquire(
+            &settings,
+            || true,
+            || panic!("completed batch must release the browser"),
+        )
+        .await?
+        .unwrap();
 
         let fx_server = std::thread::spawn(move || {
             let (mut socket, _) = fx.accept().unwrap();
@@ -377,7 +411,11 @@ mod tests {
             .unwrap();
         });
         assert!(matches!(
-            run(data, None, &batch, job(None), |_| true).await?,
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                run(data, None, &batch, job(None), |_| true)
+            )
+            .await??,
             Some(ManualResult::Authors {
                 posts: Some(Ok(TaskStatus::Success)),
                 ..
@@ -405,6 +443,51 @@ mod tests {
         ));
         assert_eq!(short_post::history(data, false)?.len(), 2);
         Ok(())
+    }
+
+    #[test]
+    fn manual_single_author_stop_during_browser_wait_is_not_a_failed_attempt() -> ImportResult<()> {
+        let _serial = archive::JOB_TEST.lock().unwrap();
+        tauri::async_runtime::block_on(async {
+            let dir = tempfile::tempdir()?;
+            let data = dir.path();
+            account::follow(data, "https://x.com/one", "", "")?;
+            let listener = archive::mock_browser(data)?;
+            listener.set_nonblocking(true)?;
+            let settings = browser::load(data)?;
+            let _owner = browser::acquire(&settings, || true, || panic!("free"))
+                .await?
+                .unwrap();
+            let job = Job::Manual(
+                Request::Authors {
+                    content: vec![CollectionKind::Articles],
+                    article_minutes: None,
+                    post_minutes: None,
+                    authors: Some(vec!["one".into()]),
+                },
+                CollectionSource::default(),
+            );
+            let ended = std::cell::Cell::new(false);
+            let result = run(data, None, &archive::Batch::default(), job, |event| {
+                match event {
+                    Progress::BrowserWaiting { waiting: true } => archive::stop_author(),
+                    Progress::AuthorFinished { .. } => ended.set(true),
+                    _ => panic!("collection did not start"),
+                }
+                true
+            })
+            .await?;
+            assert!(matches!(result, Some(ManualResult::Authors {
+                articles: Some(Err(error)), posts: None,
+            }) if error.is::<browser::WaitStopped>()));
+            assert!(ended.get());
+            assert!(archive::history::list(data)?.operations.is_empty());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+            Ok(())
+        })
     }
 
     #[test]
@@ -650,10 +733,10 @@ mod tests {
             data,
             None,
             "https://x.com/one/status/707",
-            "one",
-            "707".into(),
+            ("707".into(), "one"),
             LinkedPost::Article,
             || {},
+            |_| true,
         ));
         assert!(result.is_err());
         assert!(short_post::history(data, false)?.is_empty());

@@ -3,6 +3,7 @@ use crate::{
     models::{
         archive::{AuthorItemKind, AuthorProgress, AuthorReport, AuthorReportItem, Interruption},
         browser::Settings,
+        collection::Progress,
     },
     repositories::archive::sync,
 };
@@ -53,7 +54,7 @@ pub async fn sync_author(
     port_file: Option<&Path>,
     handle: &str,
     window: RangeInclusive<i64>,
-    progress: impl Fn(AuthorProgress) -> bool,
+    progress: impl Fn(Progress) -> bool,
 ) -> ImportResult<AuthorReport> {
     use super::history::manual;
     STOP_AUTHOR.store(false, Ordering::Relaxed);
@@ -62,15 +63,25 @@ pub async fn sync_author(
         format!("@{}", handle.trim_start_matches('@')),
         None,
     )?;
-    let result = sync_at(
-        data,
-        port_file,
-        handle,
-        None,
-        Some(window),
-        &mut super::Shots::default(),
-        |event| !STOP_AUTHOR.load(Ordering::Relaxed) && progress(event),
-    )
+    let result = async {
+        require_collectable(data, handle)?;
+        let settings = browser::load(data)?;
+        let ready = || !STOP_AUTHOR.load(Ordering::Relaxed);
+        let _browser = browser::acquire_reported(&settings, ready, |waiting| {
+            progress(Progress::BrowserWaiting { waiting })
+        })
+        .await?;
+        sync_at(
+            data,
+            port_file,
+            handle,
+            Some((&settings, *window.end(), None)),
+            Some(window),
+            &mut super::Shots::default(),
+            |event| ready() && !browser::exiting() && progress(Progress::Author(event)),
+        )
+        .await
+    }
     .await;
     manual::finish(data, op, result, |op, report| {
         op.summary = format!(
@@ -180,6 +191,7 @@ pub(super) async fn sync_at(
                 batch.and_then(|(_, _, plan)| plan),
             )),
             shots,
+            |_| true,
         )
         .await
         {

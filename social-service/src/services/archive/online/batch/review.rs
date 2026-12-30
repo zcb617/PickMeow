@@ -1,10 +1,9 @@
 use super::super::metrics;
-use super::{author, Batch, Control, Event, ImportResult, Interruption, Path, Round};
+use super::{
+    author, Batch, BrowserSession, Control, Event, ImportResult, Interruption, Path, Round,
+};
 use crate::{
-    models::{
-        browser::Settings,
-        metrics::{Review, Schedule},
-    },
+    models::metrics::{Review, Schedule},
     repositories::archive::metrics::{self as store, ResultEntry},
 };
 
@@ -13,7 +12,7 @@ impl Batch {
         &self,
         data: &Path,
         port: Option<&Path>,
-        settings: &Settings,
+        session: &mut BrowserSession<'_>,
         round: &Round,
         plan: Schedule,
         notify: &impl Fn(Event) -> bool,
@@ -35,10 +34,10 @@ impl Batch {
         for a in queue {
             let mut reason = None;
             loop {
-                if !self.ready(reason.take(), notify).await {
+                if !self.ready(reason.take(), session, notify).await? {
                     return Ok(());
                 }
-                match metrics::observe(data, port, settings, &a).await {
+                match metrics::observe(data, port, session.settings, &a).await {
                     Ok(s) => {
                         store::record(data, &a.id, Some(plan), ResultEntry::Success(&s))?;
                         progress.success += 1;

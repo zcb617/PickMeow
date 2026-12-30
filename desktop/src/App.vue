@@ -553,6 +553,7 @@ async function updateBatchRows() {
   }
 }
 const batchRepairing = ref(false);
+const archiveBrowserWaiting = ref(false);
 const repairing = ref<{ id: string; title: string; progress?: RepairProgress }>();
 const mediaNotice = ref('');
 async function repair(row: Row) {
@@ -837,6 +838,7 @@ onUnmounted(() => {
       @article="showCollected"
       @collected="handleCollected"
       @repairing="batchRepairing = $event"
+      @archive-browser-waiting="archiveBrowserWaiting = $event"
       @badge="taskBadge = $event"
     />
     <FollowManager
@@ -1089,9 +1091,13 @@ onUnmounted(() => {
         </div>
         <RepairStatus
           v-if="!short && repairing"
+          :waiting="archiveBrowserWaiting"
           :title="repairing.title"
           :progress="repairing.progress"
         />
+        <div v-else-if="!short && archiveBrowserWaiting" class="media-result" role="status">
+          等待浏览器使用权
+        </div>
         <div v-else-if="!short && mediaNotice" class="media-result" role="status">
           <span>{{ mediaNotice }}</span><button @click="mediaNotice = ''">关闭</button>
         </div>

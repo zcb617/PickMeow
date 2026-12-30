@@ -238,6 +238,10 @@ fn ipc_batch_events_retain_wire_shape_and_reject_invalid_progress() {
         Event::Paused {
             reason: "pause".into(),
         },
+        Event::BrowserWaiting { waiting: true },
+        Event::BrowserWaiting { waiting: false },
+        Event::PostsBrowserWaiting { waiting: true },
+        Event::PostsBrowserWaiting { waiting: false },
         Event::Finished {
             summary: Summary {
                 stopped: false,

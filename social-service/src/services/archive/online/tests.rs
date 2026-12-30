@@ -36,6 +36,7 @@ fn scheduled_articles(data: &Path, slot: i64) -> ImportResult<ScheduledRun> {
     Ok(ScheduledRun {
         settings: browser::load(data)?,
         slot,
+        latest_slot: |_| Ok(None),
     })
 }
 

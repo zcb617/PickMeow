@@ -72,7 +72,13 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     };
     check_counts(2, 4)?;
     let mut events = vec![];
-    let result = block_on(repair_batch_media(data, None, id, |e| events.push(e)))?;
+    let result = block_on(repair_batch_media(
+        data,
+        None,
+        id,
+        |e| events.push(e),
+        |_| true,
+    ))?;
     assert_eq!((result.planned, result.saved), (4, 3));
     assert_eq!(events.last().unwrap().index, 2);
     assert_eq!(events.last().unwrap().saved, 2);
@@ -90,7 +96,7 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     );
     check_counts(1, 1)?;
     assert_eq!(list(data)?.iter().filter(|row| row.missing > 0).count(), 1);
-    let result = block_on(repair_batch_media(data, None, id, |_| {}))?;
+    let result = block_on(repair_batch_media(data, None, id, |_| {}, |_| true))?;
     assert_eq!((result.planned, result.saved), (1, 1));
     let ops = history::list(data)?.operations;
     assert_eq!(ops.len(), 2);
@@ -102,9 +108,13 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     server.join().unwrap();
     check_counts(0, 0)?;
     assert_eq!(
-        block_on(repair_batch_media(data, None, id, |_| panic!(
-            "no media left"
-        )))?
+        block_on(repair_batch_media(
+            data,
+            None,
+            id,
+            |_| panic!("no media left"),
+            |_| true
+        ))?
         .planned,
         0
     );
@@ -186,7 +196,7 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
     let listener = mock_browser(data)?;
     let server =
         std::thread::spawn(move || serve_tab(&listener, super::URL, super::repair_media::page()));
-    block_on(repair_media(data, None, super::ID, |_| {}))?;
+    block_on(repair_media(data, None, super::ID, |_| {}, |_| true))?;
     server.join().unwrap();
     assert_eq!(
         history::details(data, 1)?[0]

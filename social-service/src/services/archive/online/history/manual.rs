@@ -21,6 +21,8 @@ pub fn finish<T>(
 ) -> ImportResult<T> {
     match &result {
         Ok(value) => describe(&mut op, value),
+        // Stopping before acquiring the browser did not start a collection attempt.
+        Err(error) if error.is::<super::super::browser::WaitStopped>() => return result,
         Err(error) => {
             op.outcome = "failed".into();
             op.message = Some(error.to_string());

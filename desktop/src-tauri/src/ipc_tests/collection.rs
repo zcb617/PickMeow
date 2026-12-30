@@ -2,7 +2,9 @@ use super::{
     account, archive, assert_business_error, db, invoke, invoke_json, json, test, DataRoot,
     InvokeResponseBody, Value, WebviewWindowBuilder,
 };
-use crate::commands::contracts::{AuthorProgressDto, RepairProgressDto};
+use crate::commands::contracts::{
+    collection::CollectionProgress, AuthorProgressDto, RepairProgressDto,
+};
 use crate::models::archive::{AuthorProgress, RepairProgress};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -11,6 +13,18 @@ use std::{
     thread,
 };
 use tauri::Manager;
+
+#[test]
+fn ipc_collect_content_browser_wait_has_a_distinct_progress_event() {
+    use crate::models::collection::Progress;
+    for waiting in [true, false] {
+        let event = CollectionProgress::try_from(Progress::BrowserWaiting { waiting }).unwrap();
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({"type":"browserWaiting","waiting":waiting})
+        );
+    }
+}
 
 #[test]
 fn ipc_collect_content_author_sends_progress_and_honors_stop() {

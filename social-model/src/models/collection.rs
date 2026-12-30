@@ -25,6 +25,7 @@ pub enum Request {
 
 pub enum Progress {
     Author(AuthorProgress),
+    BrowserWaiting { waiting: bool },
     AuthorFinished { ended_ms: i64 },
 }
 

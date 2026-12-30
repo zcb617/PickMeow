@@ -270,20 +270,33 @@ fn ignores_missing_complete_and_broken_deeper_quotes_without_warning() {
 }
 
 #[test]
-fn incomplete_items_are_not_upsertable_and_never_make_an_empty_success() {
+fn missing_empty_or_broken_quotes_do_not_fail_the_authors_post() {
     let mut quote_missing = post("101", "Target", 15);
     quote_missing["legacy"]["is_quote_status"] = json!(true);
     let mut quote_broken = quote_missing.clone();
     quote_broken["quoted_status_result"]["result"] = post("201", "Other", 2);
     quote_broken["quoted_status_result"]["result"]["legacy"]["created_at"] = json!("bad");
+    let mut quote_empty = quote_missing.clone();
+    quote_empty["legacy"]["quoted_status_id_str"] = json!("201");
+    quote_empty["quoted_status_result"] = json!({});
+    for root in [quote_missing, quote_empty, quote_broken] {
+        let mut scan = Scan::default();
+        scan.accept(parsed(page(vec![root], true)), &request(range()), 1);
+        let result = scan.finish(None).unwrap();
+        assert_eq!(ids(&result), ["101"]);
+        assert!(result.posts[0].quote.is_none());
+        assert!(result.warning.is_none());
+    }
+}
+
+#[test]
+fn incomplete_items_are_not_upsertable_and_never_make_an_empty_success() {
     let mut missing_name = post("102", "Target", 15);
     missing_name["core"]["user_results"]["result"]["core"]["name"] = Value::Null;
     let req = request(range());
     for valid in [false, true] {
         let mut scan = Scan::default();
         let mut posts = vec![
-            quote_missing.clone(),
-            quote_broken.clone(),
             missing_name.clone(),
             post("0", "Target", 15),
             json!({"__typename":"TweetUnavailable"}),

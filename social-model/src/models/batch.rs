@@ -62,6 +62,12 @@ pub enum Event {
     Paused {
         reason: String,
     },
+    BrowserWaiting {
+        waiting: bool,
+    },
+    PostsBrowserWaiting {
+        waiting: bool,
+    },
     Finished {
         summary: Summary,
     },

@@ -114,14 +114,12 @@ pub(super) fn target_post(value: &Value, handle: &str) -> ImportResult<Option<Sh
         return Ok(None);
     }
     let mut post = parse_post(root)?;
-    post.quote = match root.get("quoted_status_result") {
-        Some(wrapper) if !wrapper.is_null() => tweet(&wrapper["result"])
-            .map(parse_post)
-            .transpose()?
-            .map(Box::new),
-        _ if legacy["is_quote_status"] == true => return Err("帖子缺少引用正文".into()),
-        _ => None,
-    };
+    // X may return an empty or incomplete quote even when the author's post is intact.
+    post.quote = root["quoted_status_result"]
+        .get("result")
+        .and_then(tweet)
+        .and_then(|quoted| parse_post(quoted).ok())
+        .map(Box::new);
     Ok(Some(post))
 }
 

@@ -398,3 +398,122 @@ fn stopping_while_paused_does_not_start_an_author() -> ImportResult<()> {
     assert_eq!(summary.failed, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn browser_permission_is_held_across_authors_and_reacquired_after_pause() -> ImportResult<()>
+{
+    use crate::services::browser;
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    for handle in ["one", "two", "three"] {
+        account::follow(data, &format!("https://x.com/{handle}"), "", "")?;
+    }
+    let listener = mock_browser(data)?;
+    let settings = browser::load(data)?;
+    let available = || {
+        let mut attempt = pin!(browser::acquire(&settings, || true, || false));
+        matches!(
+            attempt
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(Some(_)))
+        )
+    };
+    let handles = account::accounts(data)?
+        .into_iter()
+        .map(|a| a.handle)
+        .collect::<Vec<_>>();
+    let server = std::thread::spawn(move || {
+        for handle in handles {
+            serve_tab(
+                &listener,
+                &format!("https://x.com/{handle}/articles"),
+                json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0}),
+            );
+        }
+    });
+    let batch = Batch::default();
+    let completed = Cell::new(0);
+    let resumed = Cell::new(false);
+    let summary = batch
+        .run(data, None, Trigger::Manual, |event| {
+            match event {
+                Event::Working { .. } => assert!(!available()),
+                Event::Attempt {
+                    outcome: Outcome::Complete,
+                    ..
+                } => {
+                    // The permission must still be held even though this author's tab is closed.
+                    assert!(!available());
+                    completed.set(completed.get() + 1);
+                    if completed.get() == 2 {
+                        batch.control(Control::Pause);
+                    }
+                }
+                Event::Paused { .. } => {
+                    assert!(
+                        available(),
+                        "pause must release the browser before publishing"
+                    );
+                    batch.control(Control::Continue);
+                }
+                Event::BrowserWaiting { waiting: false } => {
+                    assert!(
+                        !available(),
+                        "resume must own the browser before publishing"
+                    );
+                    resumed.set(true);
+                }
+                _ => (),
+            }
+            true
+        })
+        .await?;
+    server.join().unwrap();
+    assert_eq!(completed.get(), 3);
+    assert!(resumed.get());
+    assert!(!summary.stopped && summary.failed == 0);
+    assert!(available());
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_while_waiting_never_opens_a_tab_or_records_a_failed_attempt() -> ImportResult<()>
+{
+    use crate::services::browser;
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/one", "", "")?;
+    let listener = mock_browser(data)?;
+    listener.set_nonblocking(true)?;
+    let settings = browser::load(data)?;
+    let _owner = browser::acquire(&settings, || true, || panic!("free"))
+        .await?
+        .unwrap();
+    let batch = Batch::default();
+    let summary = batch
+        .run(data, None, Trigger::Manual, |event| {
+            match event {
+                Event::Start { .. } => (),
+                Event::BrowserWaiting { waiting: true } => batch.control(Control::Stop),
+                _ => panic!("no browser work may start"),
+            }
+            true
+        })
+        .await?;
+    assert!(summary.stopped && summary.failed == 0);
+    let record = &history::list(data)?.records[0];
+    assert!(history::details(data, record.id)?.is_empty());
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    Ok(())
+}

@@ -103,7 +103,9 @@ fn manual_paywall_explains_skip_without_publishing_or_replacing_history() -> Imp
         }
     });
     let single = block_on(collect(data, None, other)).err().unwrap();
-    let resync = block_on(resync_article(data, None, ID)).err().unwrap();
+    let resync = block_on(resync_article(data, None, ID, |_| true))
+        .err()
+        .unwrap();
     server.join().unwrap();
     for error in [single, resync] {
         assert!(error.is::<x::article::Paywall>());

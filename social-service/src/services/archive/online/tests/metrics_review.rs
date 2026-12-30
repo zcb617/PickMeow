@@ -106,7 +106,7 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
         .err()
         .unwrap();
     assert_eq!(err.to_string(), "该作者已暂停采集");
-    let old = block_on(metrics::sync_one(data, None, "103"))?;
+    let old = block_on(metrics::sync_one(data, None, "103", |_| true))?;
     assert_eq!(old.rows[0].values[3].as_deref(), Some("4"));
     server.join().unwrap();
     assert_eq!(
@@ -121,7 +121,7 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
         "UPDATE articles SET source_url='https://x.com/example/status/104' WHERE article_id='103'",
         [],
     )?;
-    assert!(block_on(metrics::sync_one(data, None, "103")).is_err());
+    assert!(block_on(metrics::sync_one(data, None, "103", |_| true)).is_err());
     let ops = history::list(data)?.operations;
     assert_eq!(ops.len(), 2);
     assert!(ops
@@ -150,7 +150,7 @@ fn review_log_failure_rolls_back_observation() -> ImportResult<()> {
             json!({"url":super::URL,"metrics":{"点赞":1}}),
         )
     });
-    let result = block_on(metrics::sync_one(data, None, super::ID));
+    let result = block_on(metrics::sync_one(data, None, super::ID, |_| true));
     server.join().unwrap();
     assert!(result.err().unwrap().to_string().contains("写入失败"));
     let after = metrics::history(data, super::ID)?;

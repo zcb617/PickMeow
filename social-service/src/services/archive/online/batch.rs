@@ -18,8 +18,15 @@ enum Targets<'a> {
 }
 
 enum Discovery {
-    Checkpoint { slot: Option<i64> },
+    Checkpoint,
+    Scheduled(fn(&Path) -> ImportResult<Option<i64>>),
     Manual(RangeInclusive<i64>),
+}
+
+struct BrowserSession<'a> {
+    settings: &'a Settings,
+    permit: Option<browser::Use>,
+    waited: bool,
 }
 
 // Keep this round's attempts, not every scan or article progress update.
@@ -27,6 +34,7 @@ enum Discovery {
 struct Feed {
     history: Vec<Event>,
     post_error: Option<String>,
+    posts_waiting: bool,
     youtube_error: Option<String>,
     observer: Option<Box<dyn Fn(Event) + Send>>,
 }
@@ -39,15 +47,22 @@ impl Feed {
             self.history.retain(|e| {
                 !matches!(
                     e,
-                    Event::Review { .. } | Event::Working { .. } | Event::Paused { .. }
+                    Event::Review { .. }
+                        | Event::Working { .. }
+                        | Event::Paused { .. }
+                        | Event::BrowserWaiting { .. }
                 )
             });
         } else if matches!(event, Event::ScheduleError { .. }) {
             self.history
                 .retain(|e| !matches!(e, Event::ScheduleError { .. }));
         } else {
-            self.history
-                .retain(|e| !matches!(e, Event::Working { .. } | Event::Paused { .. }));
+            self.history.retain(|e| {
+                !matches!(
+                    e,
+                    Event::Working { .. } | Event::Paused { .. } | Event::BrowserWaiting { .. }
+                )
+            });
         }
         if let Some(send) = &self.observer {
             send(event.clone());
@@ -66,6 +81,9 @@ pub struct Batch {
 impl Batch {
     pub fn watch(&self, send: impl Fn(Event) + Send + 'static) {
         let mut feed = self.feed.lock().unwrap();
+        if feed.posts_waiting {
+            send(Event::PostsBrowserWaiting { waiting: true });
+        }
         if let Some(error) = &feed.post_error {
             send(Event::PostsChanged {
                 error: Some(error.clone()),
@@ -100,12 +118,27 @@ impl Batch {
         }
     }
 
+    pub(in crate::services) fn posts_browser_waiting(&self, waiting: bool) {
+        let mut feed = self.feed.lock().unwrap();
+        feed.posts_waiting = waiting;
+        if let Some(send) = &feed.observer {
+            send(Event::PostsBrowserWaiting { waiting });
+        }
+    }
+
     pub fn youtube_changed(&self, error: Option<String>) {
         let mut feed = self.feed.lock().unwrap();
         feed.youtube_error = error.clone();
         if let Some(send) = &feed.observer {
             send(Event::YoutubeChanged { error });
         }
+    }
+
+    pub fn browser_waiting(&self, waiting: bool) {
+        self.feed
+            .lock()
+            .unwrap()
+            .publish(Event::BrowserWaiting { waiting });
     }
 
     pub fn schedule_error(&self, message: String) {
@@ -202,21 +235,64 @@ impl Batch {
         *self.signal.lock().unwrap()
     }
 
-    async fn ready(&self, reason: Option<String>, notify: &impl Fn(Event) -> bool) -> bool {
+    async fn ready(
+        &self,
+        mut reason: Option<String>,
+        session: &mut BrowserSession<'_>,
+        notify: &impl Fn(Event) -> bool,
+    ) -> ImportResult<bool> {
         if reason.is_some() {
             self.control(Control::Pause);
         }
-        if self.signal() == Control::Pause {
-            if !notify(Event::Paused {
-                reason: reason.unwrap_or_else(|| "已暂停，继续后从未完成的部分开始".into()),
-            }) {
+        let mut resume = false;
+        loop {
+            if browser::exiting() {
                 self.control(Control::Stop);
             }
-            while self.signal() == Control::Pause {
-                tokio::time::sleep(Duration::from_millis(200)).await;
+            match self.signal() {
+                Control::Stop => return Ok(false),
+                Control::Pause => {
+                    drop(session.permit.take());
+                    resume = true;
+                    if !notify(Event::Paused {
+                        reason: reason
+                            .take()
+                            .unwrap_or_else(|| "已暂停，继续后从未完成的部分开始".into()),
+                    }) {
+                        self.control(Control::Stop);
+                    }
+                    while self.signal() == Control::Pause && !browser::exiting() {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+                Control::Continue => {
+                    if session.permit.is_some() {
+                        return Ok(true);
+                    }
+                    session.permit = browser::acquire(
+                        session.settings,
+                        || self.signal() == Control::Continue,
+                        || {
+                            session.waited = true;
+                            resume = true;
+                            let sent = notify(Event::BrowserWaiting { waiting: true });
+                            if !sent {
+                                self.control(Control::Stop);
+                            }
+                            sent
+                        },
+                    )
+                    .await?;
+                    if session.permit.is_some() && self.signal() == Control::Continue {
+                        if resume && !notify(Event::BrowserWaiting { waiting: false }) {
+                            self.control(Control::Stop);
+                            return Ok(false);
+                        }
+                        return Ok(true);
+                    }
+                }
             }
         }
-        self.signal() == Control::Continue
     }
 
     #[cfg(test)]
@@ -247,23 +323,19 @@ impl Batch {
     ) -> ImportResult<Summary> {
         let _lease = store::lease(data)?.ok_or("另一客户端正在采集")?;
         *self.signal.lock().unwrap() = Control::Continue;
-        let started = match &targets {
-            Targets::Manual(_, window) => *window.end(),
+        let started = match (&targets, &scheduled) {
+            (_, Some(run)) => run.slot,
+            (Targets::Manual(_, window), _) => *window.end(),
             _ => author::now_ms()?,
         };
         let handles = prepare_article_handles(data, &targets)?;
         let specified = matches!(targets, Targets::Manual(Some(_), _));
         let (settings, discovery) = match (scheduled, &targets) {
-            (Some(run), _) => (
-                run.settings,
-                Discovery::Checkpoint {
-                    slot: Some(run.slot),
-                },
-            ),
+            (Some(run), _) => (run.settings, Discovery::Scheduled(run.latest_slot)),
             (None, Targets::Manual(_, window)) => {
                 (browser::load(data)?, Discovery::Manual(window.clone()))
             }
-            (None, _) => (browser::load(data)?, Discovery::Checkpoint { slot: None }),
+            (None, _) => (browser::load(data)?, Discovery::Checkpoint),
         };
         let round = Round {
             trigger,
@@ -291,29 +363,60 @@ impl Batch {
         discovery: Discovery,
         notify: &impl Fn(Event) -> bool,
     ) -> ImportResult<Summary> {
-        let id = store::begin(data, &round)?;
-        let (schedule, manual_window) = match discovery {
-            Discovery::Checkpoint { slot } => (
-                slot.map(|slot| crate::models::metrics::Schedule { run: id, slot }),
-                None,
-            ),
-            Discovery::Manual(window) => (None, Some(window)),
-        };
-        let result: ImportResult<Summary> = async {
-            let mut queue: VecDeque<_> = round.handles.iter().map(|h| (h.clone(), false)).collect();
-            if !notify(Event::Start {
+        let start = |round: &Round| {
+            notify(Event::Start {
                 trigger: round.trigger,
                 specified: round.specified,
                 handles: round.handles.clone(),
                 to: round.started,
                 browser: settings.active.clone(),
-            }) {
+            })
+        };
+        let mut session = BrowserSession {
+            settings,
+            permit: None,
+            waited: false,
+        };
+        let initial: ImportResult<bool> = async {
+            if !start(&round) {
                 return Err("无法发送采集进度，未启动任务".into());
+            }
+            let ready = self.ready(None, &mut session, notify).await?;
+            // Only the initial browser wait may replace a scheduled slot, before any author starts.
+            if ready && session.waited {
+                if let Discovery::Scheduled(latest_slot) = discovery {
+                    if let Some(slot) = latest_slot(data)? {
+                        round.started = slot;
+                        if !start(&round) {
+                            return Err("无法发送采集进度，未启动任务".into());
+                        }
+                    }
+                }
+            }
+            Ok(ready)
+        }
+        .await;
+        let id = store::begin(data, &round)?;
+        let (schedule, manual_window) = match discovery {
+            Discovery::Scheduled(_) => (
+                Some(crate::models::metrics::Schedule {
+                    run: id,
+                    slot: round.started,
+                }),
+                None,
+            ),
+            Discovery::Checkpoint => (None, None),
+            Discovery::Manual(window) => (None, Some(window)),
+        };
+        let result: ImportResult<Summary> = async {
+            let mut queue: VecDeque<_> = round.handles.iter().map(|h| (h.clone(), false)).collect();
+            if !initial? {
+                queue.clear();
             }
             let mut sequence = 0;
             let mut pause = None;
             while let Some((handle, retry)) = queue.pop_front() {
-                if !self.ready(pause.take(), notify).await {
+                if !self.ready(pause.take(), &mut session, notify).await? {
                     break;
                 }
                 let working = |progress| {
@@ -384,7 +487,7 @@ impl Batch {
                 }
             }
             if let Some(plan) = schedule.filter(|_| self.signal() != Control::Stop) {
-                self.review(data, port, settings, &round, plan, notify)
+                self.review(data, port, &mut session, &round, plan, notify)
                     .await?;
             }
             let summary = Summary {

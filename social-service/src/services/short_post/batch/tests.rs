@@ -565,7 +565,7 @@ async fn scheduled_batches_rotate_by_attempt_and_keep_the_first_window() -> Impo
     assert_eq!(first[1].2, Some(2_000));
     assert!(first[0].3.is_some() && first[1].3.is_some());
 
-    let manual = prepare_authors(data, None, 1_500..=2_600)?;
+    let manual = prepare_authors(data, manual_lease(data)?, None, 1_500..=2_600)?;
     assert_eq!(manual.targets.len(), 5);
     execute_with(
         data,
@@ -632,7 +632,13 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
     let second = follow(data, "Second")?;
     let paused = follow(data, "Paused")?;
     account::set_collection_enabled(data, paused, false)?;
-    assert!(prepare_authors(data, Some(&["Paused".into()]), 1_000..=2_000).is_err());
+    assert!(prepare_authors(
+        data,
+        manual_lease(data)?,
+        Some(&["Paused".into()]),
+        1_000..=2_000
+    )
+    .is_err());
     assert!(history(data, false)?.is_empty());
 
     let db = db::open(data)?;
@@ -656,7 +662,12 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
         )
     };
     let before = stored()?;
-    let task = prepare_authors(data, Some(&["first".into()]), 1_000..=2_000)?;
+    let task = prepare_authors(
+        data,
+        manual_lease(data)?,
+        Some(&["first".into()]),
+        1_000..=2_000,
+    )?;
     let id = task.id;
     assert_eq!(
         execute_with(
@@ -685,7 +696,7 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
         (1_000, None)
     );
 
-    let task = prepare_authors(data, None, 1_200..=3_000)?;
+    let task = prepare_authors(data, manual_lease(data)?, None, 1_200..=3_000)?;
     assert_eq!(task.targets.len(), 2);
     assert_eq!(
         execute_with(

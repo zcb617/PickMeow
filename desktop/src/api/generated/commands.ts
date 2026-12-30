@@ -65,6 +65,7 @@ export const commands = {
 	getYoutubeCover: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_youtube_cover", { id }, options),
 	setYoutubeFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_youtube_favorite", { id, enabled }, options),
 	youtubeFavoriteCount: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<number>>("youtube_favorite_count", undefined, options),
+	openYoutubeChannel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_youtube_channel", { id }, options),
 	openYoutubeSource: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_youtube_source", { id }, options),
 	youtubeMetricHistory: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeMetricHistoryDto_Serialize>>("youtube_metric_history", { id }, options),
 	syncYoutubeMetrics: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeMetricHistoryDto_Serialize>>("sync_youtube_metrics", { id }, options),
@@ -443,9 +444,9 @@ export type BatchAuthorCounts = {
 
 export type BatchEvent = BatchEvent_Serialize | BatchEvent_Deserialize;
 
-export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "youtubechanged"; error?: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "youtubechanged"; error?: string | null } | { type: "progresserror"; message: string };
 
-export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "youtubechanged"; error: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "youtubechanged"; error: string | null } | { type: "progresserror"; message: string };
 
 export type BatchHistory = BatchHistory_Serialize | BatchHistory_Deserialize;
 
@@ -600,7 +601,7 @@ export type CollectionKind = "Articles" | "post";
 
 export type CollectionPlatform = "x";
 
-export type CollectionProgress = { type: "author"; progress: AuthorProgressDto } | { type: "authorFinished"; ended: JsInteger };
+export type CollectionProgress = { type: "author"; progress: AuthorProgressDto } | { type: "browserWaiting"; waiting: boolean } | { type: "authorFinished"; ended: JsInteger };
 
 export type CollectionSettings = CollectionSettings_Serialize | CollectionSettings_Deserialize;
 

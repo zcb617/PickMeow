@@ -568,6 +568,16 @@ pub async fn collect_batch<R: tauri::Runtime>(
     )
 }
 
+fn archive_waiting<R: tauri::Runtime>(app: &AppHandle<R>) -> impl Fn(bool) -> bool + use<R> {
+    let app = app.clone();
+    move |waiting| {
+        if let Some(batch) = app.try_state::<archive::Batch>() {
+            batch.browser_waiting(waiting);
+        }
+        true
+    }
+}
+
 #[tauri::command]
 pub async fn repair_batch_media<R: tauri::Runtime>(
     app: AppHandle<R>,
@@ -575,6 +585,7 @@ pub async fn repair_batch_media<R: tauri::Runtime>(
     progress: Channel<BatchMediaProgress>,
 ) -> CommandResult<BatchMediaResult> {
     let port = port_file(&app);
+    let waiting = archive_waiting(&app);
     ApiResponse::from_result(
         archive_job(app, move |data| {
             let invalid = Cell::new(None);
@@ -585,6 +596,7 @@ pub async fn repair_batch_media<R: tauri::Runtime>(
                 |event| {
                     send_projected(&progress, event, &invalid);
                 },
+                waiting,
             ))?;
             finish_projected_job(result.try_into(), invalid)
         })
@@ -607,8 +619,14 @@ pub async fn sync_metrics<R: tauri::Runtime>(
     id: String,
 ) -> CommandResult<MetricHistory> {
     let port = port_file(&app);
+    let waiting = archive_waiting(&app);
     let history = archive_job(app, move |data| {
-        tauri::async_runtime::block_on(archive::metrics::sync_one(data, port.as_deref(), &id))
+        tauri::async_runtime::block_on(archive::metrics::sync_one(
+            data,
+            port.as_deref(),
+            &id,
+            waiting,
+        ))
     })
     .await?;
     ApiResponse::from_result(
@@ -625,6 +643,7 @@ pub async fn repair_media<R: tauri::Runtime>(
     progress: Channel<RepairProgressDto>,
 ) -> CommandResult<MediaRepairDto> {
     let port = port_file(&app);
+    let waiting = archive_waiting(&app);
     ApiResponse::from_result(
         archive_job(app, move |data| {
             let invalid = Cell::new(None);
@@ -635,6 +654,7 @@ pub async fn repair_media<R: tauri::Runtime>(
                 |event| {
                     send_projected(&progress, event, &invalid);
                 },
+                waiting,
             ))?;
             finish_projected_job(result.try_into(), invalid)
         })
@@ -832,6 +852,14 @@ pub async fn set_youtube_favorite<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn youtube_favorite_count<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<u32> {
     ApiResponse::from_result(background(app, youtube::favorite_count).await)
+}
+
+#[tauri::command]
+pub async fn open_youtube_channel<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<()> {
+    ApiResponse::from_result(background(app, move |data| youtube::open_channel(data, &id)).await)
 }
 
 #[tauri::command]
@@ -1071,8 +1099,9 @@ pub async fn resync_article<R: tauri::Runtime>(
     id: String,
 ) -> CommandResult<ResyncResultDto> {
     let port = port_file(&app);
+    let waiting = archive_waiting(&app);
     let result = archive_job(app, move |data| {
-        tauri::async_runtime::block_on(archive::resync_article(data, port.as_deref(), &id))
+        tauri::async_runtime::block_on(archive::resync_article(data, port.as_deref(), &id, waiting))
     })
     .await?;
     ApiResponse::from_result(

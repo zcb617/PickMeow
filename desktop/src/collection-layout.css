@@ -1351,7 +1351,21 @@ dialog.yt-collect {
     align-items: center;
     margin: 8px 0;
   }
-  .reading .by button:first-of-type {
+  .reading .by .channel-home {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    min-height: 0;
+    background: none;
+    border: none;
+    white-space: normal;
+  }
+  .reading .by .channel-home:hover {
+    color: var(--blue);
+    text-decoration: underline;
+  }
+  .reading .by button[aria-pressed] {
     margin-left: auto;
   }
   .reading .avatar {

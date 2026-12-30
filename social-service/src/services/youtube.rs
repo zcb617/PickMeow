@@ -8,7 +8,7 @@ mod tests;
 
 pub use library::{
     channels, cover, detail, favorite_count, followed_channel_id, list, metric_history,
-    open_source, set_favorite, sync_metrics,
+    open_channel, open_source, set_favorite, sync_metrics,
 };
 
 pub(super) fn reserve_for_update(data: &Path) -> ImportResult<impl Send + Sync> {

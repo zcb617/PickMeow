@@ -50,6 +50,14 @@ pub fn cover(data: &Path, id: &str) -> ImportResult<Option<Vec<u8>>> {
     Ok(bytes)
 }
 
+// open_youtube_channel({ id }): only an archived video ID, never a caller-supplied URL.
+// Each click opens the validated channel in the system browser; no writes or retries.
+pub fn open_channel(data: &Path, id: &str) -> ImportResult<()> {
+    let video = detail(data, id)?.summary.video;
+    browser::open(&platform::channel_url(&video.channel_id)?)?;
+    Ok(())
+}
+
 pub fn open_source(data: &Path, id: &str) -> ImportResult<()> {
     let saved = detail(data, id)?.summary.video;
     let url = platform::video_url(&saved.id)?;

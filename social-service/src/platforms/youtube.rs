@@ -52,6 +52,13 @@ pub fn valid_channel_id(id: &str) -> bool {
     id.len() == 24 && id.starts_with("UC") && id.bytes().all(id_byte)
 }
 
+pub fn channel_url(id: &str) -> Result<String, YoutubeError> {
+    if !valid_channel_id(id) {
+        return Err(InvalidLink);
+    }
+    Ok(format!("https://www.youtube.com/channel/{id}"))
+}
+
 fn id_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }

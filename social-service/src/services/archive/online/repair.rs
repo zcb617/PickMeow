@@ -3,10 +3,30 @@ use crate::{
     models::{
         archive::{Article, Interruption, MediaGap, MediaRepair, MediaSlot, RepairProgress},
         batch::{MediaProgress, MediaResult},
+        browser::Settings,
     },
     repositories::archive::{history as store, repair::Workspace},
 };
 use std::path::Path;
+
+#[derive(Default)]
+struct BrowserSession(Option<(Settings, browser::Use)>);
+
+impl BrowserSession {
+    async fn settings(
+        &mut self,
+        data: &Path,
+        waiting: impl Fn(bool) -> bool,
+    ) -> ImportResult<Settings> {
+        if let Some((settings, _)) = &self.0 {
+            return Ok(settings.clone());
+        }
+        let settings = browser::load(data)?;
+        let permit = browser::acquire_reported(&settings, || true, waiting).await?;
+        self.0 = Some((settings.clone(), permit));
+        Ok(settings)
+    }
+}
 
 fn missing(article: &Article, (cover, avatar): (bool, bool)) -> Vec<MediaGap> {
     let mut gaps = Vec::new();
@@ -52,11 +72,21 @@ pub async fn repair_media(
     port: Option<&Path>,
     id: &str,
     progress: impl FnMut(RepairProgress),
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<MediaRepair> {
     let _lease = store::lease(data)?.ok_or("另一客户端正在采集")?;
     use super::history::manual;
     let op = manual::start("media", id.into(), Some(id.into()))?;
-    let result = repair_one(data, port, id, None, progress).await;
+    let result = repair_one(
+        data,
+        port,
+        id,
+        None,
+        progress,
+        &mut BrowserSession::default(),
+        waiting,
+    )
+    .await;
     manual::finish(data, op, result, |op, item| {
         manual::media(
             op,
@@ -73,6 +103,8 @@ async fn repair_one(
     id: &str,
     run: Option<i64>,
     mut progress: impl FnMut(RepairProgress),
+    session: &mut BrowserSession,
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<MediaRepair> {
     let article = Library::open(data)?.detail(id)?;
     let origin = target(data, &article.url)?;
@@ -89,9 +121,10 @@ async fn repair_one(
     let mut restricted = false;
     if !gaps.is_empty() {
         let video_max_bytes = sync_settings::load(data)?.video_max_bytes();
+        let settings = session.settings(data, waiting).await?;
         progress(RepairProgress::Connecting);
         restricted = x::article::repair(
-            browser::load(data)?,
+            settings,
             port,
             &article,
             &mut gaps,
@@ -133,11 +166,12 @@ pub async fn repair_batch_media(
     port: Option<&Path>,
     id: i64,
     progress: impl FnMut(MediaProgress),
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<MediaResult> {
     use super::history::manual;
     let _lease = store::lease(data)?.ok_or("另一客户端正在采集")?;
     let op = manual::start("media", format!("采集任务 #{id}"), None)?;
-    let result = repair_batch(data, port, id, progress).await;
+    let result = repair_batch(data, port, id, progress, waiting).await;
     manual::finish(data, op, result, |op, item| {
         manual::media(op, item.saved, item.planned, &item.issues)
     })
@@ -148,6 +182,7 @@ async fn repair_batch(
     port: Option<&Path>,
     id: i64,
     mut progress: impl FnMut(MediaProgress),
+    waiting: impl Fn(bool) -> bool,
 ) -> ImportResult<MediaResult> {
     let work = store::media::pending(data, id)?;
     let planned = work.iter().map(|(_, _, count)| count).sum();
@@ -160,17 +195,29 @@ async fn repair_batch(
         return Ok(result);
     }
     store::media::start(data, id, planned)?;
+    let mut session = BrowserSession::default();
     for (index, (article, title, _)) in work.iter().enumerate() {
-        let outcome = repair_one(data, port, article, Some(id), |event| {
-            progress(MediaProgress {
-                planned,
-                saved: result.saved,
-                index: index + 1,
-                articles: work.len(),
-                title: title.clone(),
-                progress: event,
-            })
-        })
+        if browser::exiting() {
+            break;
+        }
+        let outcome = repair_one(
+            data,
+            port,
+            article,
+            Some(id),
+            |event| {
+                progress(MediaProgress {
+                    planned,
+                    saved: result.saved,
+                    index: index + 1,
+                    articles: work.len(),
+                    title: title.clone(),
+                    progress: event,
+                })
+            },
+            &mut session,
+            &waiting,
+        )
         .await;
         match outcome {
             Ok(item) => {
@@ -187,6 +234,7 @@ async fn repair_batch(
                     break;
                 }
             }
+            Err(error) if error.is::<browser::WaitStopped>() => return Err(error),
             Err(error) => {
                 result.issues.push(format!("《{title}》{error}"));
                 if matches!(

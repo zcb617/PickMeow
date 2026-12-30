@@ -220,6 +220,7 @@ ipc_registry! {
         get_youtube_cover::<tauri::Wry>,
         set_youtube_favorite::<tauri::Wry>,
         youtube_favorite_count::<tauri::Wry>,
+        open_youtube_channel::<tauri::Wry>,
         open_youtube_source::<tauri::Wry>,
         youtube_metric_history::<tauri::Wry>,
         sync_youtube_metrics::<tauri::Wry>,
@@ -1398,6 +1399,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     desktop.run(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            services::browser::stop_collection_waits();
             if !services::short_post::shutdown_x_post_jobs() {
                 eprintln!("[退出] 等待 X 短文浏览器清理超时");
             }

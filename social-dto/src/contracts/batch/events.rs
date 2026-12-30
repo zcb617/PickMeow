@@ -38,6 +38,12 @@ pub enum BatchEvent {
     Paused {
         reason: String,
     },
+    BrowserWaiting {
+        waiting: bool,
+    },
+    PostsBrowserWaiting {
+        waiting: bool,
+    },
     Finished {
         summary: BatchSummary,
     },
@@ -103,6 +109,8 @@ impl TryFrom<Event> for BatchEvent {
                 progress: progress.try_into()?,
             },
             Event::Paused { reason } => Self::Paused { reason },
+            Event::BrowserWaiting { waiting } => Self::BrowserWaiting { waiting },
+            Event::PostsBrowserWaiting { waiting } => Self::PostsBrowserWaiting { waiting },
             Event::Finished { summary } => Self::Finished {
                 summary: BatchSummary {
                     stopped: summary.stopped,

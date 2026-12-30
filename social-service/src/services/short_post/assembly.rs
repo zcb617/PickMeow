@@ -31,15 +31,19 @@ impl CollectionSource {
         config: PostSourceConfig,
         port_file: Option<&Path>,
     ) -> ShortPostService {
-        let source: Box<dyn crate::platforms::x::short_post::ShortPostSource> =
-            match config.collector {
-                PostCollector::FxEmbed => Box::new(self.0.clone()),
-                PostCollector::XBrowser => Box::new(XBrowserSource::new(
-                    config.settings,
+        match config.collector {
+            PostCollector::FxEmbed => {
+                ShortPostService::new(data.to_path_buf(), Box::new(self.0.clone()))
+            }
+            PostCollector::XBrowser => ShortPostService {
+                data_dir: data.to_path_buf(),
+                source: Box::new(XBrowserSource::new(
+                    config.settings.clone(),
                     port_file.map(Path::to_path_buf),
                 )),
-            };
-        ShortPostService::new(data.to_path_buf(), source)
+                browser: Some(config.settings),
+            },
+        }
     }
 
     pub(in crate::services) async fn lookup_link(
