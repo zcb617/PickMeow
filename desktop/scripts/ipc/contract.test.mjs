@@ -227,6 +227,7 @@ test('task API sends exact payloads, forwards progress and checks raw screenshot
   mockIPC((name, args) => {
     calls.push([name, args])
     if (name === 'watch_batch') args.progress.onmessage({ type: 'paused', reason: '检查登录' })
+    if (name === 'short_post_screenshot') return args.handle === 'one' ? data : [1, 2, 3]
     if (name === 'batch_screenshot') return [data, new ArrayBuffer(0), [1, 2, 3]][args.index]
     return success(
       {
@@ -265,6 +266,10 @@ test('task API sends exact payloads, forwards progress and checks raw screenshot
   )
   assert.deepEqual(calls[1][1], { id: 7 })
   assert.deepEqual(calls[5][1], { id: 7, sequence: 1, index: 0 })
+  assert.equal(await api.shortPostScreenshot(8, 'one'), data)
+  assert.deepEqual(calls.at(-1)[1], { id: 8, handle: 'one' })
+  await assert.rejects(api.shortPostScreenshot(8, 'bad'), TypeError)
+  await assert.rejects(api.shortPostScreenshot(2 ** 53, 'one'), RangeError)
 })
 
 test('follow and settings wrappers keep flat arguments and rejection', async t => {

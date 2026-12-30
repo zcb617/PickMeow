@@ -183,6 +183,7 @@ ipc_registry! {
         batch_history::<tauri::Wry>,
         short_post_history::<tauri::Wry>,
         short_post_details::<tauri::Wry>,
+        short_post_screenshot::<tauri::Wry>,
         youtube_history::<tauri::Wry>,
         youtube_details::<tauri::Wry>,
         control_youtube,

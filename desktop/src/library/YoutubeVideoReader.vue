@@ -27,6 +27,7 @@ import {
 const props = defineProps<{
   id: string;
   keyword: string;
+  searchHit?: YoutubeVideo;
   avatars: Record<string, string>;
   notice: string;
   favoritesOnly: boolean;
@@ -158,7 +159,7 @@ onMounted(() => {
         <h2>
           <HighlightedText
             :text="summary.title"
-            :spans="youtubeSearchSpans(summary.title, keyword)"
+            :spans="searchHit?.titleSpans ?? youtubeSearchSpans(summary.title, keyword)"
           />
         </h2>
         <div class="by">
@@ -172,7 +173,7 @@ onMounted(() => {
             <YoutubeChannelAvatar :video="summary" :src="avatars[summary.channelId]" />
             <HighlightedText
               :text="summary.channelName"
-              :spans="youtubeSearchSpans(summary.channelName, keyword)"
+              :spans="searchHit?.channelSpans ?? youtubeSearchSpans(summary.channelName, keyword)"
             />
           </button>
           <span>· {{ summary.publishedDate }} 发布</span>
@@ -284,9 +285,7 @@ onMounted(() => {
                 </button>
               </template>
             </span>
-            <span style="white-space: pre-wrap"
-              ><HighlightedText :text="line.text" :spans="youtubeSearchSpans(line.text, keyword)"
-            /></span>
+            <span style="white-space: pre-wrap">{{ line.text }}</span>
           </p>
         </div>
       </template>

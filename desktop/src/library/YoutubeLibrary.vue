@@ -4,11 +4,12 @@ import { listFollows, youtubeAvatars, type Follow } from '../api/accounts';
 import type { YoutubeVideo } from '../api/youtube';
 import SelectBox from '../SelectBox.vue';
 import HighlightedText from './HighlightedText.vue';
+import { useYoutubeGrid } from './useYoutubeGrid';
 import YoutubeVideoCover from './YoutubeVideoCover.vue';
 import YoutubeVideoReader from './YoutubeVideoReader.vue';
 import { type useYoutubeLibrary, type YoutubeVideoSort } from './useYoutubeLibrary';
 import YoutubeChannelAvatar from './YoutubeChannelAvatar.vue';
-import { formatYoutubeCount, youtubeSearchSpans } from './youtubeVideoView';
+import { formatYoutubeCount } from './youtubeVideoView';
 
 const props = defineProps<{
   library: ReturnType<typeof useYoutubeLibrary>;
@@ -42,7 +43,15 @@ const followsError = ref('');
 const toast = ref('');
 let followsRequest = 0;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let gridTop = 0;
+// Lay out just the first viewport from the sidebar catalog before the first visit.
+// Later, keep inactive views hidden without resizing the saved reading position.
+const visited = ref(props.active);
+const preparing = computed(() => !visited.value && !props.active && videos.value.length > 0);
+const { range, tiles, remember, restore, reset, onScroll } = useYoutubeGrid(
+  gallery,
+  videos,
+  () => props.active || preparing.value,
+);
 const sorts: { value: YoutubeVideoSort; label: string }[] = [
   { value: 'published', label: '最新发布' },
   { value: 'views', label: '最多观看' },
@@ -120,27 +129,24 @@ function metricsChanged(synced: boolean) {
 watch(
   [() => props.active, () => props.profileRevision],
   ([active]) => {
-    if (active) void refreshFollows();
+    if (active) {
+      visited.value = true;
+      void refreshFollows();
+    }
   },
   { immediate: true },
 );
-watch(selected, (id, previous) => {
-  if (id && !previous) gridTop = gallery.value?.scrollTop ?? 0;
-});
-watch(
-  filters,
-  () => {
-    gridTop = 0;
-    if (gallery.value) gallery.value.scrollTop = 0;
-  },
-  { deep: true },
-);
+function openVideo(id: string) {
+  remember(id);
+  selected.value = id;
+}
+watch(filters, reset, { deep: true });
 async function back() {
   const id = selected.value;
+  restore(id);
   selected.value = '';
   await nextTick();
   if (!gallery.value) return;
-  gallery.value.scrollTop = gridTop;
   const origin = gallery.value.querySelector<HTMLButtonElement>(
     `[data-video-id="${CSS.escape(id)}"]`,
   );
@@ -168,13 +174,20 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="youtube-library" aria-label="YouTube 素材库">
+  <main
+    v-show="active || preparing"
+    class="youtube-library"
+    :class="{ preparing }"
+    :inert="preparing"
+    aria-label="YouTube 素材库"
+  >
     <YoutubeVideoReader
       v-if="selected"
       :id="selected"
       :key="selected + ':' + profileRevision"
       :avatars="avatars"
       :keyword="filters.keyword"
+      :search-hit="videos.find(video => video.id === selected)"
       :notice="videoNotice"
       :favorites-only="favoritesOnly"
       :saving="saving.has(selected)"
@@ -199,7 +212,7 @@ onUnmounted(() => {
             v-model="filters.keyword"
             type="search"
             :aria-label="favoritesOnly ? '搜索收藏视频' : '搜索本地视频素材'"
-            placeholder="搜索标题、频道或逐字稿"
+            placeholder="搜索标题、频道（支持拼音）"
             aria-keyshortcuts="Control+F Meta+F"
           />
           <svg
@@ -256,16 +269,30 @@ onUnmounted(() => {
         {{ error || (favoritesOnly && favoriteCountError) || followsError }}
         <button class="link" type="button" @click="retry">重试</button>
       </div>
-      <section ref="gallery" class="scroll gallery" aria-label="视频素材" :aria-busy="loading">
-        <div v-for="video in videos" :key="video.id" class="tile">
+      <section
+        ref="gallery"
+        class="scroll gallery"
+        aria-label="视频素材"
+        :aria-busy="loading"
+        @scroll.passive="onScroll"
+      >
+        <div
+          v-if="range.above"
+          class="grid-space"
+          aria-hidden="true"
+          :style="{ height: range.above + 'px' }"
+        />
+        <div v-for="video in tiles" :key="video.id" class="tile">
           <button
             class="open-video"
             type="button"
             :data-video-id="video.id"
             :aria-label="`阅读逐字稿：${video.title}`"
-            @click="selected = video.id"
+            @click="openVideo(video.id)"
           >
+            <span v-if="preparing" class="cover" aria-hidden="true" />
             <YoutubeVideoCover
+              v-else
               :id="video.id"
               :has-cover="video.hasCover"
               :duration-ms="video.durationMs"
@@ -273,16 +300,10 @@ onUnmounted(() => {
             <span class="meta">
               <YoutubeChannelAvatar :video="video" :src="avatars[video.channelId]" />
               <span>
-                <b
-                  ><HighlightedText
-                    :text="video.title"
-                    :spans="youtubeSearchSpans(video.title, filters.keyword)"
-                /></b>
+                <b><HighlightedText :text="video.title" :spans="video.titleSpans" /></b>
                 <span class="by channel-line">
                   <span
-                    ><HighlightedText
-                      :text="video.channelName"
-                      :spans="youtubeSearchSpans(video.channelName, filters.keyword)"
+                    ><HighlightedText :text="video.channelName" :spans="video.channelSpans"
                   /></span>
                   <small>{{
                     `赞 ${formatYoutubeCount(video.metrics.likes?.count)} · 评论 ${formatYoutubeCount(video.metrics.comments?.count)}`
@@ -307,6 +328,12 @@ onUnmounted(() => {
             {{ video.favorite ? '★' : '☆' }}
           </button>
         </div>
+        <div
+          v-if="range.below"
+          class="grid-space"
+          aria-hidden="true"
+          :style="{ height: range.below + 'px' }"
+        />
         <div v-if="!videos.length && !error" class="empty" role="status">
           <template v-if="loading">正在读取视频素材…</template>
           <template v-else-if="favoritesOnly && favoriteCount === 0">

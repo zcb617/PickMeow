@@ -86,6 +86,8 @@ pub struct MetricCandidate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoSummary {
     pub video: Video,
+    pub channel_spans: Vec<(usize, usize)>,
+    pub title_spans: Vec<(usize, usize)>,
     pub favorite: bool,
     pub has_cover: bool,
     pub metrics: LatestMetrics,

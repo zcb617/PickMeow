@@ -19,6 +19,14 @@ pub(crate) trait ShortPostSource: Send + Sync {
         &self,
         request: FetchRequest,
     ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>>;
+
+    fn fetch_with_capture<'a>(
+        &'a self,
+        request: FetchRequest,
+        _image: &'a mut Option<Vec<u8>>,
+    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + 'a>> {
+        self.fetch(request)
+    }
 }
 
 pub(crate) enum LinkedPost {

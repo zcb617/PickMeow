@@ -263,7 +263,7 @@ where
             (vec![], None)
         } else {
             match service
-                .collect(&handle, FetchScope::TimeRange { from_ms, to_ms })
+                .collect_for_task(&handle, FetchScope::TimeRange { from_ms, to_ms }, Some(id))
                 .await
             {
                 Ok(result) => (result.posts, result.warning),
@@ -321,8 +321,12 @@ pub fn history(data: &Path, latest_only: bool) -> ImportResult<Vec<Task>> {
     store::history(data, latest_only)
 }
 
+pub use crate::services::archive::history::post_screenshot as screenshot;
+
 pub fn details(data: &Path, id: i64) -> ImportResult<Vec<AuthorRecord>> {
-    store::details(data, id)
+    let mut rows = store::details(data, id)?;
+    crate::services::archive::history::mark_post_screenshots(data, id, &mut rows);
+    Ok(rows)
 }
 
 fn now_ms() -> i64 {

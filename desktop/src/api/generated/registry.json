@@ -8,7 +8,8 @@
     "get_short_post_media",
     "get_version_cover",
     "get_version_media",
-    "get_youtube_cover"
+    "get_youtube_cover",
+    "short_post_screenshot"
   ],
   "typed": [
     "about_info",
@@ -33,6 +34,7 @@
     "batch_history",
     "short_post_history",
     "short_post_details",
+    "short_post_screenshot",
     "youtube_history",
     "youtube_details",
     "control_youtube",

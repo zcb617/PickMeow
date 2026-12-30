@@ -329,6 +329,7 @@ pub(crate) struct BrowserCalls {
 pub(crate) enum Scenario {
     Pages(Vec<Value>),
     StallBody(Value, mpsc::Sender<()>),
+    NoTimeline,
     Blocked,
     Closed,
 }
@@ -508,6 +509,15 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
                 };
                 json!({"base64Encoded":true,"body":STANDARD.encode(value.to_string())})
             }
+            "Page.captureScreenshot" => {
+                assert_eq!(msg["sessionId"], "own-session");
+                assert_eq!(params["format"], "jpeg");
+                if matches!(scenario, Scenario::Closed) {
+                    json!({})
+                } else {
+                    json!({"data":STANDARD.encode([0xff,0xd8,0xff])})
+                }
+            }
             "Target.closeTarget" => {
                 assert_eq!(params["targetId"], "owned");
                 assert!(msg.get("sessionId").is_none());
@@ -549,6 +559,24 @@ async fn browser_scrolls_waits_and_closes_only_the_new_window() {
 }
 
 #[tokio::test]
+async fn first_page_timeout_captures_before_closing_without_losing_the_error() {
+    let (settings, server) = serve("Target", Scenario::NoTimeline);
+    let mut image = None;
+    let error = XBrowserSource::new(settings, None)
+        .fetch_author(
+            request(range()),
+            &Jobs::default(),
+            Duration::from_secs(2),
+            &mut image,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "XBrowser 第 1 页等待超时");
+    assert_eq!(image, Some(vec![0xff, 0xd8, 0xff]));
+    assert!(server.join().unwrap().closed);
+}
+
+#[tokio::test]
 async fn timeout_or_exit_keeps_first_body_and_closes_the_owned_window() {
     for exit in [false, true] {
         let (send, receive) = mpsc::channel();
@@ -565,10 +593,12 @@ async fn timeout_or_exit_keeps_first_body_and_closes_the_owned_window() {
             })
         });
         let source = XBrowserSource::new(settings, None);
+        let mut image = None;
         let result = source
-            .fetch_author(request(range()), &jobs, Duration::from_secs(2))
+            .fetch_author(request(range()), &jobs, Duration::from_secs(2), &mut image)
             .await
             .unwrap();
+        assert_eq!(image, (!exit).then_some(vec![0xff, 0xd8, 0xff]));
         assert_eq!(ids(&result), ["101"]);
         assert!(result.warning.unwrap().contains(if exit {
             "退出"
@@ -580,7 +610,7 @@ async fn timeout_or_exit_keeps_first_body_and_closes_the_owned_window() {
         if let Some(shutdown) = shutdown {
             shutdown.join().unwrap();
             assert!(source
-                .fetch_author(request(range()), &jobs, PAGE_LIMIT)
+                .fetch_author(request(range()), &jobs, PAGE_LIMIT, &mut None)
                 .await
                 .unwrap_err()
                 .to_string()

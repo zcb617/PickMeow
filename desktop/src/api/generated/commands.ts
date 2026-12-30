@@ -28,6 +28,7 @@ export const commands = {
 	batchHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BatchHistory_Serialize>>("batch_history", undefined, options),
 	shortPostHistory: (latestOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<PostTaskDto_Serialize[]>>("short_post_history", { latestOnly }, options),
 	shortPostDetails: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<PostAuthorRecordDto_Serialize[]>>("short_post_details", { id }, options),
+	shortPostScreenshot: (id: JsInteger, handle: string, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("short_post_screenshot", { id, handle }, options),
 	youtubeHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeTaskDto_Serialize[]>>("youtube_history", undefined, options),
 	youtubeDetails: (taskId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeTaskDetailsDto_Serialize>>("youtube_details", { taskId }, options),
 	controlYoutube: (taskId: JsInteger, action: Control, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("control_youtube", { taskId, action }, options),
@@ -773,6 +774,7 @@ export type Platform = "x" | "youtube";
 export type PostAuthorRecordDto = PostAuthorRecordDto_Serialize | PostAuthorRecordDto_Deserialize;
 
 export type PostAuthorRecordDto_Deserialize = {
+	hasScreenshot: boolean,
 	handle: string,
 	from?: JsInteger | null,
 	to: JsInteger,
@@ -783,6 +785,7 @@ export type PostAuthorRecordDto_Deserialize = {
 };
 
 export type PostAuthorRecordDto_Serialize = {
+	hasScreenshot: boolean,
 	handle: string,
 	from: JsInteger | null,
 	to: JsInteger,
@@ -1314,6 +1317,8 @@ export type YoutubeVideoDto = YoutubeVideoDto_Serialize | YoutubeVideoDto_Deseri
 
 export type YoutubeVideoDto_Deserialize = {
 	id: string,
+	channelSpans: ([JsInteger, JsInteger])[],
+	titleSpans: ([JsInteger, JsInteger])[],
 	channelId: string,
 	channelName: string,
 	title: string,
@@ -1327,6 +1332,8 @@ export type YoutubeVideoDto_Deserialize = {
 
 export type YoutubeVideoDto_Serialize = {
 	id: string,
+	channelSpans: ([JsInteger, JsInteger])[],
+	titleSpans: ([JsInteger, JsInteger])[],
 	channelId: string,
 	channelName: string,
 	title: string,

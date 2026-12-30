@@ -98,6 +98,7 @@ pub struct Task {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuthorRecord {
+    pub has_screenshot: bool,
     pub handle: String,
     pub from_ms: i64,
     pub to_ms: i64,

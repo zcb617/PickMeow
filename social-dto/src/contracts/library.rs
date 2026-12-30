@@ -240,7 +240,7 @@ pub struct SearchHitDto {
     handle: Vec<(JsInteger, JsInteger)>,
 }
 
-fn spans(spans: Vec<Span>) -> Result<Vec<(JsInteger, JsInteger)>, &'static str> {
+pub(super) fn spans(spans: Vec<Span>) -> Result<Vec<(JsInteger, JsInteger)>, &'static str> {
     spans
         .into_iter()
         .map(|(start, end)| Ok((start.try_into()?, end.try_into()?)))

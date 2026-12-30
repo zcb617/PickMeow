@@ -94,10 +94,31 @@ class TestYoutubeLibrary(AppTest):
         ''', expected)
 
     def filtered_ids(self):
-        return self._js('''
-            return [...document.querySelectorAll('[aria-label="视频素材"] [data-video-id]')]
-              .map(button => button.dataset.videoId);
-        ''')
+        # Walk the virtual grid in display order, then restore the original position.
+        return self._call('/execute/async', {'args': [], 'script': '''
+            const done = arguments[0], grid = document.querySelector('.gallery');
+            if (!grid?.clientHeight) return done([]);
+            const top = grid.scrollTop, ids = new Set();
+            function move(y, next) {
+              grid.scrollTop = y;
+              requestAnimationFrame(() => requestAnimationFrame(next));
+            }
+            function collect() {
+              grid.querySelectorAll('[data-video-id]').forEach(b => ids.add(b.dataset.videoId));
+              if (grid.scrollTop + grid.clientHeight >= grid.scrollHeight - 1)
+                move(top, () => done([...ids]));
+              else move(grid.scrollTop + grid.clientHeight, collect);
+            }
+            move(0, collect);
+        '''})
+
+    def scroll_to_end(self):
+        self._wait('滚动至最后一排', lambda: self._js('''
+            const grid = document.querySelector('.gallery');
+            if (!grid?.querySelector('.tile')) return false;
+            grid.scrollTop = grid.scrollHeight;
+            return !grid.lastElementChild.classList.contains('grid-space');
+        '''))
 
     def select_option(self, control, label):
         self.click(control)
@@ -177,10 +198,98 @@ class TestYoutubeLibrary(AppTest):
                 });
             '''))
 
+    def test_channel_pinyin_in_video_grid_and_reader(self):
+        self.seed_library()
+        database, = self.home.glob('.tmp*/library.sqlite')
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute('INSERT INTO youtube_channel_profiles VALUES (?,?,NULL)', (CHANNEL, 'Seven科技生活'))
+            db.execute("UPDATE youtube_videos SET title='实力评测' WHERE video_id='video000000'")
+            db.execute("UPDATE youtube_videos SET transcript='实力评测' WHERE video_id='video000001'")
+        self.click_prefix('全部视频')
+        for term in ('实力', 'shili', 'sl', 'shiL', 'kej shili'):
+            with self.observe('list_youtube_videos') as search:
+                self.fill('搜索本地视频素材', term)
+            self.assertEqual([item['id'] for item in search.data], ['video000000'])
+        self.assertTrue(search.ok, search.error)
+        self.assertEqual(search.data[0]['titleSpans'], [[0, 2]])
+        self.assertEqual(search.data[0]['channelSpans'], [[5, 7]])
+        self._wait('卡片高亮科技', lambda: self._js(
+            'return document.querySelector(".channel-line mark")?.textContent === "科技"'))
+        self._wait('标题高亮实力', lambda: self._js(
+            'return document.querySelector(".tile b mark")?.textContent === "实力"'))
+        self.click('阅读逐字稿：实力评测')
+        self._wait('阅读页保留频道拼音高亮', lambda: self._js('''
+            return document.querySelector('.reading h2 mark')?.textContent === '实力' &&
+              [...document.querySelectorAll('.reading mark')].some(m => m.textContent === '科技');
+        '''))
+
+    def test_virtual_grid_tracks_available_space_and_keeps_video_across_reflow(self):
+        self.resize_window(1200, 800)
+        self.seed_library()
+        database, = self.home.glob('.tmp*/library.sqlite')
+        with closing(sqlite3.connect(database)) as db, db:
+            db.executemany('''INSERT INTO youtube_videos (video_id,channel_id,channel_name,title,
+                published_date,source_url,transcript,segments) VALUES (?,?,'样例',?,?,'url','text','[]')''',
+                [(f'video{i:06}', CHANNEL, '长标题' * (1 + i % 11), PUBLISHED) for i in range(24, 87)])
+        self.click_prefix('全部视频')
+        self._wait('刷新到 88 条', lambda: self._js(r'''
+            return [...document.querySelectorAll('nav button')].some(b => /全部视频\s+88/.test(b.innerText));
+        '''))
+        self._js('const g=document.querySelector(".gallery"); g.scrollTop=g.scrollHeight*0.42;')
+        position = '''
+            const g = document.querySelector('.gallery'), rect = g.getBoundingClientRect();
+            const cards = [...g.querySelectorAll('.tile')];
+            const tile = cards.find(t => arguments[0] ? t.firstElementChild.dataset.videoId === arguments[0]
+              : t.getBoundingClientRect().bottom > rect.top + 2);
+            if (!tile || !g.firstElementChild.classList.contains('grid-space')) return null;
+            return [tile.firstElementChild.dataset.videoId, tile.getBoundingClientRect().top - rect.top,
+              getComputedStyle(g).gridTemplateColumns.split(' ').length, cards.length];
+        '''
+        self._wait('滚动到中段', lambda: self._js(position, None))
+        self._call('/execute/async', {'args': [], 'script': '''
+            const g = document.querySelector('.gallery'), tile = g.querySelectorAll('.tile')[3];
+            g.scrollTop += tile.getBoundingClientRect().top - g.getBoundingClientRect().top + 40;
+            requestAnimationFrame(() => requestAnimationFrame(() => arguments[0](true)));
+        '''})
+        def settled():
+            state = self._js(position, None)
+            return state and abs(state[1] + 40) <= 1 and state
+        video, offset, columns, count = self._wait('首排裁切 40 像素', settled)
+        self.assertLess(count, 88)
+        self.assertEqual(columns, 3)
+        for width, height, expected in [(920, 620, 2), (1200, 800, 3), (1200, 550, 3), (1200, 800, 3)]:
+            self.resize_window(width, height)
+            def anchored():
+                state = self._js(position, video)
+                return (state and state[2] == expected and abs(state[1] - offset) <= 1
+                        and (state[3] < count if height == 550 else height != 800 or state[3] == count) and state)
+            current = self._wait(f'{width}×{height} 重排后同一视频保留原位置', anchored)
+            if height == 550:
+                self.assertLess(current[3], count)
+        # Open a visible card, change columns in the reader, then return to that video.
+        selected = self._js('''
+            const button = document.querySelectorAll('.gallery [data-video-id]')[7];
+            button.click();
+            return button.dataset.videoId;
+        ''')
+        self.wait_text('text')
+        self.resize_window(920, 620)
+        self.click('← 返回视频')
+        self._wait('改变列数后返回原视频并恢复焦点', lambda: self._js('''
+            const g = document.querySelector('.gallery').getBoundingClientRect();
+            const b = document.activeElement;
+            const rect = b.getBoundingClientRect();
+            return b.dataset.videoId === arguments[0] && rect.top >= g.top && rect.bottom <= g.bottom;
+        ''', selected))
+        self.scroll_to_end()
+        self.wait_text('互动回归样本')
+        self.assertEqual(self.filtered_ids(), [f'video{i:06}' for i in range(87)] + ['invalid'])
+
     def test_search_filter_sort_cover_and_return_to_same_scroll_position(self):
         self.resize_window(1040, 700)
         self.seed_library()
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.wait_text('归档版本 23', '互动回归样本')
         self.assertIsNone(self._find('打开原视频 ↗', 'button'))
         self.click('按频道筛选')
@@ -191,11 +300,11 @@ class TestYoutubeLibrary(AppTest):
         '''))
         self.click('按频道筛选')
         with self.observe('list_youtube_videos') as search:
-            self.fill('搜索本地视频素材', '仓库样例 拣货员')
+            self.fill('搜索本地视频素材', '仓库样例 归档')
         self.assertTrue(search.ok, search.error)
-        self.assertEqual(search.args['query']['keyword'], '仓库样例 拣货员')
+        self.assertEqual(search.args['query']['keyword'], '仓库样例 归档')
         ids = [f'video{i:06}' for i in range(24)]
-        self._wait('正文命中且未命中项不可见', lambda: self.filtered_ids() == ids)
+        self._wait('标题和频道共同命中', lambda: self.filtered_ids() == ids)
 
         with self.observe('list_youtube_videos') as channel:
             self.select_option('按频道筛选', '仓库样例')
@@ -213,10 +322,10 @@ class TestYoutubeLibrary(AppTest):
             return document.querySelector('[data-video-id="video000023"] img')?.naturalWidth === 1;
         '''))
 
+        self._js('const grid = document.querySelector(".gallery"); grid.scrollTop = grid.scrollHeight / 2;')
+        self._wait('中间视频进入渲染范围', lambda: self._find('阅读逐字稿：归档版本 11', 'button', True))
         top, id, label = self._js('''
             const grid = document.querySelector('[aria-label="视频素材"]');
-            const middle = grid.querySelectorAll('[data-video-id]')[12];
-            middle.scrollIntoView({block: 'center'});
             const viewport = grid.getBoundingClientRect();
             const button = [...grid.querySelectorAll('[data-video-id]')].find(item => {
               const { top, bottom } = item.getBoundingClientRect();
@@ -232,13 +341,13 @@ class TestYoutubeLibrary(AppTest):
         self.assertEqual(detail.data['summary']['publishedDate'], PUBLISHED)
         self.assertNotIn('publishedMs', detail.data['summary'])
         self.wait_text('拣货员核对订单。', '原文末行。', '00:00:01.250', f'{PUBLISHED} 发布')
-        self.assertEqual(self._js('return document.querySelector(".transcript mark")?.textContent;'), '拣货员')
+        self.assertIsNone(self._js('return document.querySelector(".transcript mark");'))
         self._js("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
         self._wait('恢复原网格位置与焦点', lambda: self._js('''
             return document.querySelector('[aria-label="视频素材"]').scrollTop === arguments[0]
               && document.activeElement.dataset.videoId === arguments[1];
         ''', top, id))
-        self.assertEqual(self.value('搜索本地视频素材'), '仓库样例 拣货员')
+        self.assertEqual(self.value('搜索本地视频素材'), '仓库样例 归档')
         self.assertEqual(self.filtered_ids(), ids[::-1])
         self.click(label)
         self.click('← 返回视频')
@@ -249,6 +358,7 @@ class TestYoutubeLibrary(AppTest):
     def test_reader_plays_in_place_only_on_request(self):
         self.seed_library()
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.wait_text('00:00:01.250')
         # Keep this isolated test offline, including when the real iframe is mounted.
@@ -284,6 +394,7 @@ class TestYoutubeLibrary(AppTest):
             self.click('关闭视频小窗')
             self.assertIsNone(self._js("return document.querySelector('.youtube-playback iframe')"))
             self.click_prefix('全部视频')
+            self.scroll_to_end()
             self.click('阅读逐字稿：归档版本 23')
 
     def _install_playable_frame(self):
@@ -339,6 +450,7 @@ class TestYoutubeLibrary(AppTest):
         self.seed_library()
         self._install_playable_frame()
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.click('播放视频')
         self._wait('嵌入测试媒体已解码', lambda: self._js('''
@@ -489,18 +601,21 @@ class TestYoutubeLibrary(AppTest):
             document.head.append(policy);
         ''')
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.click('播放视频')
         self.assertIsNotNone(self._js('return document.querySelector(".youtube-playback:not(.floating) iframe")'))
         self.click_prefix('关注管理')
         self.assertIsNone(self._js('return document.querySelector(".youtube-playback iframe")'))
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self._wait('重新打开详情仍为封面', lambda: self._find('播放视频', 'button', True))
 
     def test_metrics_history_and_failed_explicit_actions_keep_archive(self):
         self.seed_library()
         self.click_prefix('全部视频')
+        self.scroll_to_end()
         self.click('阅读逐字稿：互动回归样本')
         self.wait_text('无时间戳原文。', '数据更新于：', '暂无封面')
         self.assertEqual(self._js('''
@@ -715,6 +830,7 @@ class TestYoutubeLibrary(AppTest):
         self._wait('重新加载后总数仍为 4', lambda: self.favorite_total(4))
         self.click_prefix('全部视频')
         self._wait('取消收藏的视频仍在素材库', lambda: 'video000023' in self.filtered_ids())
+        self.scroll_to_end()
         self.click('收藏 归档版本 23')
         self._wait('从网格重新收藏后总数为 5', lambda: self.favorite_total(5))
         self.click_prefix('我的收藏')

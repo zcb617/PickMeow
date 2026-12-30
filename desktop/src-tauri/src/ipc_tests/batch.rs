@@ -46,7 +46,7 @@ fn ipc_task_history_details_and_screenshots() {
     assert_eq!(
         read("short_post_details", json!({"id": task["id"]})),
         json!([{
-            "handle":"one", "from":100,"to":777,"coveredThrough":null,"status":null,"added":0,"error":null
+            "handle":"one", "hasScreenshot":false, "from":100,"to":777,"coveredThrough":null,"status":null,"added":0,"error":null
         }])
     );
     assert!(invoke(&view, "short_post_details", json!({})).is_err());
@@ -114,6 +114,23 @@ fn ipc_task_history_details_and_screenshots() {
     assert_eq!(details[0]["report"]["missing_items"], 4);
     let path = data.join("采集失败截图");
     std::fs::create_dir_all(&path).unwrap();
+    // 任务详情只公开 hasScreenshot；按任务编号和作者只读原始 JPEG，无事件、不接受路径。
+    let post_image = |handle: &str| {
+        invoke(
+            &view,
+            "short_post_screenshot",
+            json!({"id":task["id"],"handle":handle}),
+        )
+    };
+    assert!(post_image("one").is_err());
+    let name = format!("X-20261230T000000.000Z-one-短文-{}-.tmp.jpg", task["id"]);
+    std::fs::write(path.join(name), b"\xff\xd8\xff").unwrap();
+    assert_eq!(
+        read("short_post_details", json!({"id":task["id"]}))[0]["hasScreenshot"],
+        true
+    );
+    assert!(matches!(post_image("one"),Ok(InvokeResponseBody::Raw(raw)) if raw==b"\xff\xd8\xff"));
+    assert!(post_image("../one").is_err());
     let capture = |index| {
         invoke(
             &view,

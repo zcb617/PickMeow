@@ -20,7 +20,7 @@ pub use batch::prepare;
 pub(super) use batch::{
     archive_link, manual_lease, prepare_authors, prepare_scheduled, try_lease, Lease, Prepared,
 };
-pub use batch::{details, history, recover};
+pub use batch::{details, history, recover, screenshot};
 pub use library::{list_posts, read_media, set_favorite};
 
 pub fn shutdown_x_post_jobs() -> bool {
@@ -72,13 +72,34 @@ impl ShortPostService {
     }
 
     pub async fn collect(&self, handle: &str, scope: FetchScope) -> ImportResult<FetchResult> {
+        self.collect_for_task(handle, scope, None).await
+    }
+
+    async fn collect_for_task(
+        &self,
+        handle: &str,
+        scope: FetchScope,
+        task: Option<i64>,
+    ) -> ImportResult<FetchResult> {
         let account = require_collectable(&self.data_dir, handle)?;
-        self.source
-            .fetch(FetchRequest {
-                handle: account.profile.handle,
-                scope,
-            })
-            .await
+        let request = FetchRequest {
+            handle: account.profile.handle,
+            scope,
+        };
+        let Some(id) = task else {
+            return self.source.fetch(request).await;
+        };
+        let mut image = None;
+        let result = self.source.fetch_with_capture(request, &mut image).await;
+        if let Some(bytes) = image {
+            crate::services::archive::history::save_post_screenshot(
+                &self.data_dir,
+                id,
+                handle,
+                &bytes,
+            );
+        }
+        result
     }
 }
 

@@ -528,6 +528,19 @@ pub async fn batch_details<R: tauri::Runtime>(
 }
 
 #[tauri::command]
+pub async fn short_post_screenshot<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+    handle: String,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        short_post::screenshot(data, id.get(), &handle)
+    })
+    .await
+    .map(Response::new)
+}
+
+#[tauri::command]
 pub async fn batch_screenshot<R: tauri::Runtime>(
     app: AppHandle<R>,
     id: JsInteger,
@@ -794,7 +807,7 @@ pub async fn list_youtube_videos<R: tauri::Runtime>(
     query: YoutubeVideoQuery,
 ) -> CommandResult<Vec<YoutubeVideoDto>> {
     let query = query.try_into()?;
-    let videos = background(app, move |data| youtube::list(data, &query)).await?;
+    let videos = background(app, move |data| youtube::list_cards(data, &query)).await?;
     Ok(ApiResponse::success(
         videos
             .into_iter()

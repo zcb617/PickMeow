@@ -38,6 +38,12 @@ export type PostAuthorRecord = Awaited<ReturnType<typeof shortPostDetails>>[numb
 export const batchHistory = () => unwrapResponse(commands.batchHistory())
 export const batchDetails = (id: Parameters<typeof commands.batchDetails>[0]) =>
   unwrapResponse(commands.batchDetails(id))
+export async function shortPostScreenshot(id: number, handle: string): Promise<ArrayBuffer> {
+  if (!Number.isSafeInteger(id)) throw new RangeError('任务编号必须为安全整数')
+  const bytes = await commands.shortPostScreenshot(id, handle)
+  if (!(bytes instanceof ArrayBuffer)) throw new TypeError('截图响应不是 ArrayBuffer')
+  return bytes
+}
 export async function batchScreenshot(
   id: number,
   sequence: number,

@@ -57,6 +57,7 @@ impl TryFrom<Task> for PostTaskDto {
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct PostAuthorRecordDto {
+    has_screenshot: bool,
     handle: String,
     from: Option<JsInteger>,
     to: JsInteger,
@@ -70,6 +71,7 @@ impl TryFrom<AuthorRecord> for PostAuthorRecordDto {
     type Error = &'static str;
     fn try_from(author: AuthorRecord) -> Result<Self, Self::Error> {
         Ok(Self {
+            has_screenshot: author.has_screenshot,
             handle: author.handle,
             from: (author.from_ms <= author.to_ms)
                 .then(|| author.from_ms.try_into())

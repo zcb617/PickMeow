@@ -127,6 +127,12 @@ fn channel_profile_refresh_is_atomic_and_shared_by_archives_and_favorites() -> I
             ..Default::default()
         })?;
         assert_eq!(rows[0].video.channel_name, "升级频道");
+        let matches = repo.list(&ListQuery {
+            favorites_only,
+            keyword: Some("sjpd".into()),
+            ..Default::default()
+        })?;
+        assert_eq!(matches[0].channel_spans, [(0, 4)]);
     }
     Ok(())
 }
@@ -837,6 +843,86 @@ fn archiving_one_video_does_not_resolve_a_channel_and_metrics_are_not_repairable
         )?,
         "partial"
     );
+    Ok(())
+}
+
+#[test]
+fn desktop_cards_search_title_and_channel_but_not_transcript() -> ImportResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let repo = Youtube::open(tmp.path())?;
+    for (id, title) in [("a", "其他"), ("b", "🚀实力评测"), ("c", "实力对比")] {
+        repo.archive(
+            &Video {
+                title: title.into(),
+                channel_name: "科技生活".into(),
+                ..video(id, "UCone", "2026-12-01")
+            },
+            &Transcript {
+                text: "实力和独有词".into(),
+                ..transcript()
+            },
+            None,
+            &[],
+        )?;
+    }
+    repo.set_favorite("a", true)?;
+    repo.set_favorite("c", true)?;
+    let search = |term: &str, offset, favorites_only| {
+        repo.list_cards(&ListQuery {
+            keyword: Some(term.into()),
+            offset,
+            limit: Some(1),
+            favorites_only,
+            ..Default::default()
+        })
+    };
+    for term in ["shili", "实力", "sl", "shiL", "kj shili"] {
+        let first = search(term, 0, false)?;
+        assert_eq!(first[0].video.id, "b", "{term}");
+        assert_eq!(first[0].title_spans, [(1, 3)]);
+        assert_eq!(search(term, 1, false)?[0].video.id, "c");
+        assert!(search(term, 2, false)?.is_empty());
+        assert_eq!(search(term, 0, true)?[0].video.id, "c");
+    }
+    for term in ["独有词", "duyouci", "kj 独有词"] {
+        assert!(search(term, 0, false)?.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn channel_pinyin_matches_before_paging_and_highlights_original_characters() -> ImportResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let repo = Youtube::open(tmp.path())?;
+    for (id, name) in [
+        ("a", "其他"),
+        ("b", "🚀Seven科技生活"),
+        ("c", "🚀Seven科技生活"),
+    ] {
+        let v = Video {
+            channel_name: name.into(),
+            title: "科技评测".into(),
+            ..video(id, "UCone", "2026-12-01")
+        };
+        repo.archive(&v, &transcript(), None, &[])?;
+    }
+    let find = |keyword: &str, offset| {
+        repo.list(&ListQuery {
+            keyword: Some(keyword.into()),
+            offset,
+            limit: Some(1),
+            ..Default::default()
+        })
+    };
+    for term in ["kej", "KEJI", "kj", "kji", "kej 评测"] {
+        let rows = find(term, 0)?;
+        assert_eq!(rows[0].video.id, "b", "{term}");
+        assert_eq!(rows[0].channel_spans, [(6, 8)]);
+    }
+    assert_eq!(find("kej", 1)?[0].video.id, "c");
+    assert!(find("kej", 2)?.is_empty());
+    assert!(find("eji", 0)?.is_empty());
+    assert!(find("kej 不存在", 0)?.is_empty());
     Ok(())
 }
 

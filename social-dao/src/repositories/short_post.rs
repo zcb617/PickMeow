@@ -403,6 +403,7 @@ pub fn details(data: &Path, id: i64) -> ImportResult<Vec<AuthorRecord>> {
         let to_ms: i64 = r.get(2)?;
         let scheduled = r.get_ref(6)?.as_str()? == "scheduled";
         Ok(AuthorRecord {
+            has_screenshot: false,
             handle: r.get(0)?,
             from_ms,
             to_ms,

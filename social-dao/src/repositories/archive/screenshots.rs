@@ -33,6 +33,24 @@ pub fn save(data: &Path, handle: &str, post: Option<&str>, image: &[u8]) -> io::
     Ok(saved)
 }
 
+pub fn short_post_images(data: &Path, id: i64) -> std::collections::HashMap<String, String> {
+    let marker = format!("-短文-{id}-");
+    fs::read_dir(data.join("采集失败截图"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let (prefix, _) = name.strip_prefix("X-")?.split_once(&marker)?;
+            let (_, handle) = prefix.split_once('-')?;
+            if !name.ends_with(".jpg") || !entry.file_type().ok()?.is_file() {
+                return None;
+            }
+            Some((handle.to_owned(), name))
+        })
+        .collect()
+}
+
 pub fn read(data: &Path, name: &str) -> crate::models::ImportResult<Vec<u8>> {
     if !name.starts_with("X-") || !name.ends_with(".jpg") || name.contains(['/', '\\', ':']) {
         return Err("截图标识无效".into());

@@ -47,6 +47,7 @@ impl XBrowserSource {
         request: FetchRequest,
         jobs: &Jobs,
         page_limit: Duration,
+        image: &mut Option<Vec<u8>>,
     ) -> ImportResult<FetchResult> {
         let mut scan = Scan::default();
         if request.scope == FetchScope::Count(0) {
@@ -69,6 +70,12 @@ impl XBrowserSource {
             _ = exiting.wait_for(|value| *value) => Err(EXITING.into()),
             result = read_timeline(&mut tab, &url, &request, &mut scan, author_deadline, page_limit) => result,
         };
+        if (result.is_err() || scan.warning.is_some()) && !*exiting.borrow() {
+            tokio::select! {
+                _ = exiting.wait_for(|value| *value) => {},
+                capture = tab.screenshot() => *image = capture,
+            }
+        }
         if !matches!(timeout(CLOSE_LIMIT, tab.close()).await, Ok(Ok(()))) {
             eprintln!("[XBrowser] 无法确认本次自建窗口已关闭");
         }
@@ -81,7 +88,18 @@ impl ShortPostSource for XBrowserSource {
         &self,
         request: FetchRequest,
     ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>> {
-        Box::pin(self.fetch_author(request, &JOBS, PAGE_LIMIT))
+        Box::pin(async move {
+            self.fetch_author(request, &JOBS, PAGE_LIMIT, &mut None)
+                .await
+        })
+    }
+
+    fn fetch_with_capture<'a>(
+        &'a self,
+        request: FetchRequest,
+        image: &'a mut Option<Vec<u8>>,
+    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + 'a>> {
+        Box::pin(self.fetch_author(request, &JOBS, PAGE_LIMIT, image))
     }
 }
 

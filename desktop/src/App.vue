@@ -868,7 +868,6 @@ onUnmounted(() => {
     />
     <YoutubeLibrary
       v-if="desktop"
-      v-show="view === 'youtube'"
       :active="view === 'youtube'"
       :library="youtube"
       :video-notice="youtubeVideoNotice"

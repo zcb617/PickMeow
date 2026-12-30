@@ -10,6 +10,16 @@ use crate::{
 use std::path::Path;
 
 pub fn list(data: &Path, query: &ListQuery) -> ImportResult<Vec<VideoSummary>> {
+    validate_query(query)?;
+    Youtube::open(data)?.list(query)
+}
+
+pub fn list_cards(data: &Path, query: &ListQuery) -> ImportResult<Vec<VideoSummary>> {
+    validate_query(query)?;
+    Youtube::open(data)?.list_cards(query)
+}
+
+fn validate_query(query: &ListQuery) -> ImportResult<()> {
     let from = query.from_date.as_deref().map(date::parse).transpose()?;
     let to = query.to_date.as_deref().map(date::parse).transpose()?;
     if from.zip(to).is_some_and(|(from, to)| from > to) {
@@ -22,7 +32,7 @@ pub fn list(data: &Path, query: &ListQuery) -> ImportResult<Vec<VideoSummary>> {
     {
         return Err("YouTube 频道编号无效".into());
     }
-    Youtube::open(data)?.list(query)
+    Ok(())
 }
 
 pub fn channels(data: &Path) -> ImportResult<Vec<Channel>> {

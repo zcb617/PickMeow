@@ -5,7 +5,7 @@ use crate::{
         },
         ImportResult,
     },
-    repositories::archive::history as store,
+    repositories::archive::{history as store, screenshots},
 };
 #[cfg(test)]
 mod tests;
@@ -164,6 +164,31 @@ pub(super) fn retry_handles(data: &Path, source: Option<i64>) -> ImportResult<Ve
 
 pub fn details(data: &Path, id: i64) -> ImportResult<Vec<Attempt>> {
     store::attempts(data, id)
+}
+
+pub(crate) fn save_post_screenshot(data: &Path, id: i64, handle: &str, image: &[u8]) {
+    if screenshots::save(data, handle, Some(&format!("短文-{id}")), image).is_err() {
+        eprintln!("[XBrowser] 短文采集异常时未能保存截图");
+    }
+}
+
+pub(crate) fn mark_post_screenshots(
+    data: &Path,
+    id: i64,
+    rows: &mut [crate::models::short_post::AuthorRecord],
+) {
+    let images = screenshots::short_post_images(data, id);
+    for row in rows {
+        row.has_screenshot = images.contains_key(&row.handle);
+    }
+}
+
+pub fn post_screenshot(data: &Path, id: i64, handle: &str) -> ImportResult<Vec<u8>> {
+    let images = screenshots::short_post_images(data, id);
+    let name = images
+        .get(handle)
+        .ok_or("截图已过期或不可用（仅保留最近 50 张）")?;
+    screenshots::read(data, name)
 }
 
 pub fn screenshot(data: &Path, id: i64, sequence: usize, index: usize) -> ImportResult<Vec<u8>> {

@@ -7,6 +7,7 @@ use crate::{
         },
         ImportResult,
     },
+    name_search::{highlights, is_pinyin_term, name_match},
 };
 use chrono::NaiveDate;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -89,6 +90,8 @@ fn value(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<MetricValue>> 
 fn summary(row: &Row<'_>) -> rusqlite::Result<VideoSummary> {
     Ok(VideoSummary {
         video: video(row)?,
+        channel_spans: Vec::new(),
+        title_spans: Vec::new(),
         favorite: row.get(8)?,
         has_cover: row.get(9)?,
         metrics: LatestMetrics {
@@ -247,7 +250,39 @@ impl Youtube {
         Ok(added)
     }
 
+    // Expand each term once per distinct name, never transliterate transcripts.
+    // SQL combines literal and phonetic matches before ordering and pagination.
+    fn search_terms(&self, words: &[String]) -> ImportResult<Option<String>> {
+        if words.is_empty() {
+            return Ok(None);
+        }
+        let mut terms: Vec<_> = words.iter().map(|word| (word, Vec::new())).collect();
+        if words.iter().any(|word| is_pinyin_term(word)) {
+            let mut stmt = self.0.prepare(
+                "SELECT channel_name FROM youtube_videos UNION SELECT name FROM youtube_channel_profiles",
+            )?;
+            for name in stmt.query_map([], |row| row.get::<_, String>(0))? {
+                let name = name?;
+                let lower = name.to_lowercase();
+                for (word, names) in &mut terms {
+                    if name_match(&lower, word).is_some() {
+                        names.push(name.clone());
+                    }
+                }
+            }
+        }
+        Ok(Some(serde_json::to_string(&terms)?))
+    }
+
     pub fn list(&self, query: &ListQuery) -> ImportResult<Vec<VideoSummary>> {
+        self.list_videos(query, false)
+    }
+
+    pub fn list_cards(&self, query: &ListQuery) -> ImportResult<Vec<VideoSummary>> {
+        self.list_videos(query, true)
+    }
+
+    fn list_videos(&self, query: &ListQuery, cards_only: bool) -> ImportResult<Vec<VideoSummary>> {
         let sort = match query.sort {
             Sort::Published => "v.published_date",
             Sort::Views => "views.views",
@@ -255,35 +290,76 @@ impl Youtube {
             Sort::Comments => "comments.comments",
         };
         let keyword = query.keyword.as_deref().unwrap_or_default().to_lowercase();
-        let words = keyword.split_whitespace().collect::<Vec<_>>();
-        let words = (!words.is_empty())
-            .then(|| serde_json::to_string(&words))
-            .transpose()?;
+        let words = keyword
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let search_cards = cards_only && !words.is_empty();
+        let filter = if cards_only {
+            "1"
+        } else {
+            "(?1 IS NULL OR NOT EXISTS (
+                 SELECT 1 FROM json_each(?1) word
+                 WHERE v.channel_name NOT IN (SELECT value FROM json_each(word.value,'$[1]'))
+                   AND NOT EXISTS (SELECT 1 FROM youtube_channel_profiles p WHERE p.channel_id=v.channel_id
+                       AND (instr(lower(p.name),word.value ->> 0)>0 OR p.name IN (SELECT value FROM json_each(word.value,'$[1]'))))
+                   AND instr(coalesce(v.search_text,lower(v.title||' '||v.channel_name||' '||v.transcript)),word.value ->> 0)=0
+             ))"
+        };
         let mut stmt = self.0.prepare(&format!(
             "SELECT {VIDEO},{SUMMARY} {LATEST}
-             WHERE (?1 IS NULL OR NOT EXISTS (
-                 SELECT 1 FROM json_each(?1) word
-                 WHERE instr(coalesce(v.search_text,lower(v.title||' '||v.channel_name||' '||v.transcript)),word.value)=0
-                   AND NOT EXISTS (SELECT 1 FROM youtube_channel_profiles p WHERE p.channel_id=v.channel_id AND instr(lower(p.name),word.value)>0)
-             ))
+             WHERE {filter}
                AND (?2 IS NULL OR v.channel_id=?2)
                AND (?3 IS NULL OR v.published_date>=?3) AND (?4 IS NULL OR v.published_date<=?4)
                AND (NOT ?5 OR v.favorite_ms IS NOT NULL)
              ORDER BY {sort} DESC, v.video_id LIMIT ?6 OFFSET ?7"
         ))?;
-        let rows = stmt.query_map(
-            params![
-                words,
-                query.channel_id,
-                query.from_date,
-                query.to_date,
-                query.favorites_only,
-                query.limit.map(i64::from).unwrap_or(-1),
-                query.offset
-            ],
-            summary,
-        )?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        // Card matches are evaluated on the displayed fields, before applying page bounds.
+        let limit = query.limit.map(i64::from).unwrap_or(-1);
+        let mut rows = stmt.query(params![
+            if cards_only {
+                None
+            } else {
+                self.search_terms(&words)?
+            },
+            query.channel_id,
+            query.from_date,
+            query.to_date,
+            query.favorites_only,
+            if search_cards { -1 } else { limit },
+            if search_cards { 0 } else { query.offset }
+        ])?;
+        let mut skip = query.offset;
+        let mut results = Vec::new();
+        let page_size = query.limit.map_or(usize::MAX, |size| size as usize);
+        while results.len() < page_size {
+            let Some(row) = rows.next()? else { break };
+            if search_cards {
+                let channel = row.get_ref(3)?.as_str()?.to_lowercase();
+                let title = row.get_ref(4)?.as_str()?.to_lowercase();
+                if !words.iter().all(|word| {
+                    title.contains(word)
+                        || channel.contains(word)
+                        || name_match(&title, word).is_some()
+                        || name_match(&channel, word).is_some()
+                }) {
+                    continue;
+                }
+                if skip > 0 {
+                    skip -= 1;
+                    continue;
+                }
+            }
+            let mut item = summary(row)?;
+            if !words.is_empty() {
+                item.channel_spans = highlights(&item.video.channel_name, &words, true);
+                if search_cards {
+                    item.title_spans = highlights(&item.video.title, &words, true);
+                }
+            }
+            results.push(item);
+        }
+        Ok(results)
     }
 
     pub fn channels(&self) -> ImportResult<Vec<Channel>> {

@@ -93,7 +93,7 @@ body > dialog {
   }
 }
 :where(
-  .workspace:not(.desk) > main,
+  .workspace:not(.desk) > main:not(.youtube-library),
   .task-page:not(.prototype-tasks),
   body > dialog:not(.yt-collect)
 ) {

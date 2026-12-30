@@ -1,4 +1,11 @@
 /* Shared by collection, video and favorites views; keep the original X task body separate. */
+.youtube-library.preparing {
+  position: absolute;
+  grid-area: 1 / 2;
+  inset: 0;
+  visibility: hidden;
+}
+.youtube-library.preparing,
 .workspace > aside,
 .desk,
 .desk dialog:not(.collect-dialog),
@@ -43,6 +50,7 @@ dialog.yt-collect {
 :where(
   .workspace > aside,
   .desk > .mobile,
+  .youtube-library.preparing,
   .desk > main:not(.task-page),
   .desk > .prototype-tasks,
   dialog.yt-collect
@@ -1223,12 +1231,14 @@ dialog.yt-collect {
     color: var(--muted);
   }
   .gallery {
+    overflow-anchor: none;
     padding: 2px 22px 28px;
     display: grid;
     gap: 28px 18px;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 270px), 1fr));
     align-content: start;
   }
+  .gallery .grid-space,
   .gallery .empty {
     grid-column: 1/-1;
   }

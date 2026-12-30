@@ -620,6 +620,12 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     assert!(server.join().unwrap().closed);
     let failed = &short_post::history(data, true)?[0];
     assert_eq!((failed.status, failed.added), (TaskStatus::Failed, 1));
+    let author = &short_post::details(data, failed.id)?[0];
+    assert!(author.has_screenshot);
+    assert_eq!(
+        short_post::screenshot(data, failed.id, &author.handle)?,
+        [0xff, 0xd8, 0xff]
+    );
     let db = crate::db::open(data)?;
     let checkpoint = || {
         db.query_row(
@@ -667,6 +673,7 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     let latest = &short_post::history(data, true)?[0];
     assert_eq!(latest.status, TaskStatus::Success);
     assert!(short_post::details(data, latest.id)?[0].error.is_none());
+    assert!(!short_post::details(data, latest.id)?[0].has_screenshot);
     let posts = short_post::list_posts(data)?;
     assert_eq!(posts.len(), 1);
     let direct = posts[0].post.quote.as_ref().unwrap();

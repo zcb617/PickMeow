@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import { onUnmounted, ref, watch } from 'vue';
+import FailureScreenshot from './FailureScreenshot.vue';
+import { ref, watch } from 'vue';
 import { batchScreenshot, type Attempt, type LiveAttempt } from '../api/batch';
 import { attemptResult, collectionRange, date, missingMedia } from './batchView';
 
 const props = defineProps<{ logs: (Attempt | LiveAttempt)[]; id?: number }>();
 const expanded = ref(new Set<number>());
 const itemName = { paywall: '付费跳过', failed: '采集失败', missing_media: '缺媒体' };
-const caption = ref('');
-const preview = ref<HTMLDialogElement>();
+const preview = ref<InstanceType<typeof FailureScreenshot>>();
 watch([() => props.id, () => props.logs.length === 0], () => expanded.value.clear());
 function unaccounted(log: Attempt | LiveAttempt) {
   const r = log.report;
@@ -25,29 +25,9 @@ function label(log: Attempt, index: number) {
 function postUrl(url: string) {
   return /^https:\/\/x\.com\/[A-Za-z0-9_]{1,15}\/status\/\d{1,20}$/.test(url) ? url : undefined;
 }
-const image = ref('');
-const message = ref('');
-let request = 0;
-function clear() {
-  request++;
-  if (image.value) URL.revokeObjectURL(image.value);
-  image.value = '';
-}
-onUnmounted(clear);
-async function show(log: Attempt, index: number) {
-  if (!props.id) return;
-  caption.value = label(log, index);
-  clear();
-  const token = request;
-  message.value = '正在读取截图…';
-  preview.value?.showModal();
-  try {
-    const bytes = await batchScreenshot(props.id, log.sequence, index);
-    if (token === request)
-      image.value = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
-  } catch (e) {
-    if (token === request) message.value = String(e);
-  }
+function show(log: Attempt, index: number) {
+  if (props.id)
+    preview.value?.show(label(log, index), batchScreenshot(props.id, log.sequence, index));
 }
 </script>
 
@@ -134,14 +114,7 @@ async function show(log: Attempt, index: number) {
       </tbody>
     </table>
     <p v-if="!logs.length">暂无已完成的执行明细</p>
-    <dialog ref="preview" aria-label="采集失败截图" @close="clear">
-      <div>
-        <strong>采集失败截图 · {{ caption }}</strong
-        ><button @click="preview?.close()">关闭</button>
-      </div>
-      <img v-if="image" :src="image" alt="采集失败时的浏览器页面" />
-      <p v-else>{{ message }}</p>
-    </dialog>
+    <FailureScreenshot ref="preview" />
   </div>
 </template>
 
@@ -204,25 +177,5 @@ button {
 p {
   padding: 12px 18px;
   color: var(--muted);
-}
-dialog {
-  border: none;
-  border-radius: 8px;
-  color: var(--text);
-  min-width: 300px;
-}
-dialog::backdrop {
-  background: #14253880;
-}
-dialog > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-img {
-  display: block;
-  max-width: 90vw;
-  max-height: 78vh;
 }
 </style>

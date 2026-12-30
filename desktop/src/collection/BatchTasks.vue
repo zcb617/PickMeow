@@ -13,6 +13,7 @@ import {
   batchHistory,
   shortPostHistory,
   shortPostDetails,
+  shortPostScreenshot,
   type PostTask,
   type PostAuthorRecord,
   collectBatch,
@@ -59,6 +60,7 @@ import {
 import BrowserSettings from './BrowserSettings.vue';
 import MetricLog from './MetricLog.vue';
 import BatchAttempts from './BatchAttempts.vue';
+import FailureScreenshot from './FailureScreenshot.vue';
 import RepairStatus from '../library/RepairStatus.vue';
 import HistoryList from './BatchHistory.vue';
 import {
@@ -701,6 +703,7 @@ watch(records, rows => {
 });
 const detailError = ref('');
 const selectedPost = computed(() => posts.value.find(task => task.id === postId.value));
+const postPreview = ref<InstanceType<typeof FailureScreenshot>>();
 const postAuthors = ref<PostAuthorRecord[]>([]);
 function postAuthorStatus(item: PostAuthorRecord, task: PostTask) {
   if (item.status === 'success' && item.from === null) return '无需采集';
@@ -1577,6 +1580,7 @@ async function control(action: BatchAction) {
           <div v-if="selectedPost.error" class="warn">{{ selectedPost.error }}</div>
           <div v-if="detailError" class="warn">{{ detailError }}</div>
         </div>
+        <FailureScreenshot ref="postPreview" />
         <div class="post-log">
           <table aria-label="短文采集日志">
             <thead>
@@ -1606,6 +1610,17 @@ async function control(action: BatchAction) {
                 <td :class="{ warn: item.error }">
                   {{ postAuthorStatus(item, selectedPost) }}
                   <div v-if="item.error">{{ item.error }}</div>
+                  <button
+                    v-if="item.hasScreenshot"
+                    @click="
+                      postPreview?.show(
+                        '@' + item.handle,
+                        shortPostScreenshot(selectedPost.id, item.handle),
+                      )
+                    "
+                  >
+                    查看截图
+                  </button>
                 </td>
               </tr>
             </tbody>

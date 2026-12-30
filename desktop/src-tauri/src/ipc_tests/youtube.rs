@@ -106,7 +106,7 @@ fn ipc_youtube_library_keeps_search_metadata_detail_and_cover_distinct() {
     let call = |command, args| invoke_json(&view, command, args);
     let found = call(
         "list_youtube_videos",
-        json!({"query":{"keyword":"唯一词","channelId":CHANNEL_ID,"fromDate":"2026-05-02","toDate":"2026-05-02"}}),
+        json!({"query":{"channelId":CHANNEL_ID,"fromDate":"2026-05-02","toDate":"2026-05-02"}}),
     )
     .unwrap();
     let metrics = json!({
@@ -116,10 +116,22 @@ fn ipc_youtube_library_keeps_search_metadata_detail_and_cover_distinct() {
     assert_eq!(
         found,
         json!([{
-            "id":ID,"channelId":CHANNEL_ID,"channelName":"示例频道","title":"视频标题",
+            "id":ID,"channelId":CHANNEL_ID,"channelName":"示例频道","channelSpans":[],"titleSpans":[],"title":"视频标题",
             "url":format!("https://www.youtube.com/watch?v={ID}"),"publishedDate":"2026-05-02","durationMs":null,
             "favorite":false,"hasCover":true,"metrics":metrics
         }])
+    );
+    let pinyin = call(
+        "list_youtube_videos",
+        json!({"query":{"keyword":"shil shipin 标题","fromDate":"2026-05-02"}}),
+    )
+    .unwrap();
+    assert_eq!(pinyin.as_array().unwrap().len(), 1);
+    assert_eq!(pinyin[0]["channelSpans"], json!([[0, 2]]));
+    assert_eq!(pinyin[0]["titleSpans"], json!([[0, 4]]));
+    assert_eq!(
+        call("list_youtube_videos", json!({"query":{"keyword":"唯一词"}})).unwrap(),
+        json!([])
     );
     assert_eq!(
         call(

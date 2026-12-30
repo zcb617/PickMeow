@@ -49,6 +49,8 @@ pub struct YoutubeVideoToolRequest {
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
 pub struct YoutubeVideoDto {
     id: String,
+    channel_spans: Vec<(JsInteger, JsInteger)>,
+    title_spans: Vec<(JsInteger, JsInteger)>,
     channel_id: String,
     channel_name: String,
     title: String,
@@ -67,6 +69,8 @@ impl TryFrom<youtube::VideoSummary> for YoutubeVideoDto {
         let video = value.video;
         Ok(Self {
             id: video.id,
+            channel_spans: super::library::spans(value.channel_spans)?,
+            title_spans: super::library::spans(value.title_spans)?,
             channel_id: video.channel_id,
             channel_name: video.channel_name,
             title: video.title,
