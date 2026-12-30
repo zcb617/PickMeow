@@ -15,6 +15,7 @@ use crate::{
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::{
     fs::{self, File, TryLockError},
+    num::NonZeroU32,
     path::Path,
 };
 
@@ -44,9 +45,70 @@ pub fn lease(data: &Path) -> ImportResult<Option<Lease>> {
 }
 
 pub enum TaskSource<'a> {
-    Scheduled,
-    ManualAuthors,
-    ManualLink(&'a str),
+    Scheduled {
+        account_ids: &'a [i64],
+        batch_size: NonZeroU32,
+    },
+    ManualAuthors(&'a [String]),
+    ManualLink {
+        handle: &'a str,
+        post_id: &'a str,
+    },
+}
+
+fn scheduled_targets(
+    tx: &Transaction<'_>,
+    account_ids: &[i64],
+    batch_size: NonZeroU32,
+    from_ms: i64,
+) -> ImportResult<Vec<Target>> {
+    let ids = serde_json::to_string(account_ids)?;
+    // Save the original window for every eligible author, not just this batch.
+    tx.execute(
+        "INSERT INTO account_sync(account_id,content_type,initial_from_ms)
+         SELECT value,'post',?2 FROM json_each(?1) WHERE true
+         ON CONFLICT(account_id,content_type) DO NOTHING",
+        params![ids, from_ms],
+    )?;
+    let mut stmt = tx.prepare(
+        "SELECT a.id,a.handle,COALESCE(s.through_ms,s.initial_from_ms)
+         FROM followed_accounts a JOIN account_sync s ON s.account_id=a.id AND s.content_type='post'
+         WHERE a.id IN (SELECT value FROM json_each(?1))
+         ORDER BY s.last_attempt_ms ASC,a.id ASC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![ids, batch_size.get()], |row| {
+        Ok(Target {
+            account_id: row.get(0)?,
+            handle: row.get(1)?,
+            from_ms: row.get(2)?,
+        })
+    })?;
+    let mut targets = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for target in &mut targets {
+        // Retain the existing recovery behavior for an older scheduled window.
+        if tx.execute(
+            "UPDATE account_sync SET initial_from_ms=?2,through_ms=NULL
+             WHERE account_id=?1 AND content_type='post' AND initial_from_ms>?2",
+            params![target.account_id, from_ms],
+        )? != 0
+        {
+            target.from_ms = from_ms;
+        }
+    }
+    Ok(targets)
+}
+
+fn manual_target(tx: &Transaction<'_>, handle: &str, from_ms: i64) -> ImportResult<Target> {
+    let account_id = tx.query_row(
+        "SELECT id FROM followed_accounts WHERE platform=?1 AND handle_key=?2",
+        params![Platform::X.key(), handle.to_lowercase()],
+        |row| row.get(0),
+    )?;
+    Ok(Target {
+        account_id,
+        handle: handle.to_owned(),
+        from_ms,
+    })
 }
 
 pub fn prepare(
@@ -54,15 +116,14 @@ pub fn prepare(
     from_ms: i64,
     to_ms: i64,
     started_ms: i64,
-    handles: impl IntoIterator<Item = String>,
     source: TaskSource<'_>,
 ) -> ImportResult<Option<(i64, Vec<Target>)>> {
     let mut db = db::open(data)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (trigger, post_id) = match source {
-        TaskSource::Scheduled => ("scheduled", None),
-        TaskSource::ManualAuthors => ("manual", None),
-        TaskSource::ManualLink(id) => ("manual", Some(id)),
+        TaskSource::Scheduled { .. } => ("scheduled", None),
+        TaskSource::ManualAuthors(_) => ("manual", None),
+        TaskSource::ManualLink { post_id, .. } => ("manual", Some(post_id)),
     };
     let Some(id) = tx
         .query_row(
@@ -76,44 +137,23 @@ pub fn prepare(
     else {
         return Ok(None);
     };
-    let mut targets = vec![];
-    for handle in handles {
-        let account_id: i64 = tx.query_row(
-            "SELECT id FROM followed_accounts WHERE platform=?1 AND handle_key=?2",
-            params![Platform::X.key(), handle.to_lowercase()],
-            |r| r.get(0),
-        )?;
-        let from_ms = if matches!(source, TaskSource::Scheduled) {
-            tx.execute(
-                "INSERT INTO account_sync(account_id,content_type,initial_from_ms)
-                 VALUES(?1,'post',?2) ON CONFLICT(account_id,content_type) DO NOTHING",
-                params![account_id, from_ms],
-            )?;
-            // Retain an older scheduled window's lower bound, including on upgraded databases.
-            tx.execute(
-                "UPDATE account_sync SET initial_from_ms=?2,through_ms=NULL
-                 WHERE account_id=?1 AND content_type='post' AND initial_from_ms>?2",
-                params![account_id, from_ms],
-            )?;
-            tx.query_row(
-                "SELECT COALESCE(through_ms,initial_from_ms) FROM account_sync
-                 WHERE account_id=?1 AND content_type='post'",
-                [account_id],
-                |r| r.get(0),
-            )?
-        } else {
-            from_ms
-        };
+    let targets = match source {
+        TaskSource::Scheduled {
+            account_ids,
+            batch_size,
+        } => scheduled_targets(&tx, account_ids, batch_size, from_ms)?,
+        TaskSource::ManualAuthors(handles) => handles
+            .iter()
+            .map(|handle| manual_target(&tx, handle, from_ms))
+            .collect::<ImportResult<Vec<_>>>()?,
+        TaskSource::ManualLink { handle, .. } => vec![manual_target(&tx, handle, from_ms)?],
+    };
+    for target in &targets {
         tx.execute(
             "INSERT INTO short_post_task_authors(task_id,account_id,handle,from_ms)
              VALUES(?1,?2,?3,?4)",
-            params![id, account_id, handle, from_ms],
+            params![id, target.account_id, target.handle, target.from_ms],
         )?;
-        targets.push(Target {
-            account_id,
-            handle,
-            from_ms,
-        });
     }
     tx.commit()?;
     Ok(Some((id, targets)))

@@ -294,6 +294,10 @@ fn ipc_collect_content_link_and_repair_channels_keep_results_and_order() {
         call("collect_content", link(url)).unwrap()["existing"],
         true
     );
+    let crate::models::schedule::CollectionSettings { settings, mut plan } =
+        crate::services::schedule::configuration(data).unwrap();
+    plan.post.collector = social_model::models::schedule::PostCollector::XBrowser;
+    crate::services::schedule::save(data, settings, plan).unwrap();
     let short = call("collect_content", link("https://x.com/ipcsample/status/24")).unwrap();
     assert_eq!(
         short,
@@ -382,7 +386,8 @@ fn ipc_collect_content_separates_mixed_results_and_ignores_invalid_schedule() {
     // Bad timer payload must not block manual long-form; a live short task must
     // not stop the selected long-form branch or get interrupted by this request.
     let path = data.join("browser.json");
-    let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let valid_config = std::fs::read(&path).unwrap();
+    let mut config: Value = serde_json::from_slice(&valid_config).unwrap();
     config["schedule"] = json!({"scope": "invalid"});
     std::fs::write(&path, config.to_string()).unwrap();
     let short_task = crate::services::short_post::prepare(data, 100, 200)
@@ -478,6 +483,12 @@ fn ipc_collect_content_separates_mixed_results_and_ignores_invalid_schedule() {
     );
     assert_eq!(
         result["posts"],
+        json!({"type":"failed","message":"无法读取短文采集配置，请检查采集配置"})
+    );
+    std::fs::write(path, valid_config).unwrap();
+    let busy = call(json!({"mode":"authors","platform":"x","content":["post"]})).unwrap();
+    assert_eq!(
+        busy["posts"],
         json!({"type":"failed","message":"已有短文采集任务正在进行"})
     );
     assert_eq!(

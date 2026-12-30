@@ -71,6 +71,30 @@ pub struct Tab {
 
 impl Tab {
     pub async fn open(settings: Settings, port_file: Option<&Path>) -> ImportResult<Self> {
+        // X leaves media as empty colored frames in a background tab.
+        Self::open_target(
+            settings,
+            port_file,
+            json!({"url":"about:blank","background":false}),
+        )
+        .await
+    }
+
+    /// Own a visible window instead of adding a tab to the user's existing window.
+    pub async fn open_window(settings: Settings, port_file: Option<&Path>) -> ImportResult<Self> {
+        Self::open_target(
+            settings,
+            port_file,
+            json!({"url":"about:blank","newWindow":true,"width":1080,"height":900}),
+        )
+        .await
+    }
+
+    async fn open_target(
+        settings: Settings,
+        port_file: Option<&Path>,
+        params: Value,
+    ) -> ImportResult<Self> {
         let addr = endpoint(match settings.active {
             Browser::Local => &settings.local_url,
             Browser::Docker => &settings.docker_url,
@@ -108,13 +132,7 @@ impl Tab {
             world: None,
             network: None,
         };
-        let created = tab
-            .call(
-                "Target.createTarget",
-                // X leaves media as empty colored frames in a background tab.
-                json!({"url":"about:blank","background":false}),
-            )
-            .await?;
+        let created = tab.call("Target.createTarget", params).await?;
         tab.target = created["targetId"]
             .as_str()
             .ok_or("未获得采集标签页")?
@@ -193,22 +211,40 @@ impl Tab {
                 None
             };
             let Some(req) = next else { break };
-            let body = if req.ok {
-                let get = self.call("Network.getResponseBody", json!({"requestId":req.id}));
-                let reply = if required {
-                    get.await.ok()
-                } else {
-                    timeout_at(budget, get).await.ok().and_then(Result::ok)
-                };
-                reply
-                    .filter(|v| v["base64Encoded"] == false)
-                    .and_then(|v| v["body"].as_str().map(String::from))
+            let get = self.response_body(&req, false);
+            let body = if required {
+                get.await
             } else {
-                None
+                timeout_at(budget, get).await.ok().flatten()
             };
             responses.push((req.url, body));
         }
         responses
+    }
+
+    /// Consume only the completed head, so callers can retain it before reading later bodies.
+    pub async fn next_required_response(&mut self) -> Option<(String, Option<String>)> {
+        let watch = self.network.as_mut().filter(|watch| watch.required)?;
+        let req = watch.requests.pop_front_if(|req| req.finished)?;
+        let body = self.response_body(&req, true).await;
+        Some((req.url, body))
+    }
+
+    async fn response_body(&mut self, req: &Request, decode: bool) -> Option<String> {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        if !req.ok {
+            return None;
+        }
+        let reply = self
+            .call("Network.getResponseBody", json!({"requestId":req.id}))
+            .await
+            .ok()?;
+        let body = reply["body"].as_str()?;
+        match reply["base64Encoded"].as_bool()? {
+            false => Some(body.to_owned()),
+            true if decode => String::from_utf8(STANDARD.decode(body).ok()?).ok(),
+            true => None,
+        }
     }
 
     pub fn responses_pending(&self) -> bool {

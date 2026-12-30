@@ -1,9 +1,14 @@
 use super::ShortPostService;
 use crate::{
-    models::ImportResult,
-    platforms::x::short_post::{FxEmbedSource, LinkedPost},
+    models::{browser::Settings, schedule::PostCollector, ImportResult},
+    platforms::x::short_post::{FxEmbedSource, LinkedPost, XBrowserSource},
 };
 use std::path::{Path, PathBuf};
+
+pub struct PostSourceConfig {
+    pub(in crate::services) collector: PostCollector,
+    pub(in crate::services) settings: Settings,
+}
 
 #[derive(Clone)]
 pub struct CollectionSource(FxEmbedSource);
@@ -20,8 +25,21 @@ impl CollectionSource {
         Self(FxEmbedSource::with_loopback_fixture(port))
     }
 
-    pub(in crate::services) fn service(&self, data: &Path) -> ShortPostService {
-        ShortPostService::new(data.to_path_buf(), Box::new(self.0.clone()))
+    pub(in crate::services) fn service(
+        &self,
+        data: &Path,
+        config: PostSourceConfig,
+        port_file: Option<&Path>,
+    ) -> ShortPostService {
+        let source: Box<dyn crate::platforms::x::short_post::ShortPostSource> =
+            match config.collector {
+                PostCollector::FxEmbed => Box::new(self.0.clone()),
+                PostCollector::XBrowser => Box::new(XBrowserSource::new(
+                    config.settings,
+                    port_file.map(Path::to_path_buf),
+                )),
+            };
+        ShortPostService::new(data.to_path_buf(), source)
     }
 
     pub(in crate::services) async fn lookup_link(
@@ -34,5 +52,5 @@ impl CollectionSource {
 }
 
 pub fn create(data_dir: PathBuf) -> ShortPostService {
-    CollectionSource::default().service(&data_dir)
+    ShortPostService::new(data_dir, Box::new(FxEmbedSource::new()))
 }

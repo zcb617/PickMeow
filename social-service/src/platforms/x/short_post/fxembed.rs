@@ -192,20 +192,25 @@ impl ShortPostSource for FxEmbedSource {
 #[derive(Deserialize)]
 struct Lookup {
     code: u16,
-    status: Option<Status>,
+    status: Option<Box<RawValue>>,
 }
 
 fn linked_post(body: &str, handle: &str, id: &str) -> ImportResult<LinkedPost> {
     let error = "无法确认 X 原帖类型，本次未入库，请检查链接后重试";
     let response: Lookup = serde_json::from_str(body).map_err(|_| error)?;
-    let status = response
+    let raw = response
         .status
-        .filter(|s| {
-            response.code == 200
-                && s.kind.as_deref() == Some("status")
-                && s.provider.as_deref() == Some("twitter")
+        .as_deref()
+        .filter(|_| response.code == 200)
+        .ok_or(error)?;
+    let entry = Entry::read(raw)
+        .map_err(|_| error)?
+        .filter(|entry| {
+            entry.status.kind.as_deref() == Some("status")
+                && entry.status.provider.as_deref() == Some("twitter")
         })
         .ok_or(error)?;
+    let status = &entry.status;
     let (url_id, url_handle) = super::super::parse_target(&status.url).map_err(|_| error)?;
     if status.id != id
         || url_id != id
@@ -219,7 +224,7 @@ fn linked_post(body: &str, handle: &str, id: &str) -> ImportResult<LinkedPost> {
         return Err("X 返回的帖子或作者与链接不一致，未入库".into());
     }
     let is_article = status.article.is_some();
-    let post = ShortPost::try_from(status)?;
+    let post = entry.into_post()?;
     if is_article {
         return Ok(LinkedPost::Article);
     }
@@ -234,43 +239,63 @@ struct Page {
 }
 
 fn list_post(raw: &RawValue, handle: &str) -> Result<Option<ShortPost>, &'static str> {
-    serde_json::from_str::<Entry>(raw.get())
+    Entry::read(raw)
         .map_err(|_| "短文或引用格式异常，已跳过异常帖子，未能完成采集")?
-        .visible()
-        .filter(|status| {
+        .filter(|entry| {
+            let status = &entry.status;
             status.article.is_none()
                 && status.replying_to.is_none()
                 && status.reposted_by.is_none()
                 && status.author.screen_name.eq_ignore_ascii_case(handle)
         })
-        .map(|status| ShortPost::try_from(*status))
+        .map(Entry::into_post)
         .transpose()
 }
 
-// Only an explicit tombstone can end a quote chain without a complete status.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Entry {
-    Unavailable {
-        #[serde(rename = "type")]
-        _kind: Tombstone,
-    },
-    Post(Box<Status>),
-}
-
-#[derive(Deserialize)]
-enum Tombstone {
-    #[serde(rename = "tombstone")]
-    Unavailable,
+struct Entry {
+    status: Status,
+    quote: Option<Status>,
 }
 
 impl Entry {
-    fn visible(self) -> Option<Box<Status>> {
-        match self {
-            Self::Unavailable { .. } => None,
-            Self::Post(status) => Some(status),
+    fn read(raw: &RawValue) -> serde_json::Result<Option<Self>> {
+        #[derive(Deserialize)]
+        struct DirectQuote<'a> {
+            #[serde(borrow)]
+            quote: Option<&'a RawValue>,
         }
+
+        let Some(status) = visible_status(raw)? else {
+            return Ok(None);
+        };
+        // Only the root reads its quote; a quoted Status skips its own quote field.
+        let DirectQuote { quote } = serde_json::from_str(raw.get())?;
+        let quote = quote.map(visible_status).transpose()?.flatten();
+        Ok(Some(Self { status, quote }))
     }
+
+    fn into_post(self) -> Result<ShortPost, &'static str> {
+        let mut post = ShortPost::try_from(self.status)?;
+        post.quote = self
+            .quote
+            .map(|quote| ShortPost::try_from(quote).map(Box::new))
+            .transpose()?;
+        Ok(post)
+    }
+}
+
+fn visible_status(raw: &RawValue) -> serde_json::Result<Option<Status>> {
+    #[derive(Deserialize)]
+    struct Kind {
+        #[serde(rename = "type")]
+        kind: Option<String>,
+    }
+
+    let Kind { kind } = serde_json::from_str(raw.get())?;
+    if kind.as_deref() == Some("tombstone") {
+        return Ok(None);
+    }
+    serde_json::from_str(raw.get()).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -297,7 +322,6 @@ struct Status {
     reposts: Option<u64>,
     quotes: Option<u64>,
     replying_to: Option<Reply>,
-    quote: Option<Entry>,
     reposted_by: Option<Author>,
 }
 
@@ -387,11 +411,7 @@ impl TryFrom<Status> for ShortPost {
                 post_id: reply.status,
                 url: reply.url,
             }),
-            quote: value
-                .quote
-                .and_then(Entry::visible)
-                .map(|quote| Self::try_from(*quote).map(Box::new))
-                .transpose()?,
+            quote: None,
             reposted_by: value.reposted_by.map(Into::into),
         })
     }

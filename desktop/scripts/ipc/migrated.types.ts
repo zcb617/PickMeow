@@ -53,7 +53,7 @@ const save: Promise<void> = saveCollectionSettings({
     enabled: false,
     times: [],
     scope: ['Articles', 'post'],
-    post: { enabled: true, interval: 2, unit: 'hours' },
+    post: { enabled: true, interval: 2, unit: 'hours', collector: 'xbrowser', batchSize: 12 },
     youtube: { enabled: false, times: [], poToken: false, useGpu: false },
   },
 })
@@ -100,6 +100,8 @@ const snake: BrowserSettings = { active: 'local', local_url: '', dockerUrl: '' }
 const wrongKind: SchedulePlan['scope'] = ['Post']
 // @ts-expect-error interval unit must be minutes or hours
 const wrongUnit: SchedulePlan['post']['unit'] = 'days'
+// @ts-expect-error collector values must match the lowercase Rust contract
+const wrongCollector: SchedulePlan['post']['collector'] = 'XBrowser'
 // @ts-expect-error the optional retry source is not a string
 collectBatch(true, '7')
 // @ts-expect-error wrong type of callback for nested repair progress

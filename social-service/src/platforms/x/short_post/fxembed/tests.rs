@@ -104,7 +104,7 @@ fn tombstone() -> Value {
 }
 
 #[tokio::test]
-async fn unavailable_quotes_only_end_the_quote_chain() -> ImportResult<()> {
+async fn an_unavailable_direct_quote_does_not_drop_the_root() -> ImportResult<()> {
     let mut nested = status("123", 102);
     nested["type"] = json!("status");
     nested["provider"] = json!("twitter");
@@ -137,6 +137,52 @@ async fn unavailable_quotes_only_end_the_quote_chain() -> ImportResult<()> {
     };
     assert_eq!(*post, result.posts[0]);
     assert!(linked_post(&wrap(tombstone()), "original", "789").is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn ignores_deeper_quote_fields_before_decoding_list_and_link_posts() -> ImportResult<()> {
+    let mut rows = Vec::new();
+    for (id, deeper) in [
+        ("123", None),
+        ("124", Some(status("789", 98))),
+        (
+            "125",
+            Some(json!({"type":"status","created_timestamp":"bad"})),
+        ),
+    ] {
+        let mut root = status(id, 100);
+        root["type"] = json!("status");
+        root["provider"] = json!("twitter");
+        let mut direct = status("456", 99);
+        direct["is_quote_status"] = json!(true);
+        if let Some(deeper) = deeper {
+            direct["quote"] = deeper;
+        }
+        root["quote"] = direct;
+        rows.push(root);
+    }
+    let page = json!({"results":rows});
+    let (base, worker) = server(vec![(200, page.to_string())])?;
+    let result = source(base)
+        .fetch(FetchRequest {
+            handle: "original".into(),
+            scope: FetchScope::Count(3),
+        })
+        .await?;
+    assert!(result.warning.is_none());
+    assert_eq!(result.posts.len(), 3);
+    for (post, raw) in result.posts.iter().zip(rows) {
+        let direct = post.quote.as_ref().unwrap();
+        assert_eq!(direct.id, "456");
+        assert!(direct.quote.is_none());
+        let body = json!({"code":200,"status":raw}).to_string();
+        let LinkedPost::Short(link) = linked_post(&body, "original", &post.id)? else {
+            panic!("expected short post")
+        };
+        assert_eq!(link.as_ref(), post);
+    }
+    assert_eq!(worker.join().unwrap().len(), 1);
     Ok(())
 }
 
@@ -381,7 +427,7 @@ async fn author_list_excludes_articles_without_consuming_short_post_count() -> I
 }
 
 #[tokio::test]
-async fn rejects_unsafe_target_or_nested_quote_time_and_preserves_valid_page_rows(
+async fn rejects_unsafe_target_or_direct_quote_time_and_preserves_valid_page_rows(
 ) -> ImportResult<()> {
     const UNSAFE_SECONDS: i64 = 9_007_199_254_741;
     let mut valid = status("123", 100);
@@ -390,8 +436,7 @@ async fn rejects_unsafe_target_or_nested_quote_time_and_preserves_valid_page_row
     let mut invalid_root = valid.clone();
     invalid_root["created_timestamp"] = json!(UNSAFE_SECONDS);
     let mut invalid_quote = valid.clone();
-    invalid_quote["quote"] = status("456", 99);
-    invalid_quote["quote"]["quote"] = status("789", UNSAFE_SECONDS);
+    invalid_quote["quote"] = status("456", UNSAFE_SECONDS);
     let mut invalid_article = invalid_quote.clone();
     invalid_article["article"] = json!({"id":"300"});
     let responses = [invalid_root.clone(), invalid_quote.clone(), invalid_article]

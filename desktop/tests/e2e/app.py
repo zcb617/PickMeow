@@ -107,8 +107,8 @@ class AppTest(unittest.TestCase):
     def _js(self, script, *args):
         return self._call('/execute/sync', {'script': script, 'args': args})
 
-    def _wait(self, description, predicate):
-        deadline = time.monotonic() + 10
+    def _wait(self, description, predicate, *, timeout=10):
+        deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             value = predicate()
             if value:
@@ -196,10 +196,11 @@ class AppTest(unittest.TestCase):
     def page_text(self):
         return self._js('return document.body.innerText')
 
-    def wait_text(self, *snippets):
+    def wait_text(self, *snippets, timeout=10):
         return self._wait(
             '页面文本 ' + ' / '.join(snippets),
             lambda: (text := self.page_text()) if all(s in self.page_text() for s in snippets) else '',
+            timeout=timeout,
         )
 
     def alert(self):

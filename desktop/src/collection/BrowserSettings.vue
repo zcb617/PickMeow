@@ -162,11 +162,17 @@ function showSaveError(detail: string) {
 
 async function save(event: SubmitEvent) {
   if (!draft.value || pending.value || guardScheduleEditor(editor)) return;
-  const interval = (event.currentTarget as HTMLFormElement).elements.namedItem('post-interval');
-  if (interval instanceof HTMLInputElement && !interval.validity.valid) {
-    error.value = { text: '短文间隔须为正整数' };
-    void locate('x');
-    return;
+  const fields = (event.currentTarget as HTMLFormElement).elements;
+  for (const [name, text] of [
+    ['post-interval', '短文间隔须为正整数'],
+    ['post-batch-size', '短文每次采集人数须为正整数'],
+  ] as const) {
+    const field = fields.namedItem(name);
+    if (field instanceof HTMLInputElement && !field.validity.valid) {
+      error.value = { text };
+      void locate('x');
+      return;
+    }
   }
   pending.value = 'save';
   clearResult();

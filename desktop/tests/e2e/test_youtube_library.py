@@ -3,6 +3,7 @@ import base64
 from contextlib import closing
 import json
 import sqlite3
+import subprocess
 
 from app import AppTest
 
@@ -10,6 +11,7 @@ CHANNEL = 'UC' + 'A' * 22
 OTHER = 'UC' + 'B' * 22
 PUBLISHED = '2025-08-18'
 OBSERVED = 1755518400000
+FLOAT_LABEL = '切换页面时自动以小窗继续播放视频'
 PIXEL = base64.b64decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC'
 )
@@ -257,7 +259,7 @@ class TestYoutubeLibrary(AppTest):
             document.head.append(policy);
             const poster = document.querySelector('.reading .source + .player .poster');
             const source = getComputedStyle(document.querySelector('.reading .source'));
-            return !document.querySelector('.reading iframe') && !!poster &&
+            return !document.querySelector('.youtube-playback iframe') && !!poster &&
                 source.borderTopWidth === '0px' && source.color === 'rgb(32, 79, 131)' &&
                 getComputedStyle(document.querySelector('.reading h2')).fontSize === '19px' &&
                 poster.querySelector('.cover').offsetWidth === poster.offsetWidth &&
@@ -265,20 +267,236 @@ class TestYoutubeLibrary(AppTest):
                 poster.offsetWidth === document.querySelector('.transcript').offsetWidth;
         '''))
         self.screenshot('reader-before-play')
-        self.click('播放视频')
-        for start in ('0', '1'):
-            if start == '1':
-                self.click('00:00:01.250')
+        for control, start in [('播放视频', '0'), ('00:00:01.250', '1')]:
+            self.click(control)
             self._wait('按指定位置播放', lambda: self._js('''
-                const frame = document.querySelector('.reading .player iframe');
+                const frame = document.querySelector('.youtube-playback:not(.floating) iframe');
                 if (!frame) return false;
                 const url = new URL(frame.src);
                 const id = new URL(document.querySelector('.reading .source').innerText.split(' ')[0]).searchParams.get('v');
                 return url.origin === 'https://www.youtube.com' && url.pathname === '/embed/' + id &&
                     url.searchParams.get('autoplay') === '1' && url.searchParams.get('start') === arguments[0];
             ''', start))
+            self.click_prefix('全部文章')
+            self._wait('离开视频页后默认出现小窗', lambda: self._js('''
+                return !!document.querySelector('.youtube-playback.floating iframe');
+            '''))
+            self.click('关闭视频小窗')
+            self.assertIsNone(self._js("return document.querySelector('.youtube-playback iframe')"))
+            self.click_prefix('全部视频')
+            self.click('阅读逐字稿：归档版本 23')
+
+    def _install_playable_frame(self):
+        # 模拟嵌入页，不访问 YouTube。用 WebKit 实际播放带静音音轨的样片，检查媒体状态未重置。
+        sample = subprocess.check_output([
+            'ffmpeg', '-nostdin', '-loglevel', 'error', '-filter_threads', '1',
+            '-f', 'lavfi', '-i', 'testsrc2=s=96x54:r=10:d=18',
+            '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=mono:d=18',
+            '-c:v', 'libvpx', '-c:a', 'libvorbis', '-threads', '1', '-f', 'webm', '-'
+        ], timeout=20)
+        self._js('''
+            const srcdoc = `<body style="margin:0;background:#111"><video controls playsinline preload="auto"
+              style="display:block;width:100vw;height:100vh" src="data:video/webm;base64,${arguments[0]}"></video></body>`;
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "frame-src 'self'";
+            document.head.append(policy);
+            window.playerLoads = 0;
+            window.playerCommands = [];
+            new MutationObserver(() => {
+              const frame = document.querySelector('.youtube-playback iframe');
+              if (!frame || frame.hasAttribute('srcdoc')) return;
+              frame.addEventListener('load', () => {
+                const child = frame.contentWindow;
+                const video = frame.contentDocument?.querySelector('video');
+                if (!video) return;
+                window.playerLoads++;
+                child.postMessage = (data, origin) => {
+                  const message = JSON.parse(data);
+                  if (message.event === 'listening') {
+                    if (origin !== 'https://www.youtube.com') throw Error('指定 YouTube 源');
+                    queueMicrotask(() => window.dispatchEvent(new MessageEvent('message', {
+                      origin, source: child, data: JSON.stringify({ id: message.id, event: 'onReady' }),
+                    })));
+                  } else {
+                    window.playerCommands.push([message.func, message.args]);
+                    if (message.func === 'seekTo') video.currentTime = message.args[0];
+                    if (message.func === 'playVideo') void video.play();
+                  }
+                };
+              }, {capture: true});
+              frame.srcdoc = srcdoc;
+            }).observe(document.querySelector('#app'), {childList: true, subtree: true});
+        ''', base64.b64encode(sample).decode())
+
+    def test_same_playing_frame_survives_navigation_and_restores(self):
+        def press_by_keyboard(label):
+            button = self._wait(label, lambda: self._find(label, 'button', True))
+            element = button['element-6066-11e4-a52e-4f735466cecf']
+            self._call(f'/element/{element}/value', {'text': '\ue007'})
+
+        self.resize_window(1100, 750)
+        self.seed_library()
+        self._install_playable_frame()
+        self.click_prefix('全部视频')
+        self.click('阅读逐字稿：归档版本 23')
+        self.click('播放视频')
+        self._wait('嵌入测试媒体已解码', lambda: self._js('''
+            const frame = document.querySelector('.youtube-playback iframe');
+            const video = frame?.contentDocument?.querySelector('video');
+            if (!video || video.readyState < 2 || !window.playerLoads) return false;
+            window.originalFrame = frame;
+            window.originalVideo = video;
+            const track = video.addTextTrack('captions', '测试字幕', 'zh');
+            track.addCue(new VTTCue(0, 17, '字幕状态演示'));
+            track.mode = 'showing';
+            void video.play();
+            return true;
+        '''))
+        start = self._wait('媒体正在播放', lambda: self._js('''
+            return !originalVideo.paused && originalVideo.currentTime > 0.15 && originalVideo.currentTime;
+        '''))
+        self._js('originalVideo.playbackRate = 1.25;')
+        self._wait('内嵌播放器与封面槽同位置', lambda: self._js('''
+            const area = document.querySelector('.player-area').getBoundingClientRect();
+            const frame = originalFrame.getBoundingClientRect();
+            return ['x','y','width','height'].every(k => Math.abs(area[k] - frame[k]) < 1);
+        '''))
+        self._js("[...document.querySelectorAll('aside nav details.branch')].at(-1).open = true")
+        self.click_prefix('互动作业')
+        self._wait('换博主后媒体未加载第二次且进度递增', lambda: self._js('''
+            return !!originalFrame.closest('.floating') && !originalVideo.paused &&
+                originalVideo.currentTime > arguments[0] + 0.15 && playerLoads === 1;
+        ''', start))
+        self.click('阅读逐字稿：互动回归样本')
+        self.wait_text('无时间戳原文。')
+        self.assertTrue(self._js('return originalFrame.isConnected && playerLoads === 1'))
+        self._js('originalVideo.pause()')
+        paused = self._js('return originalVideo.currentTime')
+        for page in ('关注管理', '采集任务', '接口服务', '系统设置', '全部文章'):
+            self.click_prefix(page)
+            same, is_paused, current, rate, captions, loads = self._js('''
+                const current = document.querySelector('.youtube-playback.floating iframe');
+                return [current === originalFrame && current.contentDocument.querySelector('video') === originalVideo,
+                    originalVideo.paused, originalVideo.currentTime,
+                    originalVideo.playbackRate, originalVideo.textTracks[0].mode, playerLoads];
+            ''')
+            self.assertEqual((same, is_paused, rate, captions, loads), (True, True, 1.25, 'showing', 1), page)
+            self.assertAlmostEqual(current, paused, delta=0.05, msg=page)
+        self.assertTrue(self._js('''
+            const b = document.querySelector('.floating.youtube-playback').getBoundingClientRect();
+            return b.width === 360 && Math.round(b.height) === 203 &&
+                innerWidth - b.right === 16 && innerHeight - b.bottom === 16;
+        '''))
+        self.click('系统设置')
+        self.wait_text(FLOAT_LABEL)
+        hover_x, hover_y = self._js('''
+            const b = document.querySelector('.youtube-playback').getBoundingClientRect();
+            return [Math.round(b.left + b.width / 2), Math.round(b.top + 14)];
+        ''')
+        self._call('/actions', {'actions': [{
+            'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+            'actions': [{'type': 'pointerMove', 'x': hover_x, 'y': hover_y, 'duration': 0}],
+        }]})
+        self._wait('小窗悬停显示控制', lambda: self._js('''
+            return getComputedStyle(document.querySelector('.youtube-playback .actions')).opacity === '1';
+        '''))
+        self.screenshot('floating-video')
+        handle = self._js('return document.querySelector(".youtube-playback .move-handle")')
+        x = self._js('return Math.round(arguments[0].getBoundingClientRect().left + 22)', handle)
+        self.drag_horizontal(handle, [x - 35, x - 105])
+        self._wait('小窗被拖动', lambda: self._js('''
+            const b = document.querySelector('.floating.youtube-playback').getBoundingClientRect();
+            return Math.abs(innerWidth - b.right - 121) < 2 && b.width === 360;
+        '''))
+        corner = self._js('return document.querySelector(".youtube-playback .resize-handle.nw")')
+        x = self._js('return Math.round(arguments[0].getBoundingClientRect().left + 6)', corner)
+        self.drag_horizontal(corner, [x - 28, x - 80])
+        self._wait('从边角等比放大', lambda: self._js('''
+            const b = document.querySelector('.floating.youtube-playback').getBoundingClientRect();
+            return b.width > 410 && Math.abs(b.width * 9 / 16 - b.height) < 0.1 &&
+                Math.abs(innerWidth - b.right - 121) < 2;
+        '''))
+        self.click('还原到原视频详情')
+        self.wait_text('00:00:01.250')
+        self.assertTrue(self._js('''
+            return document.querySelector('.reading h2').innerText === '归档版本 23' &&
+                document.querySelector('aside button[title="仓库样例"]').ariaPressed === 'true' &&
+                originalFrame === document.querySelector('.youtube-playback:not(.floating) iframe') &&
+                playerLoads === 1 && originalVideo.paused && Math.abs(originalVideo.currentTime - arguments[0]) < 0.05;
+        ''', paused))
+        self.click('00:00:01.250')
+        self._wait('同一视频上的时间戳执行跳转和继续播放、不重新加载', lambda: self._js('''
+            return JSON.stringify(playerCommands) === JSON.stringify([['seekTo',[1,true]],['playVideo',[]]]) &&
+                !originalVideo.paused && originalVideo.currentTime >= 1 && playerLoads === 1;
+        '''))
+        self.click('← 返回视频')
+        press_by_keyboard('阅读逐字稿：归档版本 23')
+        self._wait('自行返回原详情会自动内嵌', lambda: self._js('''
+            return originalFrame === document.querySelector('.youtube-playback:not(.floating) iframe') &&
+                playerLoads === 1;
+        '''))
+        self.click('← 返回视频')
+        press_by_keyboard('阅读逐字稿：归档版本 22')
+        press_by_keyboard('00:00:01.250')
+        self._wait('主动播放第二个视频才替换播放器', lambda: self._js('''
+            const frames = document.querySelectorAll('.youtube-playback iframe');
+            return frames.length === 1 && !originalFrame.isConnected && playerLoads === 2 &&
+                new URL(frames[0].src).pathname.endsWith('/video000022') &&
+                new URL(frames[0].src).searchParams.get('start') === '1';
+        '''))
+        self._wait('第二个视频已加载', lambda: self._js('''
+            const video = document.querySelector('.youtube-playback iframe').contentDocument.querySelector('video');
+            if (!Number.isFinite(video.duration)) return false;
+            video.currentTime = video.duration - 0.2;
+            video.muted = true;
+            void video.play();
+            return true;
+        '''))
+        self._wait('自然播放结束', lambda: self._js('''
+            return document.querySelector('.youtube-playback iframe').contentDocument.querySelector('video').ended;
+        '''))
+        self._js("void document.querySelector('.youtube-playback iframe').contentDocument.querySelector('video').play()")
+        self._wait('结束后同一播放器可重播', lambda: self._js('''
+            const video = document.querySelector('.youtube-playback iframe').contentDocument.querySelector('video');
+            return playerLoads === 2 && !video.paused && video.currentTime < 2;
+        '''))
         self.click_prefix('全部文章')
-        self._wait('离开视频页停止播放', lambda: self._js("return !document.querySelector('.player iframe')"))
+        self.click('关闭视频小窗')
+        self.assertIsNone(self._js('return document.querySelector(".youtube-playback iframe")'))
+
+    def test_float_switch_saves_and_leaving_stops_when_disabled(self):
+        self.seed_library()
+        self.click('系统设置')
+        switch = self._wait(FLOAT_LABEL, lambda: self._find(FLOAT_LABEL, '[role=switch]', True))
+        self.assertEqual(self._js('''
+            const toggle = arguments[0];
+            return [toggle.ariaChecked, toggle.closest('.row').previousElementSibling.querySelector('h3').innerText];
+        ''', switch), ['true', '关闭窗口时最小化到托盘'])
+        with self.observe('update_window_settings') as saved:
+            self.click(FLOAT_LABEL)
+        self.assertEqual(saved.data, {'closeToTray': False, 'floatYoutubePlayback': False})
+        data, = self.home.glob('.tmp*/window.json')
+        self.assertEqual(json.loads(data.read_text()), saved.data)
+        self._js('location.reload()')
+        self.click('系统设置')
+        switch = self._wait(FLOAT_LABEL, lambda: self._find(FLOAT_LABEL, '[role=switch]', True))
+        self.assertEqual(self._js('return arguments[0].ariaChecked', switch), 'false')
+        self._js('''
+            const policy = document.createElement('meta');
+            policy.httpEquiv = 'Content-Security-Policy';
+            policy.content = "frame-src 'none'";
+            document.head.append(policy);
+        ''')
+        self.click_prefix('全部视频')
+        self.click('阅读逐字稿：归档版本 23')
+        self.click('播放视频')
+        self.assertIsNotNone(self._js('return document.querySelector(".youtube-playback:not(.floating) iframe")'))
+        self.click_prefix('关注管理')
+        self.assertIsNone(self._js('return document.querySelector(".youtube-playback iframe")'))
+        self.click_prefix('全部视频')
+        self.click('阅读逐字稿：归档版本 23')
+        self._wait('重新打开详情仍为封面', lambda: self._find('播放视频', 'button', True))
 
     def test_metrics_history_and_failed_explicit_actions_keep_archive(self):
         self.seed_library()

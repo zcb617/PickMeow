@@ -58,6 +58,78 @@ class TestSettings(AppTest):
         self.assertEqual(self.value("日常浏览器地址"), url)
         self.screenshot("settings-open")
 
+    def post_select_value(self, label):
+        control = self._wait(label, lambda: self._find(label, 'button[role="combobox"]'))
+        return self._js('return arguments[0].textContent.trim()', control)
+
+    def select_post_option(self, label, option):
+        self.click(label)
+        row = self._wait(option, lambda: self._find(option, '[role="option"]'))
+        self._call(f'/element/{row["element-6066-11e4-a52e-4f735466cecf"]}/click', {})
+        self.assertEqual(self.post_select_value(label), option)
+
+    def test_short_post_batch_size_unit_and_collector_save_and_reload(self):
+        size, unit, collector = "每次采集人数", "短文时间单位", "采集器"
+        self.click_prefix("采集任务")
+        self.click("采集配置")
+        self.assertEqual(self.value(size), "20")
+        self.assertEqual(self.post_select_value(unit), "小时")
+        self.assertEqual(self.post_select_value(collector), "FxEmbed")
+        for invalid in ("", "0", "1.5", "4294967296"):
+            self.fill(size, invalid)
+            self.click("保存配置")
+            self.assertEqual(self.alert(), "短文每次采集人数须为正整数")
+        self.fill(size, "7")
+        self.select_post_option(collector, "XBrowser")
+        self.click("放弃修改")
+        self.assertEqual(self.value(size), "20")
+        self.assertEqual(self.post_select_value(collector), "FxEmbed")
+
+        self.fill(size, "7")
+        self.fill("短文采集间隔", "15")
+        self.click(unit)
+        trigger = self._find(unit, 'button[role="combobox"]')
+        element = trigger['element-6066-11e4-a52e-4f735466cecf']
+        self.assertEqual(self._js('''
+            const menu = document.getElementById(arguments[0].getAttribute('aria-controls'));
+            return [...menu.querySelectorAll('[role="option"]')]
+                .map(row => [row.title, row.getAttribute('aria-selected')]);
+        ''', trigger), [["分钟", "false"], ["小时", "true"]])
+        self._call('/execute/async', {
+            'script': 'requestAnimationFrame(() => requestAnimationFrame(() => arguments[0](true)))',
+            'args': [],
+        })
+        self.screenshot("short-post-unit-open")
+        self._call(f'/element/{element}/value', {'text': '\ue00c'})  # Escape closes without changing.
+        self.assertEqual(self._js('''
+            const button = arguments[0];
+            return [button === document.activeElement, button.getAttribute('aria-expanded')];
+        ''', trigger), [True, 'false'])
+        self.assertEqual(self.post_select_value(unit), "小时")
+        self._call(f'/element/{element}/value', {'text': '\ue015\ue013\ue007'})  # Down, Up, Enter.
+        self.assertEqual(self.post_select_value(unit), "分钟")
+        self.select_post_option(collector, "XBrowser")
+        self.wait_text("有未保存的修改")
+        with self.observe("save_collection_settings") as saved:
+            self.click("保存配置")
+        self.assertTrue(saved.ok, saved.error)
+        post = {
+            "enabled": False, "interval": 15, "unit": "minutes", "collector": "xbrowser",
+            "batchSize": 7,
+        }
+        self.assertEqual(saved.args["plan"]["post"], post)
+        self.wait_text("配置已保存并生效")
+        self.click("当前任务")
+        with self.observe("collection_settings") as loaded:
+            self.click("采集配置")
+        self.assertTrue(loaded.ok, loaded.error)
+        self.assertEqual(loaded.data["plan"]["post"], post)
+        self.assertEqual(self.value(size), "7")
+        self.assertEqual(self.value("短文采集间隔"), "15")
+        self.assertEqual(self.post_select_value(unit), "分钟")
+        self.assertEqual(self.post_select_value(collector), "XBrowser")
+        self.screenshot("short-post-settings-saved")
+
     def test_scheduled_post_history_without_browser_or_manual_dispatch(self):
         self.click_prefix("采集任务")
         self.click("采集配置")
@@ -176,12 +248,7 @@ class TestSettings(AppTest):
         self.click("启用长文定时采集")
         self.click("启用短文定时采集")
         self.fill("短文采集间隔", "15")
-        self._js('''
-            const unit = document.querySelector('select[aria-label="短文时间单位"]');
-            unit.value = 'minutes';
-            unit.dispatchEvent(new Event('change', {bubbles:true}));
-        ''')
-        self.assertEqual(self.value('短文时间单位'), 'minutes')
+        self.select_post_option("短文时间单位", "分钟")
         article, post = switch("长文"), switch("短文")
         self.assertEqual(article[:3], [False, "true", True])
         self.assertEqual(post[:3], [False, "true", True])
@@ -206,7 +273,10 @@ class TestSettings(AppTest):
         self.assertEqual(plan["scope"], ["Articles"])
         self.assertTrue(plan["enabled"])
         self.assertEqual(len(plan["times"]), 1)
-        self.assertEqual(plan["post"], {"enabled": True, "interval": 15, "unit": "minutes"})
+        self.assertEqual(plan["post"], {
+            "enabled": True, "interval": 15, "unit": "minutes", "collector": "fxembed",
+            "batchSize": 20,
+        })
         self.wait_text("配置已保存并生效")
         self.click("当前任务")
         self.wait_text("下次长文")

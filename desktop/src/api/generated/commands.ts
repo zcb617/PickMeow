@@ -755,7 +755,7 @@ export type Plan_Deserialize = {
 	enabled: boolean,
 	times: string[],
 	scope?: CollectionKind[],
-	post?: PostPlan,
+	post?: PostPlan_Deserialize,
 	youtube?: YoutubePlan_Deserialize,
 };
 
@@ -763,7 +763,7 @@ export type Plan_Serialize = {
 	enabled: boolean,
 	times: string[],
 	scope: CollectionKind[],
-	post: PostPlan,
+	post: PostPlan_Serialize,
 	youtube: YoutubePlan_Serialize,
 };
 
@@ -793,12 +793,26 @@ export type PostAuthorRecordDto_Serialize = {
 
 export type PostCollection = { type: "task"; status: TaskStatus } | { type: "failed"; message: string };
 
+export type PostCollector = "fxembed" | "xbrowser";
+
 export type PostIntervalUnit = "minutes" | "hours";
 
-export type PostPlan = {
+export type PostPlan = PostPlan_Serialize | PostPlan_Deserialize;
+
+export type PostPlan_Deserialize = {
 	enabled: boolean,
 	interval: number,
 	unit: PostIntervalUnit,
+	collector?: PostCollector,
+	batchSize?: number,
+};
+
+export type PostPlan_Serialize = {
+	enabled: boolean,
+	interval: number,
+	unit: PostIntervalUnit,
+	collector: PostCollector,
+	batchSize: number,
 };
 
 export type PostTaskDto = PostTaskDto_Serialize | PostTaskDto_Deserialize;
@@ -889,7 +903,7 @@ export type SaveCollectionPlan_Deserialize = {
 	enabled: boolean,
 	times: string[],
 	scope?: CollectionKind[],
-	post?: PostPlan,
+	post?: PostPlan_Deserialize,
 	youtube?: YoutubePlan_Deserialize | null,
 };
 
@@ -897,7 +911,7 @@ export type SaveCollectionPlan_Serialize = {
 	enabled: boolean,
 	times: string[],
 	scope: CollectionKind[],
-	post: PostPlan,
+	post: PostPlan_Serialize,
 	youtube: YoutubePlan_Serialize | null,
 };
 
@@ -1041,10 +1055,12 @@ export type UpdateStatus_Serialize = {
 
 export type UpdateWindowSettingsRequest = {
 	closeToTray: boolean,
+	floatYoutubePlayback: boolean,
 };
 
 export type WindowSettingsDto = {
 	closeToTray: boolean,
+	floatYoutubePlayback: boolean,
 };
 
 export type YoutubeAttemptDto = YoutubeAttemptDto_Serialize | YoutubeAttemptDto_Deserialize;

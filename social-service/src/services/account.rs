@@ -144,10 +144,12 @@ fn collectable(account: &Follow) -> bool {
     account.profile.platform == Platform::X && account.enabled
 }
 
+pub(super) fn collectable_accounts(data: &Path) -> ImportResult<impl Iterator<Item = Follow>> {
+    Ok(list(data)?.into_iter().filter(collectable))
+}
+
 pub fn accounts(data: &Path) -> ImportResult<Vec<Account>> {
-    Ok(list(data)?
-        .into_iter()
-        .filter(collectable)
+    Ok(collectable_accounts(data)?
         .map(|a| Account {
             handle: a.profile.handle,
             syllables: nickname_syllables(&a.name),

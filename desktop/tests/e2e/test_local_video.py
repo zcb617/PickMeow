@@ -349,7 +349,7 @@ class TestLocalVideoTray(LocalVideoTestCase):
         self.click('系统设置')
         with self.observe('update_window_settings') as saved:
             self.click('关闭窗口时最小化到托盘')
-        self.assertEqual(saved.data, {'closeToTray': True})
+        self.assertEqual(saved.data, {'closeToTray': True, 'floatYoutubePlayback': True})
         self._open()
         url = self._play(320)
         self._js("window.addEventListener('pagehide', () => { window.readerUnloaded = true })")

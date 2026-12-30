@@ -22,12 +22,30 @@ pub enum PostIntervalUnit {
     Hours,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
+pub enum PostCollector {
+    #[default]
+    #[serde(rename = "fxembed")]
+    FxEmbed,
+    #[serde(rename = "xbrowser")]
+    XBrowser,
+}
+
+const fn default_post_batch_size() -> u32 {
+    20
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
 pub struct PostPlan {
     pub enabled: bool,
     pub interval: u32,
     pub unit: PostIntervalUnit,
+    #[serde(default)]
+    pub collector: PostCollector,
+    #[serde(rename = "batchSize", default = "default_post_batch_size")]
+    pub batch_size: u32,
 }
 
 impl Default for PostPlan {
@@ -36,6 +54,8 @@ impl Default for PostPlan {
             enabled: false,
             interval: 1,
             unit: PostIntervalUnit::Hours,
+            collector: PostCollector::default(),
+            batch_size: default_post_batch_size(),
         }
     }
 }

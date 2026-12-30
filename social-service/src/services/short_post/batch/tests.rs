@@ -494,6 +494,136 @@ async fn author_write_failure_rolls_back_new_media_posts_sources_metrics_and_che
 }
 
 #[tokio::test]
+async fn scheduled_batches_rotate_by_attempt_and_keep_the_first_window() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let zulu = follow(data, "Zulu")?;
+    let yankee = follow(data, "Yankee")?;
+    let delta = follow(data, "Delta")?;
+    let charlie = follow(data, "Charlie")?;
+    let bravo = follow(data, "Bravo")?;
+    account::set_collection_enabled(data, follow(data, "Paused")?, false)?;
+    account::unfollow(data, follow(data, "Unfollowed")?)?;
+    account::follow_with_youtube(data, "https://youtube.com/@Zulu", "", "", Some(true))?;
+    let db = db::open(data)?;
+    db.execute(
+        "INSERT INTO account_sync VALUES (?1,'article',500,800,900,NULL)",
+        [delta],
+    )?;
+    let snapshot = || -> ImportResult<Vec<_>> {
+        let mut stmt = db.prepare(
+            "SELECT account_id,initial_from_ms,through_ms,last_attempt_ms FROM account_sync
+             WHERE content_type='post' ORDER BY account_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    };
+    let claim =
+        |from, to| prepare_scheduled(data, try_lease(data)?.unwrap(), from, to, 2.try_into()?);
+    let assert_targets = |task: &Prepared, expected: &[(i64, i64)]| {
+        assert_eq!(
+            task.targets
+                .iter()
+                .map(|t| (t.account_id, t.from_ms))
+                .collect::<Vec<_>>(),
+            expected
+        );
+    };
+    let task = claim(1_000, 2_000)?.unwrap();
+    assert_targets(&task, &[(zulu, 1_000), (yankee, 1_000)]);
+    assert_eq!(
+        snapshot()?,
+        [zulu, yankee, delta, charlie, bravo].map(|id| (id, 1_000, None, None))
+    );
+    assert_eq!(
+        execute_with(
+            data,
+            task,
+            &fake(data, |r| {
+                assert_scope(r.scope, 1_000, 2_000);
+                if r.handle == "Zulu" {
+                    failure()
+                } else {
+                    collected(vec![])
+                }
+            }),
+            fake_download,
+            || {}
+        )
+        .await?,
+        TaskStatus::Partial
+    );
+    let first = snapshot()?;
+    assert_eq!(first[0].2, None);
+    assert_eq!(first[1].2, Some(2_000));
+    assert!(first[0].3.is_some() && first[1].3.is_some());
+
+    let manual = prepare_authors(data, None, 1_500..=2_600)?;
+    assert_eq!(manual.targets.len(), 5);
+    execute_with(
+        data,
+        manual,
+        &fake(data, |r| {
+            assert_scope(r.scope, 1_500, 2_600);
+            collected(vec![])
+        }),
+        fake_download,
+        || {},
+    )
+    .await?;
+    assert_eq!(snapshot()?, first);
+
+    // Make ties and relative ordering independent of real clock resolution.
+    db.execute(
+        "UPDATE account_sync SET last_attempt_ms=50 WHERE content_type='post' AND last_attempt_ms IS NOT NULL", [],
+    )?;
+    let task = claim(2_000, 3_000)?.unwrap();
+    assert_targets(&task, &[(delta, 1_000), (charlie, 1_000)]);
+    execute_with(
+        data,
+        task,
+        &fake(data, |r| {
+            assert_scope(r.scope, 1_000, 3_000);
+            collected(vec![])
+        }),
+        fake_download,
+        || {},
+    )
+    .await?;
+    db.execute(
+        "UPDATE account_sync SET last_attempt_ms=100 WHERE content_type='post' AND account_id IN (?1,?2)",
+        [delta, charlie],
+    )?;
+
+    let task = claim(3_000, 4_000)?.unwrap();
+    assert_targets(&task, &[(bravo, 1_000), (zulu, 1_000)]);
+    execute_with(
+        data,
+        task,
+        &fake(data, |r| {
+            assert_scope(r.scope, 1_000, 4_000);
+            collected(vec![])
+        }),
+        fake_download,
+        || {},
+    )
+    .await?;
+    assert_eq!(checkpoint(data, "Zulu")?, (1_000, Some(4_000), None));
+
+    let task = claim(4_000, 5_000)?.unwrap();
+    assert_targets(&task, &[(yankee, 2_000), (delta, 3_000)]);
+    task.abandon(data)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> ImportResult<()> {
     use crate::models::short_post::TaskTrigger;
     let dir = tempfile::tempdir()?;

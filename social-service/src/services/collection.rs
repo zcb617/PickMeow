@@ -1,6 +1,6 @@
 //! Entry point shared by on-demand collection and the scheduler. A scheduled
-//! input has already claimed its own slot; a manual input never reads the plan.
-use super::{account, archive, short_post, youtube};
+//! input has already claimed its own slot; manual X posts read only the collector settings.
+use super::{account, archive, browser, short_post, youtube};
 use crate::{
     models::{
         collection::{AuthorCompletion, ManualResult, Progress, Request},
@@ -28,7 +28,7 @@ fn recent_window(minutes: Option<u32>, to_ms: i64) -> ImportResult<RangeInclusiv
 pub enum Job {
     Manual(Request, CollectionSource),
     ScheduledArticles(archive::ScheduledRun),
-    ScheduledPosts(short_post::Prepared),
+    ScheduledPosts(short_post::Prepared, short_post::PostSourceConfig),
     ScheduledYoutube(youtube::Prepared),
 }
 
@@ -45,8 +45,10 @@ pub async fn run(
             batch.scheduled(data, port, run).await?;
             return Ok(None);
         }
-        Job::ScheduledPosts(task) => {
-            short_post::execute(data, task, || batch.posts_changed(None)).await?;
+        Job::ScheduledPosts(task, config) => {
+            let service = CollectionSource::default().service(data, config, port);
+            short_post::execute_with_source(data, task, &service, || batch.posts_changed(None))
+                .await?;
             return Ok(None);
         }
         Job::ScheduledYoutube(task) => {
@@ -100,6 +102,14 @@ pub async fn run(
                 .contains(&CollectionKind::Post)
                 .then(|| recent_window(post_minutes, to_ms))
                 .transpose()?;
+            let post_config = post_window.as_ref().map(|_| {
+                browser::configuration(data)
+                    .map(|(settings, schedule)| short_post::PostSourceConfig {
+                        collector: schedule.plan.post.collector,
+                        settings,
+                    })
+                    .map_err(|_| "无法读取短文采集配置，请检查采集配置")
+            });
             let articles = async {
                 let window = article_window?;
                 let result = if let Some([handle]) = authors.as_deref() {
@@ -128,12 +138,12 @@ pub async fn run(
                 Some(result)
             };
             let posts = async {
-                let window = post_window?;
+                let (window, config) = post_window.zip(post_config)?;
                 Some(
                     async {
+                        let service = source.service(data, config?, port);
                         let task = short_post::prepare_authors(data, authors.as_deref(), window)?;
-                        short_post::execute_with_source(data, task, &source.service(data), changed)
-                            .await
+                        short_post::execute_with_source(data, task, &service, changed).await
                     }
                     .await,
                 )
@@ -272,6 +282,174 @@ mod tests {
             && t.status == TaskStatus::Success
             && t.post_id.as_deref() == Some("707")));
         assert!(archive::history::list(data)?.operations.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn manual_posts_keep_the_chosen_source_through_a_configuration_save() -> ImportResult<()>
+    {
+        use crate::{
+            models::schedule::PostCollector, platforms::x::short_post::xbrowser_fixture as fixture,
+        };
+        use serde_json::json;
+        use std::{
+            io::{BufRead, BufReader, Write},
+            net::TcpListener,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        let id = account::follow(data, "https://x.com/Target", "", "")?;
+        let now = chrono::Utc::now() - chrono::TimeDelta::seconds(10);
+        let mut post = fixture::post("101", "Target", 20);
+        post["legacy"]["created_at"] = json!(now.format("%a %b %d %H:%M:%S %z %Y").to_string());
+        let (settings, browser) = fixture::serve(
+            "Target",
+            fixture::Scenario::Pages(vec![fixture::page(vec![post], true)]),
+        );
+        let mut plan = super::super::schedule::configuration(data)?.plan;
+        assert!(
+            !plan.post.enabled,
+            "manual collection must work with the timer disabled"
+        );
+        plan.post.collector = PostCollector::XBrowser;
+        super::super::schedule::save(data, settings.clone(), plan.clone())?;
+
+        let batch = archive::Batch::default();
+        let switched = AtomicBool::new(false);
+        let folder = data.to_owned();
+        batch.watch(move |_| {
+            if !switched.swap(true, Ordering::AcqRel) {
+                let mut next = plan.clone();
+                next.post.collector = PostCollector::FxEmbed;
+                super::super::schedule::save(&folder, settings.clone(), next).unwrap();
+            }
+        });
+        let fx = TcpListener::bind("127.0.0.1:0")?;
+        let source = CollectionSource::with_loopback_fixture(fx.local_addr()?.port().try_into()?);
+        let job = |authors| {
+            Job::Manual(
+                Request::Authors {
+                    content: vec![CollectionKind::Post],
+                    article_minutes: None,
+                    post_minutes: Some(5),
+                    authors,
+                },
+                source.clone(),
+            )
+        };
+        assert!(matches!(
+            run(data, None, &batch, job(Some(vec!["target".into()])), |_| {
+                true
+            })
+            .await?,
+            Some(ManualResult::Authors {
+                articles: None,
+                posts: Some(Ok(TaskStatus::Success))
+            })
+        ));
+        let calls = browser.join().unwrap();
+        assert_eq!((calls.bodies, calls.scrolls, calls.closed), (1, 0, true));
+        short_post::set_favorite(data, "101", true)?;
+
+        let fx_server = std::thread::spawn(move || {
+            let (mut socket, _) = fx.accept().unwrap();
+            let mut lines = BufReader::new(&socket).lines();
+            assert!(lines
+                .next()
+                .unwrap()
+                .unwrap()
+                .starts_with("GET /2/profile/Target/statuses?"));
+            for line in lines {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            let body = json!({"results":[{"type":"status","provider":"twitter","id":"101",
+                "url":"https://x.com/Target/status/101","text":"FxEmbed 正文","created_timestamp":now.timestamp(),
+                "author":{"screen_name":"Target","name":"示例"}}],"cursor":null}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        assert!(matches!(
+            run(data, None, &batch, job(None), |_| true).await?,
+            Some(ManualResult::Authors {
+                posts: Some(Ok(TaskStatus::Success)),
+                ..
+            })
+        ));
+        fx_server.join().unwrap();
+        let posts = short_post::list_posts(data)?;
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0].favorite);
+        assert_eq!(posts[0].post.text, "FxEmbed 正文");
+        let checkpoint: i64 =
+            crate::db::open(data)?
+                .query_row("SELECT count(*) FROM account_sync", [], |row| row.get(0))?;
+        assert_eq!(checkpoint, 0);
+        account::set_collection_enabled(data, id, false)?;
+        assert!(matches!(
+            run(data, None, &batch, job(Some(vec!["Target".into()])), |_| {
+                true
+            })
+            .await?,
+            Some(ManualResult::Authors {
+                posts: Some(Err(_)),
+                ..
+            })
+        ));
+        assert_eq!(short_post::history(data, false)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_short_post_settings_do_not_discard_the_manual_article_result() -> ImportResult<()> {
+        use serde_json::json;
+        let _serial = archive::JOB_TEST.lock().unwrap();
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        account::follow(data, "https://x.com/one", "", "")?;
+        let listener = archive::mock_browser(data)?;
+        let file = data.join("browser.json");
+        let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&file)?)?;
+        saved["schedule"]["post"]["collector"] = json!("unrecognized");
+        fs::write(file, saved.to_string())?;
+        let browser = std::thread::spawn(move || {
+            archive::serve_tab(
+                &listener,
+                "https://x.com/one/articles",
+                json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0}),
+            )
+        });
+        let result = tauri::async_runtime::block_on(run(
+            data,
+            None,
+            &archive::Batch::default(),
+            Job::Manual(
+                Request::Authors {
+                    content: vec![CollectionKind::Articles, CollectionKind::Post],
+                    article_minutes: None,
+                    post_minutes: None,
+                    authors: Some(vec!["one".into()]),
+                },
+                CollectionSource::default(),
+            ),
+            |_| true,
+        ))?;
+        browser.join().unwrap();
+        assert!(matches!(
+            result,
+            Some(ManualResult::Authors {
+                articles: Some(Ok(Some(_))),
+                posts: Some(Err(_))
+            })
+        ));
+        assert!(short_post::history(data, false)?.is_empty());
         Ok(())
     }
 

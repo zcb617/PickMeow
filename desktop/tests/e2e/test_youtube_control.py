@@ -8,6 +8,12 @@ from unittest.mock import patch
 
 from app import AppTest
 
+# Desktop E2E runs the real timers: requests are up to 8 seconds apart,
+# a channel switch takes up to 20 seconds, and cooldowns up to 69, 207 and 345 seconds.
+REQUEST_GAP_MAX = 8
+CHANNEL_SWITCH_TIMEOUT = 25
+RESTRICTION_PAUSE_TIMEOUT = 69 + 207 + 345 + 10
+
 # Each list call is held until the test has observed the matching desktop control response.
 LIST = '''#!/usr/bin/python3
 from datetime import date
@@ -53,20 +59,19 @@ if command == 'download':
     sys.exit(0)
 assert command == 'list' and args == ['--limit', '10', '--json']
 name = url.split('@')[1].split('/')[0]
-if name == 'Count':
-    entries = [{'id': id, 'url': 'https://www.youtube.com/watch?v=' + id}
-               for id in ('count000001', 'count000002', 'count000003')]
-    print(json.dumps({'ok': True, 'data': {'url': url, 'count': len(entries), 'entries': entries}}))
-    sys.exit(0)
-started = home / ('started-' + name)
-if name == 'Restricted' and not started.exists():
-    started.touch()
+with (home / 'list-calls').open('a') as calls:
+    print(name, file=calls)
+(home / ('started-' + name)).touch()
+if name == 'Restricted' and not (home / 'finish-Restricted').exists():
     print(json.dumps({'ok': False, 'error': {'code': 'EXECUTION_FAILED',
         'message': '平台限制了访问'}}))
     sys.exit(1)
-started.touch()
-wait_for('finish-' + name)
-print(json.dumps({'ok': True, 'data': {'url': url, 'count': 0, 'entries': []}}))
+if name != 'Count':
+    wait_for('finish-' + name)
+ids = {'Count': ('count000001', 'count000002', 'count000003'),
+       'Restricted': ('restricted1',)}.get(name, ())
+entries = [{'id': id, 'url': 'https://www.youtube.com/watch?v=' + id} for id in ids]
+print(json.dumps({'ok': True, 'data': {'url': url, 'count': len(entries), 'entries': entries}}))
 '''
 
 
@@ -86,22 +91,39 @@ class TestYoutubeControl(AppTest):
                 db.execute('''INSERT INTO followed_accounts(platform,handle,handle_key,display_name,
                     profile_url,is_following,collection_enabled) VALUES ('youtube',?,?,?,?,1,0)''',
                     (name, name.lower(), name, f'https://www.youtube.com/@{name}'))
-                (self.home / ('finish-' + name)).touch()
+        (self.home / 'finish-Next').touch()
         self.click_prefix('采集任务')
         self.click('YouTube')
         self.click('＋ 发起采集')
         self.wait_text('全部（2）')
         self.click('开始采集')
-        self.wait_text('已暂停', 'YouTube 限制了访问', '继续采集')
+        self.wait_text('YouTube 限制了访问，等待一段时间后将自动重试。')
+        self.wait_text('已暂停', 'YouTube 限制了访问，已入库的视频保留，请稍后继续采集。', '继续采集',
+                       timeout=RESTRICTION_PAUSE_TIMEOUT)
+        calls = self.home / 'list-calls'
+        self.assertEqual(calls.read_text().splitlines(), ['Restricted'] * 4)
         self.assertFalse((self.home / 'started-Next').exists())
+        with closing(sqlite3.connect(database)) as db:
+            (task_id,), = db.execute("SELECT id FROM youtube_tasks WHERE status='running'").fetchall()
+            self.assertEqual(db.execute('SELECT count(*) FROM youtube_videos').fetchone(), (0,))
+        (self.home / 'finish-Restricted').touch()
         with self.observe('control_youtube') as resume:
             self.click('继续采集')
         self.assertTrue(resume.ok, resume.error)
-        self.wait_text('已归入历史记录')
+        self.assertEqual(resume.args, {'taskId': task_id, 'action': 'continue'})
+        # The resumed list request, info, and transcript all observe the request gap.
+        self.wait_text('已归入历史记录', '已归档 1 条逐字稿',
+                       timeout=CHANNEL_SWITCH_TIMEOUT + 3 * REQUEST_GAP_MAX)
         self.assertTrue((self.home / 'started-Next').exists())
+        self.assertEqual(calls.read_text().splitlines(), ['Restricted'] * 5 + ['Next'])
         with closing(sqlite3.connect(database)) as db:
-            self.assertEqual(db.execute('SELECT status,automatic_retry FROM youtube_attempts ORDER BY sequence').fetchall(),
-                             [('success', 0), ('success', 0)])
+            self.assertEqual(db.execute('SELECT id,kind,trigger,status FROM youtube_tasks').fetchall(),
+                             [(task_id, 'channels', 'manual', 'success')])
+            self.assertEqual(db.execute('''SELECT target_name,status,automatic_retry,added
+                FROM youtube_attempts WHERE task_id=? ORDER BY sequence''', (task_id,)).fetchall(),
+                [('Restricted', 'success', 0, 1), ('Next', 'success', 0, 0)])
+            self.assertEqual(db.execute('SELECT video_id,transcript FROM youtube_videos').fetchall(),
+                             [('restricted1', '真实计数测试逐字稿。')])
 
     def test_running_archive_count_is_persisted_before_next_transcript_and_kept_on_stop(self):
         database, = self.home.glob('.tmp*/library.sqlite')
@@ -206,8 +228,11 @@ class TestYoutubeControl(AppTest):
         self.assertTrue(sync.ok, sync.error)
         self.click_prefix('采集任务')
         self.wait_text('暂停采集', '终止采集')
-        for name in ('boxdemo', 'unbound'):
-            (self.home / ('finish-' + name)).touch()
+        self.assertFalse((self.home / 'started-unbound').exists())
+        (self.home / 'finish-boxdemo').touch()
+        self._wait('互动同步后开始第二个频道', (self.home / 'started-unbound').exists,
+                   timeout=CHANNEL_SWITCH_TIMEOUT)
+        (self.home / 'finish-unbound').touch()
         self.wait_text('已归入历史记录')
         database, = self.home.glob('.tmp*/library.sqlite')
         with closing(sqlite3.connect(database)) as db:
@@ -243,7 +268,8 @@ class TestYoutubeControl(AppTest):
             self.click('继续采集')
         self.assertTrue(resume.ok, resume.error)
         self.assertEqual(resume.args, {'taskId': task_id, 'action': 'continue'})
-        self._wait('继续第二个频道', (self.home / 'started-Second').exists)
+        self._wait('继续第二个频道', (self.home / 'started-Second').exists,
+                   timeout=CHANNEL_SWITCH_TIMEOUT)
         with self.observe('control_youtube') as stop:
             self.click('终止采集')
         self.assertTrue(stop.ok, stop.error)

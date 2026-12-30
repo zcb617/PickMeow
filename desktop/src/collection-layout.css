@@ -1381,7 +1381,9 @@ dialog.yt-collect {
     border-top: 1px solid var(--line);
     padding-top: 16px;
   }
-  .player iframe,
+  .player-area {
+    aspect-ratio: 16/9;
+  }
   .player .poster {
     display: block;
     position: relative;

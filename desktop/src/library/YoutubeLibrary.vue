@@ -172,7 +172,6 @@ onUnmounted(() => {
     <YoutubeVideoReader
       v-if="selected"
       :id="selected"
-      :active="active"
       :key="selected + ':' + profileRevision"
       :avatars="avatars"
       :keyword="filters.keyword"

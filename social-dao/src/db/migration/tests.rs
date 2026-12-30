@@ -386,8 +386,10 @@ fn v10_short_post_migration_keeps_long_article_history_and_checkpoints() -> DbRe
         3_000,
         4_000,
         4_100,
-        ["Alice".to_owned()],
-        crate::repositories::short_post::TaskSource::Scheduled,
+        crate::repositories::short_post::TaskSource::Scheduled {
+            account_ids: &[1],
+            batch_size: 1.try_into()?,
+        },
     )?
     .unwrap();
     assert_eq!((authors[0].account_id, authors[0].from_ms), (1, 3_000));
@@ -503,10 +505,19 @@ fn v11_short_post_tasks_keep_scheduled_history_and_allow_manual_tasks_in_same_sl
         (12, TaskTrigger::Scheduled, 1, Some(220))
     );
     assert_eq!(short_post::details(data, task.id)?[0].from_ms, 100);
-    let prepare = |source| short_post::prepare(data, 100, 200, 225, ["Alice".to_owned()], source);
-    assert!(prepare(TaskSource::Scheduled)?.is_none());
-    assert!(prepare(TaskSource::ManualAuthors)?.is_some());
-    assert!(prepare(TaskSource::ManualLink("301"))?.is_some());
+    let prepare = |source| short_post::prepare(data, 100, 200, 225, source);
+    assert!(prepare(TaskSource::Scheduled {
+        account_ids: &[1],
+        batch_size: 1.try_into()?,
+    })?
+    .is_none());
+    let handles = ["Alice".to_owned()];
+    assert!(prepare(TaskSource::ManualAuthors(&handles))?.is_some());
+    assert!(prepare(TaskSource::ManualLink {
+        handle: "Alice",
+        post_id: "301"
+    })?
+    .is_some());
     let tasks = short_post::history(data, false)?;
     assert_eq!(
         (tasks[0].trigger, tasks[0].post_id.as_deref()),

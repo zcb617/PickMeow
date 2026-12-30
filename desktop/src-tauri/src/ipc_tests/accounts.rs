@@ -222,7 +222,7 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         call("collection_settings", json!({})).unwrap(),
         json!({"settings":default,"plan":{
             "enabled":false,"times":[],"scope":["Articles","post"],
-            "post":{"enabled":false,"interval":1,"unit":"hours"},
+            "post":{"enabled":false,"interval":1,"unit":"hours","collector":"fxembed","batchSize":20},
             "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
         }})
     );
@@ -236,7 +236,7 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         .is_null());
     let saved = json!({"settings":settings,"plan":{
         "enabled":true,"times":["05:00","17:00"],"scope":["post"],
-        "post":{"enabled":true,"interval":15,"unit":"minutes"},
+        "post":{"enabled":true,"interval":15,"unit":"minutes","collector":"fxembed","batchSize":20},
         "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
     }});
     assert_eq!(call("collection_settings", json!({})).unwrap(), saved);
@@ -251,13 +251,26 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         ("interval", json!(0)),
         ("interval", json!(-1)),
         ("interval", json!(1.5)),
+        ("batchSize", json!(-1)),
+        ("batchSize", json!(1.5)),
+        ("batchSize", json!(4294967296_u64)),
+        ("batchSize", json!("20")),
+        ("batchSize", json!(null)),
         ("unit", json!("days")),
         ("enabled", json!(null)),
+        ("collector", json!("XBROWSER")),
+        ("collector", json!(null)),
     ] {
         let mut bad = args.clone();
         bad["plan"]["post"][key] = value;
         assert!(call("save_collection_settings", bad).is_err());
     }
+    let mut zero = args.clone();
+    zero["plan"]["post"]["batchSize"] = json!(0);
+    assert_business_error(
+        call("save_collection_settings", zero).unwrap_err(),
+        "短文每次采集人数必须为正整数",
+    );
     let mut bad = args;
     bad["settings"]["active"] = json!("Docker");
     assert!(call("save_collection_settings", bad).is_err());
@@ -269,6 +282,8 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
     assert_eq!(call("collection_settings", json!({})).unwrap(), saved);
 
     let mut both = saved;
+    both["plan"]["post"]["collector"] = json!("xbrowser");
+    both["plan"]["post"]["batchSize"] = json!(4294967295_u32);
     both["plan"]["youtube"] =
         json!({"enabled":true,"times":["17:00"],"poToken":true,"useGpu":true});
     assert!(call("save_collection_settings", both.clone())
@@ -299,6 +314,14 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
     both["plan"]["youtube"]["poToken"] = json!(false);
     both["plan"]["youtube"]["useGpu"] = json!(false);
     assert_eq!(call("collection_settings", json!({})).unwrap(), both);
+    assert_eq!(
+        social_service::services::schedule::configuration(dir.path())
+            .unwrap()
+            .plan
+            .post
+            .collector,
+        social_model::models::schedule::PostCollector::XBrowser
+    );
 
     let err = call(
         "test_browser",

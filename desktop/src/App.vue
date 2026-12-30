@@ -25,6 +25,9 @@ import XSourceTable from './library/XSourceTable.vue';
 import ShortPostReader from './library/ShortPostReader.vue';
 import { displayHandle, shortPostRow, type LibraryRow } from './library/shortPostView';
 import YoutubeLibrary from './library/YoutubeLibrary.vue';
+import YoutubePlayback from './library/YoutubePlayback.vue';
+import { provideYoutubePlayback } from './library/useYoutubePlayback';
+import { updateWindowSettings, windowSettings } from './api/window';
 import { useYoutubeLibrary } from './library/useYoutubeLibrary';
 import FollowManager from './collection/FollowManager.vue';
 import BatchTasks from './collection/BatchTasks.vue';
@@ -70,6 +73,51 @@ const collectionLayout = computed(
     (view.value === 'library' && xFavorites.value),
 );
 const youtube = useYoutubeLibrary(youtubeFavorites);
+const playback = provideYoutubePlayback();
+const { session: youtubePlayback, anchor: youtubeAnchor } = playback;
+const inlineYoutubePlayback = computed(
+  () => view.value === 'youtube' && youtube.selected.value === youtubePlayback.value?.id,
+);
+const windowPreferences = ref({ closeToTray: false, floatYoutubePlayback: true });
+const windowBusy = ref(true);
+const windowError = ref('');
+
+async function loadWindowPreferences() {
+  try {
+    windowPreferences.value = await windowSettings();
+  } catch (reason) {
+    windowError.value = String(reason);
+  } finally {
+    windowBusy.value = false;
+  }
+}
+async function toggleWindowPreference(key: keyof typeof windowPreferences.value) {
+  if (windowBusy.value) return;
+  windowBusy.value = true;
+  windowError.value = '';
+  try {
+    windowPreferences.value = await updateWindowSettings({
+      ...windowPreferences.value,
+      [key]: !windowPreferences.value[key],
+    });
+  } catch (reason) {
+    windowError.value = String(reason);
+  } finally {
+    windowBusy.value = false;
+  }
+}
+watch([inlineYoutubePlayback, windowPreferences], ([inline, settings]) => {
+  if (!inline && !settings.floatYoutubePlayback) playback.stop();
+});
+
+async function restoreYoutubePlayback() {
+  const video = youtubePlayback.value;
+  if (!video) return;
+  openYoutubeLibrary(video.channelId);
+  youtube.selected.value = video.id;
+  await nextTick();
+  youtubeAnchor.value?.area.scrollIntoView({ block: 'nearest' });
+}
 const {
   catalog: youtubeCatalog,
   catalogReady: youtubeCatalogReady,
@@ -586,6 +634,7 @@ onMounted(() => {
   if (desktop) {
     void refresh();
     void refreshPosts();
+    void loadWindowPreferences();
     youtube.refresh();
   }
   window.addEventListener('keydown', keydown);
@@ -608,7 +657,15 @@ onUnmounted(() => {
       <nav class="scroll" aria-label="素材目录">
         <small>内容来源</small>
         <details open>
-          <summary>X 推特</summary>
+          <summary>
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="currentColor"
+                d="M18.901 1.153h3.68l-8.04 9.19L24 22.847h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932zM17.61 20.644h2.039L6.486 3.24H4.298z"
+              />
+            </svg>
+            推特
+          </summary>
           <button
             class="node"
             :aria-pressed="view === 'library' && !xFavorites && !filters.day && !filters.author"
@@ -645,7 +702,16 @@ onUnmounted(() => {
           </details>
         </details>
         <details v-if="desktop" open>
-          <summary>YouTube</summary>
+          <summary>
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#ff0033"
+                d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2C0 8.1 0 12 0 12s0 3.9.5 5.8a3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1C24 15.9 24 12 24 12s0-3.9-.5-5.8Z"
+              />
+              <path fill="white" d="M9.6 8.4v7.2l6.3-3.6z" />
+            </svg>
+            YouTube
+          </summary>
           <button
             class="node"
             :aria-pressed="
@@ -791,7 +857,13 @@ onUnmounted(() => {
       :active="view === 'api'"
       @status="apiStatus = $event"
     />
-    <SystemSettingsView v-if="desktop && view === 'settings'" />
+    <SystemSettingsView
+      v-if="desktop && view === 'settings'"
+      :window-preferences="windowPreferences"
+      :window-busy="windowBusy"
+      :window-error="windowError"
+      @window-toggle="toggleWindowPreference"
+    />
     <YoutubeLibrary
       v-if="desktop"
       v-show="view === 'youtube'"
@@ -1123,6 +1195,15 @@ onUnmounted(() => {
         }}</span>
       </footer>
     </main>
+    <YoutubePlayback
+      v-if="youtubePlayback"
+      :key="youtubePlayback.id"
+      :session="youtubePlayback"
+      :anchor="inlineYoutubePlayback ? youtubeAnchor : undefined"
+      :floating="!inlineYoutubePlayback || youtubeAnchor?.id !== youtubePlayback.id"
+      @restore="restoreYoutubePlayback"
+      @stop="playback.stop"
+    />
   </div>
 </template>
 

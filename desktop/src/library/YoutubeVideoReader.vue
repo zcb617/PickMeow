@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watchEffect } from 'vue';
 import {
   getYoutubeVideo,
   openYoutubeSource,
@@ -12,6 +12,7 @@ import {
 import HighlightedText from './HighlightedText.vue';
 import YoutubeChannelAvatar from './YoutubeChannelAvatar.vue';
 import YoutubeVideoCover from './YoutubeVideoCover.vue';
+import { useYoutubePlayback } from './useYoutubePlayback';
 import {
   formatYoutubeCount,
   formatYoutubeDuration,
@@ -24,7 +25,6 @@ import {
 
 const props = defineProps<{
   id: string;
-  active: boolean;
   keyword: string;
   avatars: Record<string, string>;
   notice: string;
@@ -50,28 +50,27 @@ const syncing = ref(false);
 const opening = ref(false);
 const expanded = ref(false);
 const player = ref<HTMLElement>();
-const playback = ref<{ src: string; key: number }>();
+const playback = useYoutubePlayback();
+const summary = computed(() => detail.value?.summary);
+const playing = computed(() => playback.session.value?.id === props.id);
 
-// 侧栏切换只隐藏素材库，离开时卸载播放器，避免后台继续出声。
-watch(
-  () => props.active,
-  active => {
-    if (!active) playback.value = undefined;
+watchEffect(
+  onCleanup => {
+    if (!player.value || !article.value) return;
+    const anchor = { id: props.id, area: player.value, viewport: article.value };
+    playback.anchor.value = anchor;
+    onCleanup(() => {
+      if (playback.anchor.value === anchor) playback.anchor.value = undefined;
+    });
   },
+  { flush: 'post' },
 );
 
 function play(startMs = 0) {
-  const url = new URL('https://www.youtube.com/embed/' + encodeURIComponent(props.id));
-  url.searchParams.set('autoplay', '1');
-  url.searchParams.set('start', String(Math.floor(startMs / 1000)));
-  url.searchParams.set(
-    'origin',
-    location.protocol === 'tauri:' ? 'https://local.socialworkspace.desktop' : location.origin,
-  );
-  playback.value = { src: url.href, key: (playback.value?.key ?? 0) + 1 };
+  if (!summary.value) return;
+  playback.play(summary.value, startMs);
   player.value?.scrollIntoView({ block: 'nearest' });
 }
-const summary = computed(() => detail.value?.summary);
 const transcript = computed(() => detail.value?.transcript);
 const lines = computed(() =>
   transcript.value ? youtubeTranscriptLines(transcript.value.text, transcript.value.segments) : [],
@@ -83,9 +82,10 @@ async function loadDetail() {
   detailError.value = '';
   try {
     detail.value = await getYoutubeVideo(props.id);
-    if (props.keyword) {
+    if (playing.value || props.keyword) {
       await nextTick();
-      article.value?.querySelector('mark')?.scrollIntoView({ block: 'center' });
+      if (playing.value) player.value?.scrollIntoView({ block: 'nearest' });
+      else article.value?.querySelector('mark')?.scrollIntoView({ block: 'center' });
     }
   } catch (e) {
     detailError.value = `无法打开视频素材：${e}`;
@@ -241,23 +241,22 @@ onMounted(() => {
           {{ summary.url }} ↗
         </button>
         <div v-if="sourceError" class="hint" role="alert">{{ sourceError }}</div>
-        <div ref="player" class="player">
-          <iframe
-            v-if="playback"
-            :key="playback.key"
-            :src="playback.src"
-            :title="summary.title"
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-            allowfullscreen
-            referrerpolicy="strict-origin-when-cross-origin"
-          />
-          <button v-else type="button" class="poster" aria-label="播放视频" @click="play()">
-            <YoutubeVideoCover
-              :id="id"
-              :has-cover="summary.hasCover"
-              :duration-ms="summary.durationMs"
-            />
-          </button>
+        <div class="player">
+          <div ref="player" class="player-area">
+            <button
+              v-if="!playing"
+              type="button"
+              class="poster"
+              aria-label="播放视频"
+              @click="play()"
+            >
+              <YoutubeVideoCover
+                :id="id"
+                :has-cover="summary.hasCover"
+                :duration-ms="summary.durationMs"
+              />
+            </button>
+          </div>
         </div>
         <div class="body transcript" role="region" aria-label="逐字稿原文">
           <h3 style="margin-bottom: 12px">逐字稿</h3>

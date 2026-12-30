@@ -8,7 +8,7 @@ use crate::models::{
     ImportResult,
 };
 use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
-use std::path::Path;
+use std::{num::NonZeroU32, path::Path};
 
 fn parse_time(value: &str) -> ImportResult<NaiveTime> {
     if let Ok(time) = NaiveTime::parse_from_str(value, "%H:%M") {
@@ -39,6 +39,10 @@ fn post_interval_seconds(plan: &PostPlan) -> ImportResult<i64> {
         PostIntervalUnit::Hours => 3600,
     };
     Ok(i64::from(plan.interval) * seconds)
+}
+
+fn post_batch_size(plan: &PostPlan) -> ImportResult<NonZeroU32> {
+    NonZeroU32::new(plan.batch_size).ok_or_else(|| "短文每次采集人数必须为正整数".into())
 }
 
 fn active(plan: &Plan, kind: CollectionKind) -> bool {
@@ -88,6 +92,7 @@ fn save_configuration_at(
             .map_err(|err| format!("YouTube：{err}"))?;
     }
     post_interval_seconds(&plan.post)?;
+    post_batch_size(&plan.post)?;
     browser::normalize_collection_scope(&mut plan.scope)?;
     browser::save_configuration(data, settings, |current| {
         let now = now();
@@ -232,15 +237,19 @@ fn articles_at(
 
 /// One dedicated worker runs this to completion before checking the next interval.
 /// The browser job lock and long-form pause/stop signals are deliberately not involved.
-pub async fn tick_posts(data: &Path, batch: &archive::Batch) -> ImportResult<()> {
-    let Some(task) = claim_posts(data, Utc::now)? else {
+pub async fn tick_posts(
+    data: &Path,
+    port: Option<&Path>,
+    batch: &archive::Batch,
+) -> ImportResult<()> {
+    let Some((task, config)) = claim_posts(data, Utc::now)? else {
         return Ok(());
     };
     collection::run(
         data,
-        None,
+        port,
         batch,
-        collection::Job::ScheduledPosts(task),
+        collection::Job::ScheduledPosts(task, config),
         |_| true,
     )
     .await?;
@@ -299,7 +308,7 @@ fn claim_youtube(
 fn claim_posts(
     data: &Path,
     clock: impl Fn() -> DateTime<Utc>,
-) -> ImportResult<Option<short_post::Prepared>> {
+) -> ImportResult<Option<(short_post::Prepared, short_post::PostSourceConfig)>> {
     if post_due(&browser::configuration(data)?.1, clock())?.is_none() {
         return Ok(None);
     }
@@ -309,7 +318,7 @@ fn claim_posts(
     };
     lease.recover(data)?;
     let mut claimed = None;
-    let saved = browser::update_schedule(data, |_, current| {
+    let saved = browser::update_schedule(data, |settings, current| {
         let Some(PostWindow { from, to: slot }) = post_due(current, clock())? else {
             return Ok(false);
         };
@@ -319,14 +328,24 @@ fn claim_posts(
             lease,
             from.timestamp_millis(),
             slot.timestamp_millis(),
-        )?;
+            post_batch_size(&current.plan.post)?,
+        )?
+        .map(|task| {
+            (
+                task,
+                short_post::PostSourceConfig {
+                    collector: current.plan.post.collector,
+                    settings: settings.clone(),
+                },
+            )
+        });
         current.post_through = Some(slot);
         Ok(true)
     });
     if let Err(error) = saved {
         // A failed file replacement after a successful DB commit must not leave
         // a permanently running task. The persisted author bounds are still valid.
-        if let Some(task) = claimed {
+        if let Some((task, _)) = claimed {
             task.abandon(data)?;
         }
         return Err(error);

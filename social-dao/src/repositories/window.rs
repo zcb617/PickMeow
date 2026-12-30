@@ -10,6 +10,12 @@ use std::{
 #[serde(rename_all = "camelCase")]
 struct Stored {
     close_to_tray: bool,
+    #[serde(default = "default_float_youtube_playback")]
+    float_youtube_playback: bool,
+}
+
+fn default_float_youtube_playback() -> bool {
+    WindowSettings::default().float_youtube_playback
 }
 
 fn checked_path(root: &Path) -> Result<PathBuf, String> {
@@ -39,6 +45,7 @@ pub fn load(root: &Path) -> Result<WindowSettings, String> {
     let stored: Stored = serde_json::from_slice(&bytes).map_err(|_| "窗口设置文件格式错误")?;
     Ok(WindowSettings {
         close_to_tray: stored.close_to_tray,
+        float_youtube_playback: stored.float_youtube_playback,
     })
 }
 
@@ -49,6 +56,7 @@ pub fn save(root: &Path, settings: WindowSettings) -> Result<(), String> {
         .map_err(|e| format!("无法创建窗口设置临时文件：{e}"))?;
     let stored = Stored {
         close_to_tray: settings.close_to_tray,
+        float_youtube_playback: settings.float_youtube_playback,
     };
     serde_json::to_writer(&mut tmp, &stored).map_err(|_| "无法写入窗口设置")?;
     tmp.as_file()
@@ -70,29 +78,36 @@ mod tests {
         let file = root.join("window.json");
         assert_eq!(load(&root).unwrap(), WindowSettings::default());
         assert!(!root.exists());
-        let enabled = WindowSettings {
+        let custom = WindowSettings {
             close_to_tray: true,
+            float_youtube_playback: false,
         };
-        save(&root, enabled).unwrap();
-        assert_eq!(load(&root).unwrap(), enabled);
+        save(&root, custom).unwrap();
+        assert_eq!(load(&root).unwrap(), custom);
         let previous = dir.path().join("previous");
         fs::hard_link(&file, &previous).unwrap();
         save(&root, WindowSettings::default()).unwrap();
         assert_eq!(
             fs::read_to_string(previous).unwrap(),
-            r#"{"closeToTray":true}"#
+            r#"{"closeToTray":true,"floatYoutubePlayback":false}"#
         );
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            r#"{"closeToTray":false}"#
+            r#"{"closeToTray":false,"floatYoutubePlayback":true}"#
         );
         assert_eq!(load(&root).unwrap(), WindowSettings::default());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        fs::write(&file, r#"{"closeToTray":true}"#).unwrap();
+        let legacy = load(&root).unwrap();
+        assert!(legacy.close_to_tray);
+        assert!(legacy.float_youtube_playback);
         for damaged in [
             "{",
             "{}",
             r#"{"closeToTray":null}"#,
             r#"{"closeToTray":"true"}"#,
+            r#"{"closeToTray":true,"floatYoutubePlayback":null}"#,
+            r#"{"closeToTray":false,"floatYoutubePlayback":1}"#,
         ] {
             fs::write(&file, damaged).unwrap();
             assert!(load(&root).is_err());
@@ -109,6 +124,7 @@ mod tests {
         let other = dir.path().join("other");
         let enabled = WindowSettings {
             close_to_tray: true,
+            ..WindowSettings::default()
         };
         save(&other, enabled).unwrap();
         let check = || {

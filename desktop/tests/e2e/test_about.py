@@ -73,6 +73,22 @@ class TestAbout(AppTest):
             e => [e.textContent, getComputedStyle(e).textAlign,
               e.offsetWidth === e.previousElementSibling.offsetWidth])'''),
             [['最新', 'center', True], ['当前', 'center', True]])
+        def checkboxes():
+            return self._js('''
+                return [...document.querySelectorAll('.updates input[type=checkbox]')].map(box => {
+                    const style = getComputedStyle(box);
+                    return [box.checked, style.width, style.height,
+                            style.backgroundImage.includes('data:image/svg+xml')];
+                })
+            ''')
+
+        checked = [True, '14px', '14px', True]
+        unchecked = [False, '14px', '14px', False]
+        self.assertEqual(checkboxes(), [checked, unchecked])
+        self._js('window.e2eUpdate.settings = {autoCheck:false, autoDownload:true}')
+        self._wait('两个复选框切换后沿用统一对勾', lambda: checkboxes() == [unchecked, checked])
+        self._js('window.e2eUpdate.settings = {autoCheck:true, autoDownload:false}')
+        self._wait('还原更新设置', lambda: checkboxes() == [checked, unchecked])
         self.screenshot('update-available')
         self._js("window.e2eUpdate.phase='downloading';window.e2eUpdate.percent=45")
         self.wait_text('取消下载', '45%')

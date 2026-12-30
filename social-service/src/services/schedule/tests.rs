@@ -41,6 +41,20 @@ fn tick_articles_at(
     articles_at(data, || local(now), |claim| run(claim.slot))
 }
 
+fn run_claim(
+    data: &Path,
+    (task, config): (short_post::Prepared, short_post::PostSourceConfig),
+) -> ImportResult<()> {
+    block_on(collection::run(
+        data,
+        None,
+        &archive::Batch::default(),
+        collection::Job::ScheduledPosts(task, config),
+        |_| true,
+    ))
+    .map(|_| ())
+}
+
 fn slots(data: &Path, now: NaiveDateTime) -> ImportResult<Vec<(CollectionKind, i64)>> {
     let mut slots = Vec::new();
     tick_articles_at(data, now, |at| {
@@ -51,7 +65,7 @@ fn slots(data: &Path, now: NaiveDateTime) -> ImportResult<Vec<(CollectionKind, i
         let post_slot = browser::configuration(data)?.1.post_through.unwrap();
         slots.push((Post, post_slot.timestamp_millis()));
         // These clock-only tests use an empty roster, never a live source.
-        block_on(short_post::execute(data, task, || {}))?;
+        run_claim(data, task)?;
     }
     Ok(slots)
 }
@@ -65,6 +79,7 @@ fn post_plan(interval: u32, unit: PostIntervalUnit) -> PostPlan {
         enabled: true,
         interval,
         unit,
+        ..Default::default()
     }
 }
 
@@ -81,7 +96,7 @@ fn legacy_plan_defaults_and_uses_exact_wire_values() -> ImportResult<()> {
     let file = data.join("browser.json");
     fs::write(
         &file,
-        r#"{"active":"local","localUrl":"http://127.0.0.1:9222","dockerUrl":"","schedule":{"enabled":true,"times":["08:00"],"through":"2026-12-19T07:00:00"}}"#,
+        r#"{"active":"local","localUrl":"http://127.0.0.1:9222","dockerUrl":"","schedule":{"enabled":true,"times":["08:00"],"through":"2026-12-19T07:00:00","post":{"enabled":false,"interval":1,"unit":"hours"}}}"#,
     )?;
     let config = configuration(data)?;
     assert_eq!(config.plan, plan(&["08:00"]));
@@ -89,11 +104,11 @@ fn legacy_plan_defaults_and_uses_exact_wire_values() -> ImportResult<()> {
     assert_eq!(encoded["plan"]["scope"], json!(["Articles", "post"]));
     assert_eq!(
         encoded["plan"]["post"],
-        json!({"enabled":false,"interval":1,"unit":"hours"})
+        json!({"enabled":false,"interval":1,"unit":"hours","collector":"fxembed","batchSize":20})
     );
     assert_eq!(
         serde_json::to_value(post_plan(3, PostIntervalUnit::Minutes))?,
-        json!({"enabled":true,"interval":3,"unit":"minutes"})
+        json!({"enabled":true,"interval":3,"unit":"minutes","collector":"fxembed","batchSize":20})
     );
     assert!(encoded["plan"].get("through").is_none());
     assert!(encoded["plan"].get("post_through").is_none());
@@ -188,6 +203,14 @@ fn validates_before_writing_and_keeps_previous_configuration() -> ImportResult<(
         assert_eq!(
             save(data, changed.clone(), draft).unwrap_err().to_string(),
             "短文定时间隔必须为正整数"
+        );
+        assert_eq!(fs::read(&file)?, saved);
+        let mut draft = plan(&["12:30"]);
+        draft.post.enabled = enabled;
+        draft.post.batch_size = 0;
+        assert_eq!(
+            save(data, changed.clone(), draft).unwrap_err().to_string(),
+            "短文每次采集人数必须为正整数"
         );
         assert_eq!(fs::read(&file)?, saved);
     }
@@ -532,7 +555,7 @@ fn failed_post_finalization_cannot_leave_an_old_task_running_after_next_tick() -
             "CREATE TRIGGER fail_finish BEFORE UPDATE ON short_post_tasks
             WHEN {blocked} BEGIN SELECT RAISE(ABORT,'test failure'); END;"
         ))?;
-        assert!(block_on(short_post::execute(data, task, || {})).is_err());
+        assert!(run_claim(data, task).is_err());
         db.execute_batch("DROP TRIGGER fail_finish;")?;
         if minute == 0 {
             assert_eq!(
@@ -542,13 +565,147 @@ fn failed_post_finalization_cannot_leave_an_old_task_running_after_next_tick() -
         }
     }
     let task = claim_posts(data, || local(at(19, 8, 20)).to_utc())?.unwrap();
-    block_on(short_post::execute(data, task, || {}))?;
+    run_claim(data, task)?;
     let rows = short_post::history(data, false)?;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].status, crate::models::batch::TaskStatus::Success);
     assert!(rows[1..]
         .iter()
         .all(|row| row.status == crate::models::batch::TaskStatus::Interrupted));
+    Ok(())
+}
+
+#[test]
+fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_coverage(
+) -> ImportResult<()> {
+    use crate::{
+        models::{batch::TaskStatus, schedule::PostCollector},
+        platforms::x::short_post::xbrowser_fixture as fixture,
+    };
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let account_id = account::follow(data, "https://x.com/Target", "", "")?;
+    let start = DateTime::parse_from_rfc3339("2026-12-29T10:00:00Z")?.to_utc();
+    let first_tick = start + TimeDelta::minutes(1);
+    let second_tick = first_tick + TimeDelta::minutes(1);
+    let mut plan = Plan {
+        post: post_plan(1, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    plan.post.collector = PostCollector::XBrowser;
+    let valid = fixture::post("101", "Target", 20);
+    let mut invalid = valid.clone();
+    invalid["legacy"]["is_quote_status"] = json!(true);
+    let (settings, server) = fixture::serve(
+        "Target",
+        fixture::Scenario::Pages(vec![fixture::page(
+            vec![valid.clone(), invalid.clone()],
+            true,
+        )]),
+    );
+    save_at(data, settings, plan.clone(), || start.with_timezone(&Local))?;
+    let claim = claim_posts(data, || first_tick)?.unwrap();
+    assert_eq!(claim.1.collector, PostCollector::XBrowser);
+    let mut fxembed = plan.clone();
+    fxembed.post.collector = PostCollector::FxEmbed;
+    save_at(data, Settings::default(), fxembed, || {
+        first_tick.with_timezone(&Local)
+    })?;
+    assert_eq!(
+        browser::configuration(data)?.1.post_through,
+        Some(first_tick)
+    );
+    run_claim(data, claim)?;
+    assert!(server.join().unwrap().closed);
+    let failed = &short_post::history(data, true)?[0];
+    assert_eq!((failed.status, failed.added), (TaskStatus::Failed, 1));
+    let db = crate::db::open(data)?;
+    let checkpoint = || {
+        db.query_row(
+            "SELECT through_ms FROM account_sync WHERE account_id=?1 AND content_type='post'",
+            [account_id],
+            |row| row.get::<_, Option<i64>>(0),
+        )
+    };
+    assert!(checkpoint()?.is_none());
+    assert_eq!(short_post::list_posts(data)?[0].post.text, "正文");
+
+    // A retry may hit the same post but must neither overwrite its good payload with a broken quote
+    // nor advance the success checkpoint when the selected collector warns about coverage.
+    let (settings, server) = fixture::serve(
+        "Target",
+        fixture::Scenario::Pages(vec![fixture::page(vec![invalid], true)]),
+    );
+    save_at(data, settings, plan.clone(), || {
+        first_tick.with_timezone(&Local)
+    })?;
+    let claim = claim_posts(data, || second_tick)?.unwrap();
+    run_claim(data, claim)?;
+    assert!(server.join().unwrap().closed);
+    assert_eq!(short_post::list_posts(data)?[0].post.text, "正文");
+    assert!(checkpoint()?.is_none());
+    let retry = &short_post::history(data, true)?[0];
+    assert_eq!(
+        short_post::details(data, retry.id)?[0].from_ms,
+        start.timestamp_millis()
+    );
+
+    let mut valid = valid;
+    let mut direct = fixture::post("201", "Other", 10);
+    direct["legacy"]["is_quote_status"] = json!(true);
+    valid["legacy"]["is_quote_status"] = json!(true);
+    valid["quoted_status_result"]["result"] = direct;
+    let (settings, server) = fixture::serve(
+        "Target",
+        fixture::Scenario::Pages(vec![fixture::page(vec![valid], true)]),
+    );
+    save_at(data, settings, plan, || second_tick.with_timezone(&Local))?;
+    let last_tick = second_tick + TimeDelta::minutes(1);
+    let claim = claim_posts(data, || last_tick)?.unwrap();
+    run_claim(data, claim)?;
+    assert!(server.join().unwrap().closed);
+    assert_eq!(checkpoint()?, Some(last_tick.timestamp_millis()));
+    let latest = &short_post::history(data, true)?[0];
+    assert_eq!(latest.status, TaskStatus::Success);
+    assert!(short_post::details(data, latest.id)?[0].error.is_none());
+    let posts = short_post::list_posts(data)?;
+    assert_eq!(posts.len(), 1);
+    let direct = posts[0].post.quote.as_ref().unwrap();
+    assert_eq!(direct.id, "201");
+    assert!(direct.quote.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn scheduled_xbrowser_passes_the_local_chrome_port_file() -> ImportResult<()> {
+    use crate::{
+        models::{batch::TaskStatus, schedule::PostCollector},
+        platforms::x::short_post::xbrowser_fixture as fixture,
+    };
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow(data, "https://x.com/Target", "", "")?;
+    let now = Local::now();
+    let mut post = fixture::post("101", "Target", 20);
+    post["legacy"]["created_at"] = json!((now - TimeDelta::seconds(30))
+        .format("%a %b %d %H:%M:%S %z %Y")
+        .to_string());
+    let port_file = data.join("DevToolsActivePort");
+    let (settings, browser) = fixture::serve_local(
+        "Target",
+        fixture::Scenario::Pages(vec![fixture::page(vec![post], true)]),
+        &port_file,
+    );
+    let mut plan = Plan {
+        post: post_plan(1, PostIntervalUnit::Minutes),
+        ..Default::default()
+    };
+    plan.post.collector = PostCollector::XBrowser;
+    save_at(data, settings, plan, || now - TimeDelta::minutes(2))?;
+    tick_posts(data, Some(&port_file), &archive::Batch::default()).await?;
+    let task = &short_post::history(data, true)?[0];
+    assert_eq!((task.status, task.added), (TaskStatus::Success, 1));
+    assert!(browser.join().unwrap().closed);
     Ok(())
 }
 
@@ -645,6 +802,61 @@ fn short_post_progress_never_replaces_article_events_or_history() -> ImportResul
     let replay: Vec<_> = replay.try_iter().collect();
     assert!(matches!(replay.first(), Some(Event::Start { handles, .. }) if handles == &["one"]));
     assert!(matches!(replay.last(), Some(Event::Finished { .. })));
+    Ok(())
+}
+
+#[test]
+fn scheduled_batch_size_applies_to_both_collectors_when_busy_slots_coalesce() -> ImportResult<()> {
+    use crate::models::schedule::PostCollector;
+
+    for collector in [PostCollector::FxEmbed, PostCollector::XBrowser] {
+        let dir = tempfile::tempdir()?;
+        let data = dir.path();
+        for author in ["first", "second", "third"] {
+            account::follow(data, &format!("https://x.com/{author}"), "", "")?;
+        }
+        let start = at(19, 7, 50);
+        let at_first_slot = local(at(19, 8, 0)).to_utc();
+        let at_later_slot = local(at(19, 8, 20)).to_utc();
+        let idle = local(at(19, 8, 24)).to_utc();
+        let mut post = post_plan(10, PostIntervalUnit::Minutes);
+        post.collector = collector;
+        let mut plan = Plan {
+            post,
+            ..Default::default()
+        };
+        set_plan(data, plan.clone(), start)?;
+        let lease = short_post::try_lease(data)?.unwrap();
+        assert!(claim_posts(data, || at_first_slot)?.is_none());
+        plan.post.batch_size = 2;
+        set_plan(data, plan, at(19, 8, 12))?;
+        assert_eq!(
+            browser::configuration(data)?.1.post_through,
+            Some(local(start).to_utc())
+        );
+        assert!(claim_posts(data, || at_later_slot)?.is_none());
+        assert!(short_post::history(data, false)?.is_empty());
+        drop(lease);
+
+        let (task, config) = claim_posts(data, || idle)?.unwrap();
+        assert_eq!(config.collector, collector);
+        let tasks = short_post::history(data, false)?;
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].to_ms, at_later_slot.timestamp_millis());
+        let authors = short_post::details(data, tasks[0].id)?;
+        assert_eq!(
+            authors
+                .iter()
+                .map(|row| row.handle.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(authors
+            .iter()
+            .all(|row| row.from_ms == local(start).timestamp_millis()));
+        task.abandon(data)?;
+        assert!(claim_posts(data, || idle)?.is_none());
+    }
     Ok(())
 }
 

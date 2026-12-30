@@ -8,10 +8,14 @@ import {
   type StartupStateDto,
   type UpdateStartupRequest,
 } from './api/startup';
-import { windowSettings, updateWindowSettings } from './api/window';
+import type { WindowSettingsDto } from './api/window';
 import { syncSettings, updateSyncSettings, type SyncSettingsDto } from './api/sync';
 
 import { useUpdates } from './useUpdates';
+
+defineProps<{ windowPreferences: WindowSettingsDto; windowBusy: boolean; windowError: string }>();
+const emit = defineEmits<{ windowToggle: [key: keyof WindowSettingsDto] }>();
+const floatYoutubeLabel = '切换页面时自动以小窗继续播放视频';
 
 const {
   update,
@@ -98,34 +102,6 @@ async function save(request: UpdateStartupRequest) {
     await refresh();
   } finally {
     busy.value = false;
-  }
-}
-
-const closeToTray = ref(false);
-const windowBusy = ref(true);
-const windowError = ref('');
-
-onMounted(async () => {
-  try {
-    closeToTray.value = (await windowSettings()).closeToTray;
-  } catch (reason) {
-    windowError.value = String(reason);
-  } finally {
-    windowBusy.value = false;
-  }
-});
-
-async function toggleCloseToTray() {
-  if (windowBusy.value) return;
-  windowBusy.value = true;
-  windowError.value = '';
-  try {
-    const saved = await updateWindowSettings({ closeToTray: !closeToTray.value });
-    closeToTray.value = saved.closeToTray;
-  } catch (reason) {
-    windowError.value = String(reason);
-  } finally {
-    windowBusy.value = false;
   }
 }
 
@@ -242,14 +218,23 @@ onBeforeUnmount(() => {
         <div class="heading">
           <h2 id="window-heading">窗口行为</h2>
         </div>
-        <div class="card">
+        <div class="card window-settings">
           <div class="row" :class="{ disabled: windowBusy }">
             <h3>关闭窗口时最小化到托盘</h3>
             <SettingSwitch
               label="关闭窗口时最小化到托盘"
-              :enabled="closeToTray"
+              :enabled="windowPreferences.closeToTray"
               :disabled="windowBusy"
-              @toggle="toggleCloseToTray"
+              @toggle="emit('windowToggle', 'closeToTray')"
+            />
+          </div>
+          <div class="row" :class="{ disabled: windowBusy }">
+            <h3>{{ floatYoutubeLabel }}</h3>
+            <SettingSwitch
+              :label="floatYoutubeLabel"
+              :enabled="windowPreferences.floatYoutubePlayback"
+              :disabled="windowBusy"
+              @toggle="emit('windowToggle', 'floatYoutubePlayback')"
             />
           </div>
         </div>
@@ -299,6 +284,7 @@ onBeforeUnmount(() => {
             <label
               ><input
                 type="checkbox"
+                class="choice-control"
                 :checked="update?.settings.autoCheck"
                 :disabled="!update || updatePending"
                 @change="toggle('autoCheck')"
@@ -307,6 +293,7 @@ onBeforeUnmount(() => {
             <label
               ><input
                 type="checkbox"
+                class="choice-control"
                 :checked="update?.settings.autoDownload"
                 :disabled="!update || updatePending"
                 @change="toggle('autoDownload')"
@@ -491,6 +478,7 @@ h3 {
 .sync-settings input {
   width: 9em;
 }
+.window-settings .row + .row,
 .sync-settings .row + .row,
 .about-info + .changelog {
   border-top: 1px solid #edf1f7;
@@ -552,12 +540,6 @@ h3 {
 }
 .options label {
   cursor: pointer;
-}
-.options input {
-  margin: 0;
-  width: 15px;
-  height: 15px;
-  accent-color: var(--accent);
 }
 .controls {
   margin-left: auto;

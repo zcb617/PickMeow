@@ -403,45 +403,53 @@ echo '{"ok":true,"data":{"channelId":"UC0000000000000000000000","channelName":"�
                 return Math.abs(section.getBoundingClientRect().top - scroll.getBoundingClientRect().top) < 2;
             ''', section))
 
-        def daily_time(add_button, section, *, duplicate=False):
+        def daily_time(add_button, section, time, *, duplicate=False):
             self.click(add_button)
-            for label, time in [('小时', '12'), ('分钟', '00')]:
+            hour, minute = time.split(':')
+            for label, value in [('小时', hour), ('分钟', minute)]:
                 self.click(label)
-                self._wait(time, lambda: self._js('''
+                self._wait(value, lambda: self._js('''
                     const option = [...document.querySelectorAll('[role=listbox] [role=option]')]
                         .find(el => el.innerText.trim() === arguments[0]);
                     option?.click();
                     return !!option;
-                ''', time))
+                ''', value))
             self.click('确定')
             if duplicate:
-                self.wait_text('12:00 已在时间表里')
+                self.wait_text(f'{time} 已在时间表里')
                 self.click('取消编辑')
             else:
-                self.wait_text('12:00', section)
+                self.wait_text(time, section)
 
         at_section('x-heading')
-        daily_time('＋ 添加时间', '长文采集')
+        daily_time('＋ 添加时间', '长文采集', '12:00')
         self.click('YouTube')
         at_section('youtube-heading')
         self.wait_text('首次回溯 90 天', '之后从各自上次成功的位置继续')
-        daily_time('添加普通视频时间', '普通视频采集')
-        daily_time('添加普通视频时间', '普通视频采集', duplicate=True)
+        daily_time('添加普通视频时间', '普通视频采集', '13:15')
+        daily_time('添加普通视频时间', '普通视频采集', '13:15', duplicate=True)
         self.click('X')
         at_section('x-heading')
+        youtube_plan = {'enabled': False, 'times': ['13:15'], 'poToken': False, 'useGpu': False}
         with self.observe('save_collection_settings') as saved:
             self.click('保存配置')
         self.assertTrue(saved.ok, saved.error)
         self.assertEqual(saved.args['plan']['times'], ['12:00'])
-        self.assertEqual(saved.args['plan']['youtube'], {'enabled': False, 'times': ['12:00']})
+        self.assertEqual(saved.args['plan']['youtube'], youtube_plan)
         self.wait_text('配置已保存并生效')
+        self.click('当前任务')
+        with self.observe('collection_settings') as loaded:
+            self.click('采集配置')
+        self.assertTrue(loaded.ok, loaded.error)
+        self.assertEqual(loaded.data['plan']['times'], ['12:00'])
+        self.assertEqual(loaded.data['plan']['youtube'], youtube_plan)
         self.click('YouTube')
         at_section('youtube-heading')
-        self.click('删除普通视频时间 12:00')
-        self.assertIsNone(self._find('修改普通视频时间 12:00', 'button'))
+        self.click('删除普通视频时间 13:15')
+        self.assertIsNone(self._find('修改普通视频时间 13:15', 'button'))
         self.click('放弃修改')
         self.wait_text('修改后统一保存')
-        self.assertIsNotNone(self._find('修改普通视频时间 12:00', 'button'))
+        self.assertIsNotNone(self._find('修改普通视频时间 13:15', 'button'))
 
     def test_unfollowed_history_retry_is_skipped_and_keeps_pending_progress(self):
         channel_id = self.follow_channel()

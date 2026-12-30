@@ -161,6 +161,8 @@ fn ipc_startup_settings_inject_environment_and_reject_test_writes() {
     assert!(!dir.path().join("autostart").exists());
 }
 
+// 更新请求为 {request:{closeToTray:boolean,floatYoutubePlayback:boolean}}，两项必填。
+// 读取和保存返回完整快照，无事件。Service 通过独立数据目录读写，保存成功才更新托盘策略。
 #[test]
 fn ipc_window_settings_publish_only_successful_saves() {
     use crate::commands::WindowClosePolicy;
@@ -178,13 +180,17 @@ fn ipc_window_settings_publish_only_successful_saves() {
         .unwrap();
     let read = || invoke_json(&view, "window_settings", json!({}));
     let save = |args| invoke_json(&view, "update_window_settings", args);
-    assert_eq!(read().unwrap(), json!({"closeToTray":false}));
-    assert!(save(json!({"closeToTray":true})).is_err());
-    assert!(save(json!({"request":{"closeToTray":null}})).is_err());
-    for value in [true, false, true] {
-        let request = json!({"closeToTray":value});
+    assert_eq!(
+        read().unwrap(),
+        json!({"closeToTray":false,"floatYoutubePlayback":true})
+    );
+    assert!(save(json!({"closeToTray":true,"floatYoutubePlayback":false})).is_err());
+    assert!(save(json!({"request":{"closeToTray":true}})).is_err());
+    assert!(save(json!({"request":{"closeToTray":true,"floatYoutubePlayback":null}})).is_err());
+    for (tray, float) in [(true, true), (true, false), (false, false), (true, false)] {
+        let request = json!({"closeToTray":tray,"floatYoutubePlayback":float});
         assert_eq!(save(json!({"request":request})).unwrap(), request);
-        assert_eq!(live.load(Ordering::Acquire), value);
+        assert_eq!(live.load(Ordering::Acquire), tray);
         assert_eq!(read().unwrap(), request);
     }
     let path = dir.path().join("window.json");
@@ -192,7 +198,8 @@ fn ipc_window_settings_publish_only_successful_saves() {
     std::fs::create_dir(&path).unwrap();
     assert_eq!(read().unwrap_err()["code"], 500);
     assert_eq!(
-        save(json!({"request":{"closeToTray":false}})).unwrap_err()["code"],
+        save(json!({"request":{"closeToTray":false,"floatYoutubePlayback":true}})).unwrap_err()
+            ["code"],
         500
     );
     assert!(live.load(Ordering::Acquire));

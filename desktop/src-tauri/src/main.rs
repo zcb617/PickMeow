@@ -1303,6 +1303,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(_) => eprintln!("[播放] 无法启动本地视频播放服务"),
             }
             let post_data = data.clone();
+            let post_port = commands::port_file(app.handle());
             let post_app = app.handle().clone();
             std::thread::Builder::new()
                 .name("x-post-schedule".into())
@@ -1310,7 +1311,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let batch = post_app.state::<services::archive::Batch>();
                     loop {
                         if let Err(error) = tauri::async_runtime::block_on(
-                            services::schedule::tick_posts(&post_data, &batch),
+                            services::schedule::tick_posts(&post_data, post_port.as_deref(), &batch),
                         ) {
                             batch.posts_changed(Some(error.to_string()));
                         }
@@ -1397,6 +1398,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     desktop.run(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            if !services::short_post::shutdown_x_post_jobs() {
+                eprintln!("[退出] 等待 X 短文浏览器清理超时");
+            }
             if !services::youtube::shutdown_ytd_invocations() {
                 eprintln!("[退出] 等待 YouTube ytd 清理超时");
             }
@@ -1539,6 +1543,7 @@ mod tests {
             dir.path(),
             models::window::WindowSettings {
                 close_to_tray: true,
+                ..models::window::WindowSettings::default()
             },
         )
         .unwrap();

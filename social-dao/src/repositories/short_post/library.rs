@@ -161,8 +161,7 @@ mod tests {
                 0,
                 40,
                 40,
-                ["example".into()],
-                short_post::TaskSource::ManualAuthors,
+                short_post::TaskSource::ManualAuthors(&["example".into()]),
             )?
             .unwrap();
             short_post::begin_author(data, task, author)?;

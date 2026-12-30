@@ -11,7 +11,7 @@ use crate::{
     services::account,
 };
 use chrono::Utc;
-use std::{future::Future, ops::RangeInclusive, path::Path};
+use std::{future::Future, num::NonZeroU32, ops::RangeInclusive, path::Path};
 
 pub(crate) struct Lease {
     _guard: store::Lease,
@@ -49,7 +49,15 @@ pub fn prepare(data: &Path, from_ms: i64, to_ms: i64) -> ImportResult<Option<Pre
         return Ok(None);
     };
     lease.recover(data)?;
-    prepare_scheduled(data, lease, from_ms, to_ms)
+    prepare_scheduled(
+        data,
+        lease,
+        from_ms,
+        to_ms,
+        crate::models::schedule::PostPlan::default()
+            .batch_size
+            .try_into()?,
+    )
 }
 
 pub(crate) fn prepare_scheduled(
@@ -57,20 +65,23 @@ pub(crate) fn prepare_scheduled(
     lease: Lease,
     from_ms: i64,
     to_ms: i64,
+    batch_size: NonZeroU32,
 ) -> ImportResult<Option<Prepared>> {
     if from_ms > to_ms {
         return Err("短文定时采集的起始时间晚于结束时间".into());
     }
-    let handles = account::accounts(data)?
-        .into_iter()
-        .map(|account| account.handle);
+    let account_ids: Vec<_> = account::collectable_accounts(data)?
+        .map(|author| author.id)
+        .collect();
     prepare_task(
         data,
         lease,
         from_ms,
         to_ms,
-        handles,
-        store::TaskSource::Scheduled,
+        store::TaskSource::Scheduled {
+            account_ids: &account_ids,
+            batch_size,
+        },
     )
 }
 
@@ -79,18 +90,15 @@ fn prepare_task(
     lease: Lease,
     from_ms: i64,
     to_ms: i64,
-    handles: impl IntoIterator<Item = String>,
     source: store::TaskSource<'_>,
 ) -> ImportResult<Option<Prepared>> {
     Ok(
-        store::prepare(data, from_ms, to_ms, now_ms(), handles, source)?.map(|(id, targets)| {
-            Prepared {
-                id,
-                to_ms,
-                targets,
-                post: None,
-                lease,
-            }
+        store::prepare(data, from_ms, to_ms, now_ms(), source)?.map(|(id, targets)| Prepared {
+            id,
+            to_ms,
+            targets,
+            post: None,
+            lease,
         }),
     )
 }
@@ -123,8 +131,7 @@ pub(in crate::services) fn prepare_authors(
         lease,
         from_ms,
         to_ms,
-        handles,
-        store::TaskSource::ManualAuthors,
+        store::TaskSource::ManualAuthors(&handles),
     )?
     .ok_or_else(|| "无法创建手动短文任务".into())
 }
@@ -143,8 +150,10 @@ pub(in crate::services) async fn archive_link(
         lease,
         to_ms,
         to_ms,
-        [handle],
-        store::TaskSource::ManualLink(&post.id),
+        store::TaskSource::ManualLink {
+            handle: &handle,
+            post_id: &post.id,
+        },
     )?
     .ok_or("无法创建短文链接任务")?;
     task.post = Some(post);

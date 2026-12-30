@@ -20,19 +20,20 @@ mod tests {
         let first = root.path().join("first/app/desktop/.local/data");
         let second = root.path().join("second/app/desktop/.local/data");
         let release = root.path().join("release");
-        let off = WindowSettings::default();
-        let on = WindowSettings {
+        let defaults = WindowSettings::default();
+        let custom = WindowSettings {
             close_to_tray: true,
+            float_youtube_playback: false,
         };
-        assert_eq!(load(&first).unwrap(), off);
-        assert_eq!(save(&first, on).unwrap(), on);
-        assert_eq!(load(&first).unwrap(), on);
-        assert_eq!(load(&second).unwrap(), off);
-        assert_eq!(load(&release).unwrap(), off);
-        save(&second, on).unwrap();
-        assert_eq!(save(&first, off).unwrap(), off);
-        assert_eq!(load(&first).unwrap(), off);
-        assert_eq!(load(&second).unwrap(), on);
+        assert_eq!(load(&first).unwrap(), defaults);
+        assert_eq!(save(&first, custom).unwrap(), custom);
+        assert_eq!(load(&first).unwrap(), custom);
+        assert_eq!(load(&second).unwrap(), defaults);
+        assert_eq!(load(&release).unwrap(), defaults);
+        save(&second, custom).unwrap();
+        assert_eq!(save(&first, defaults).unwrap(), defaults);
+        assert_eq!(load(&first).unwrap(), defaults);
+        assert_eq!(load(&second).unwrap(), custom);
         assert!(!release.exists());
     }
 }

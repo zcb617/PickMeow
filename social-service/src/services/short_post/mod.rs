@@ -7,20 +7,23 @@ use crate::{
         short_post::{FetchRequest, FetchResult, FetchScope},
         ImportResult,
     },
-    platforms::x::short_post::ShortPostSource,
+    platforms::x::short_post::{self as sources, ShortPostSource},
     services::account::require_collectable,
 };
 use std::path::PathBuf;
 
-pub use assembly::{create, CollectionSource};
+pub use assembly::{create, CollectionSource, PostSourceConfig};
 #[cfg(any(test, feature = "test-support"))]
 pub use batch::prepare;
 pub(super) use batch::{
-    archive_link, execute, execute_with_source, prepare_authors, prepare_scheduled, try_lease,
-    Prepared,
+    archive_link, execute_with_source, prepare_authors, prepare_scheduled, try_lease, Prepared,
 };
 pub use batch::{details, history, recover};
 pub use library::{list_posts, read_media, set_favorite};
+
+pub fn shutdown_x_post_jobs() -> bool {
+    sources::shutdown_x_post_jobs()
+}
 
 pub struct ShortPostService {
     data_dir: PathBuf,
