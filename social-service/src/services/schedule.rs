@@ -1,6 +1,6 @@
 use super::{
     archive::{self, ScheduledRun},
-    browser, collection, short_post,
+    browser, collection, short_post, youtube,
 };
 use crate::models::{
     browser::Settings,
@@ -19,15 +19,15 @@ fn parse_time(value: &str) -> ImportResult<NaiveTime> {
     Err("请按 24 小时制填写完整时间（HH:mm）".into())
 }
 
-fn validate_times(plan: &mut Plan) -> ImportResult<Vec<NaiveTime>> {
-    if plan.enabled && plan.times.is_empty() {
+fn validate_times(enabled: bool, times: &mut [String]) -> ImportResult<Vec<NaiveTime>> {
+    if enabled && times.is_empty() {
         return Err("启用定时采集需至少添加一个时间".into());
     }
-    plan.times.sort();
-    if plan.times.windows(2).any(|pair| pair[0] == pair[1]) {
+    times.sort();
+    if times.windows(2).any(|pair| pair[0] == pair[1]) {
         return Err("执行时间不能重复".into());
     }
-    plan.times.iter().map(|value| parse_time(value)).collect()
+    times.iter().map(|value| parse_time(value)).collect()
 }
 
 fn post_interval_seconds(plan: &PostPlan) -> ImportResult<i64> {
@@ -61,13 +61,32 @@ pub fn save(data: &Path, settings: Settings, plan: Plan) -> ImportResult<()> {
     save_at(data, settings, plan, Local::now)
 }
 
+/// Older clients omit the YouTube segment; preserve the plan read under the lock.
+pub fn save_legacy(data: &Path, settings: Settings, plan: Plan) -> ImportResult<()> {
+    save_configuration_at(data, settings, plan, false, Local::now)
+}
+
 fn save_at(
     data: &Path,
     settings: Settings,
-    mut plan: Plan,
+    plan: Plan,
     now: impl FnOnce() -> DateTime<Local>,
 ) -> ImportResult<()> {
-    validate_times(&mut plan)?;
+    save_configuration_at(data, settings, plan, true, now)
+}
+
+fn save_configuration_at(
+    data: &Path,
+    settings: Settings,
+    mut plan: Plan,
+    includes_youtube: bool,
+    now: impl FnOnce() -> DateTime<Local>,
+) -> ImportResult<()> {
+    validate_times(plan.enabled, &mut plan.times)?;
+    if includes_youtube {
+        validate_times(plan.youtube.enabled, &mut plan.youtube.times)
+            .map_err(|err| format!("YouTube：{err}"))?;
+    }
     post_interval_seconds(&plan.post)?;
     browser::normalize_collection_scope(&mut plan.scope)?;
     browser::save_configuration(data, settings, |current| {
@@ -87,6 +106,16 @@ fn save_at(
         {
             current.post_through = post_active.then(|| now.to_utc());
         }
+        if includes_youtube {
+            current.plan.youtube.times.sort();
+            if current.plan.youtube.enabled != plan.youtube.enabled
+                || current.plan.youtube.times != plan.youtube.times
+            {
+                current.youtube_through = plan.youtube.enabled.then(|| now.naive_local());
+            }
+        } else {
+            plan.youtube = std::mem::take(&mut current.plan.youtube);
+        }
         current.plan = plan;
     })
 }
@@ -99,11 +128,35 @@ fn articles_due(
     if !active(&schedule.plan, CollectionKind::Articles) {
         return Ok(None);
     }
-    let through = schedule
-        .through
-        .ok_or("定时采集缺少起始时间，请关闭后重新启用")?;
+    latest_daily_slot(
+        schedule.through,
+        now,
+        schedule.plan.enabled,
+        &mut schedule.plan.times,
+    )
+}
+
+fn youtube_due(schedule: &mut Schedule, now: NaiveDateTime) -> ImportResult<Option<NaiveDateTime>> {
+    if !schedule.plan.youtube.enabled {
+        return Ok(None);
+    }
+    latest_daily_slot(
+        schedule.youtube_through,
+        now,
+        schedule.plan.youtube.enabled,
+        &mut schedule.plan.youtube.times,
+    )
+}
+
+fn latest_daily_slot(
+    through: Option<NaiveDateTime>,
+    now: NaiveDateTime,
+    enabled: bool,
+    times: &mut [String],
+) -> ImportResult<Option<NaiveDateTime>> {
+    let through = through.ok_or("定时采集缺少起始时间，请关闭后重新启用")?;
     let mut latest = None;
-    for time in validate_times(&mut schedule.plan)? {
+    for time in validate_times(enabled, times)? {
         let day = if time <= now.time() {
             now.date()
         } else {
@@ -192,6 +245,55 @@ pub async fn tick_posts(data: &Path, batch: &archive::Batch) -> ImportResult<()>
     )
     .await?;
     Ok(())
+}
+
+/// YouTube uses its own data-directory lease and a daily plan independent of X.
+pub async fn tick_youtube(data: &Path, batch: &archive::Batch) -> ImportResult<()> {
+    if let Some(task) = claim_youtube(data, Local::now)? {
+        collection::run(
+            data,
+            None,
+            batch,
+            collection::Job::ScheduledYoutube(task),
+            |_| true,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn claim_youtube(
+    data: &Path,
+    clock: impl Fn() -> DateTime<Local>,
+) -> ImportResult<Option<youtube::Prepared>> {
+    if youtube_due(&mut browser::configuration(data)?.1, clock().naive_local())?.is_none() {
+        return Ok(None);
+    }
+    let Some(lease) = youtube::try_lease(data)? else {
+        return Ok(None);
+    };
+    let mut claimed = None;
+    let saved = browser::update_schedule(data, |_, current| {
+        let now = clock();
+        let Some(slot) = youtube_due(current, now.naive_local())? else {
+            return Ok(false);
+        };
+        let slot_ms = slot
+            .and_local_timezone(Local)
+            .earliest()
+            .ok_or("本地 YouTube 计划时间无效")?
+            .timestamp_millis();
+        claimed = youtube::prepare_scheduled(data, lease, now.timestamp_millis(), slot_ms)?;
+        current.youtube_through = Some(slot);
+        Ok(true)
+    });
+    if let Err(error) = saved {
+        if let Some(task) = claimed {
+            task.abandon(data)?;
+        }
+        return Err(error);
+    }
+    Ok(claimed)
 }
 
 fn claim_posts(

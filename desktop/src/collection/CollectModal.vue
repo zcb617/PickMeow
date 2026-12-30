@@ -1,12 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
 import { collectionAccounts, type Account } from '../api/browser';
+import { listFollows, type Platform } from '../api/accounts';
 import type { CollectionKind, CollectRequest } from '../api/collection';
 import SelectBox from '../SelectBox.vue';
+import { isExplicitUnsupportedYoutubeLink } from './youtubeView';
 
 export type CollectMode = 'authors' | 'link';
 export type CollectSelection = { request: CollectRequest; name?: string };
-const props = defineProps<{ articlesBusy: boolean; postsBusy: boolean }>();
+export type CollectOptions = { mode?: CollectMode } & (
+  { platform?: 'x'; handle?: string } | { platform: 'youtube'; accountId?: number }
+);
+const props = defineProps<{ articlesBusy: boolean; postsBusy: boolean; youtubeBusy: boolean }>();
 const emit = defineEmits<{ submit: [selection: CollectSelection] }>();
 
 const dialog = ref<HTMLDialogElement>();
@@ -15,23 +20,31 @@ const linkTab = ref<HTMLButtonElement>();
 const searchInput = ref<HTMLInputElement>();
 const mode = ref<CollectMode>('authors');
 const content = ref<CollectionKind[]>(['Articles']);
-const platformOptions = [{ value: 'x', label: 'X' }];
-const platform = ref('x');
+const platformOptions = [
+  { value: 'x', label: 'X' },
+  { value: 'youtube', label: 'YouTube' },
+];
+const platform = ref<Platform>('x');
+const youtube = computed(() => platform.value === 'youtube');
 const durationLabels = { articleMinutes: '长文采集时间', postMinutes: '短文采集时间' };
+const videoDays = ref<number | string>(1);
 const durationUnits = [
   { value: 'days', label: '天', minutes: 24 * 60 },
   { value: 'hours', label: '小时', minutes: 60 },
   { value: 'minutes', label: '分钟', minutes: 1 },
 ];
-const maxDurationMinutes = 0xffff_ffff;
+const maxU32 = 0xffff_ffff;
 const durationInputs = ref(defaultDurations());
 const authorScope = ref<'all' | 'specified'>('all');
-const accounts = ref<Account[]>([]);
+type AuthorOption = Pick<Account, 'handle' | 'name' | 'syllables'> &
+  ({ platform: 'x'; id: string } | { platform: 'youtube'; id: number; enabled: boolean });
+const accounts = ref<AuthorOption[]>([]);
 const loading = ref(false);
 const error = ref('');
 const query = ref('');
-const selectedHandles = ref<string[]>([]);
+const selectedIds = ref<AuthorOption['id'][]>([]);
 const url = ref('');
+const unsupportedLink = ref(false);
 
 type DurationInput = { value: number | string; unit: string };
 function defaultDurations(): Record<keyof typeof durationLabels, DurationInput> {
@@ -47,7 +60,7 @@ function toMinutes({ value, unit }: DurationInput): number | undefined {
     return undefined;
   }
   const minutes = value * multiplier;
-  return minutes <= maxDurationMinutes ? minutes : undefined;
+  return minutes <= maxU32 ? minutes : undefined;
 }
 
 function matchesPinyin(syllables: string[], term: string) {
@@ -87,15 +100,23 @@ const articleMinutes = computed(() =>
 const postMinutes = computed(() =>
   content.value.includes('post') ? toMinutes(durationInputs.value.postMinutes) : null,
 );
-const invalidDuration = computed(
-  () => articleMinutes.value === undefined || postMinutes.value === undefined,
+const youtubeDays = computed(() => {
+  const days = videoDays.value;
+  return typeof days === 'number' && Number.isInteger(days) && days >= 1 && days <= maxU32
+    ? days
+    : undefined;
+});
+const invalidDuration = computed(() =>
+  youtube.value
+    ? youtubeDays.value === undefined
+    : articleMinutes.value === undefined || postMinutes.value === undefined,
 );
 
 const canSubmit = computed(() => {
   if (mode.value === 'link') return url.value.trim().length > 0;
-  if (loading.value || platform.value !== 'x' || !content.value.length || invalidDuration.value)
+  if (loading.value || invalidDuration.value || (!youtube.value && !content.value.length))
     return false;
-  return authorScope.value === 'all' ? !!accounts.value.length : !!selectedHandles.value.length;
+  return authorScope.value === 'all' ? !!accounts.value.length : !!selectedIds.value.length;
 });
 
 function switchMode(next: CollectMode) {
@@ -112,39 +133,80 @@ function moveTab(event: KeyboardEvent) {
 }
 
 let requestToken = 0;
-async function open(options?: { mode?: CollectMode; handle?: string }) {
+async function loadAccounts(source: Platform, preselected?: string | number) {
   const token = ++requestToken;
-  const preselectedHandle = options?.handle?.toLowerCase();
   loading.value = true;
   error.value = '';
-  content.value = ['Articles'];
-  durationInputs.value = defaultDurations();
-  platform.value = 'x';
-  authorScope.value = preselectedHandle ? 'specified' : 'all';
-  query.value = '';
-  url.value = '';
   accounts.value = [];
-  mode.value = options?.mode ?? 'authors';
-  selectedHandles.value = [];
-  dialog.value?.showModal();
+  selectedIds.value = [];
+  authorScope.value = preselected === undefined ? 'all' : 'specified';
+  query.value = '';
   try {
-    const roster = await collectionAccounts();
+    const roster: AuthorOption[] =
+      source === 'youtube'
+        ? (await listFollows())
+            .filter(a => a.platform === 'youtube')
+            .map(a => ({
+              platform: 'youtube',
+              id: a.id,
+              handle: a.handle,
+              name: a.name,
+              enabled: a.enabled,
+              syllables: [],
+            }))
+        : (await collectionAccounts()).map(a => ({ ...a, platform: 'x', id: a.handle }));
     if (token !== requestToken || !dialog.value?.open) return;
     accounts.value = roster;
-    if (preselectedHandle) {
-      const account = roster.find(a => a.handle.toLowerCase() === preselectedHandle);
-      if (account) selectedHandles.value = [account.handle];
-      else error.value = '该账号已不在可采集名单中，请先在关注管理中启用。';
+    if (preselected !== undefined) {
+      const account = roster.find(
+        a => (a.platform === 'x' ? a.id.toLowerCase() : a.id) === preselected,
+      );
+      if (account) selectedIds.value = [account.id];
+      else
+        error.value =
+          source === 'youtube'
+            ? '该频道已不在关注名单中，请先在关注管理中添加。'
+            : '该账号已不在可采集名单中，请先在关注管理中启用。';
     }
   } catch (e) {
-    if (token === requestToken) error.value = String(e);
+    if (token === requestToken && dialog.value?.open) error.value = String(e);
   } finally {
     if (token === requestToken) {
       loading.value = false;
-      if (preselectedHandle && mode.value === 'authors')
+      if (preselected !== undefined && mode.value === 'authors' && dialog.value?.open)
         void nextTick(() => searchInput.value?.focus());
     }
   }
+}
+
+function changePlatform(value: string) {
+  if ((value !== 'x' && value !== 'youtube') || value === platform.value) return;
+  platform.value = value;
+  void loadAccounts(value);
+  void nextTick(() =>
+    dialog.value
+      ?.querySelector<HTMLElement>(
+        'select[data-collect-platform], [data-collect-platform] [role="combobox"]',
+      )
+      ?.focus({ preventScroll: true }),
+  );
+}
+
+function open(options?: CollectOptions) {
+  content.value = ['Articles'];
+  durationInputs.value = defaultDurations();
+  videoDays.value = 1;
+  const source = options?.platform ?? 'x';
+  platform.value = source;
+  url.value = '';
+  unsupportedLink.value = false;
+  mode.value = options?.mode ?? 'authors';
+  const preselected =
+    options?.platform === 'youtube' ? options.accountId : options?.handle?.toLowerCase();
+  void nextTick(() => {
+    dialog.value?.showModal();
+    void loadAccounts(source, preselected);
+  });
 }
 
 function close() {
@@ -153,18 +215,38 @@ function close() {
 
 function submit() {
   if (!canSubmit.value) return;
-  close();
   if (mode.value === 'link') {
-    emit('submit', { request: { mode: 'link', url: url.value.trim() } });
+    const link = url.value.trim();
+    if (youtube.value && isExplicitUnsupportedYoutubeLink(link)) {
+      unsupportedLink.value = true;
+      return;
+    }
+    close();
+    emit('submit', { request: { mode: 'link', url: link } });
     return;
   }
-  if (platform.value !== 'x') return;
-  const handles = authorScope.value === 'specified' ? [...selectedHandles.value] : null;
+  close();
+  if (youtube.value) {
+    if (youtubeDays.value === undefined) return;
+    const ids = selectedIds.value.filter(id => typeof id === 'number');
+    emit('submit', {
+      request: {
+        mode: 'youtubeChannels',
+        accountIds: authorScope.value === 'specified' ? ids : null,
+        days: youtubeDays.value,
+      },
+    });
+    return;
+  }
+  const handles =
+    authorScope.value === 'specified'
+      ? selectedIds.value.filter(id => typeof id === 'string')
+      : null;
   const single = handles?.length === 1 ? handles[0] : undefined;
   emit('submit', {
     request: {
       mode: 'authors',
-      platform: platform.value,
+      platform: 'x',
       content: [...content.value],
       articleMinutes: articleMinutes.value,
       postMinutes: postMinutes.value,
@@ -178,20 +260,23 @@ defineExpose({ open });
 </script>
 
 <template>
-  <dialog ref="dialog" class="collect-dialog" aria-labelledby="collect-modal-title">
+  <dialog
+    ref="dialog"
+    class="collect-dialog"
+    :class="{ 'yt-collect': youtube }"
+    aria-labelledby="collect-modal-title"
+  >
     <form @submit.prevent="submit">
-      <div class="head">
+      <template v-if="youtube">
         <h2 id="collect-modal-title">发起采集</h2>
-        <button type="button" class="close-btn" aria-label="关闭窗口" @click="close">×</button>
-      </div>
-      <div class="body">
-        <div class="modes" role="tablist" aria-label="采集方式" @keydown="moveTab">
+        <div class="strip" role="tablist" aria-label="采集方式" @keydown="moveTab">
           <button
             id="collect-authors-tab"
             ref="authorTab"
             type="button"
             role="tab"
             aria-controls="collect-authors-panel"
+            :class="{ on: mode === 'authors' }"
             :aria-selected="mode === 'authors'"
             :tabindex="mode === 'authors' ? 0 : -1"
             @click="switchMode('authors')"
@@ -204,6 +289,7 @@ defineExpose({ open });
             type="button"
             role="tab"
             aria-controls="collect-link-panel"
+            :class="{ on: mode === 'link' }"
             :aria-selected="mode === 'link'"
             :tabindex="mode === 'link' ? 0 : -1"
             @click="switchMode('link')"
@@ -211,161 +297,317 @@ defineExpose({ open });
             粘贴链接
           </button>
         </div>
-
         <div
           v-if="mode === 'authors'"
           id="collect-authors-panel"
-          class="panel"
           role="tabpanel"
           aria-labelledby="collect-authors-tab"
         >
-          <div class="choice">
+          <div class="row">
             <strong>平台</strong>
-            <SelectBox
-              v-model="platform"
-              label="平台"
-              :options="platformOptions"
-              class="platform-select"
-            />
+            <select
+              id="manual-source"
+              data-collect-platform
+              :value="platform"
+              aria-label="平台"
+              @change="changePlatform(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="option in platformOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+            <small>仅普通视频</small>
           </div>
-          <div v-for="(label, key) in durationLabels" :key="key" class="choice">
-            <strong>{{ label }}</strong>
+          <div class="row">
+            <strong>视频采集时间</strong>
             <input
-              v-model.number="durationInputs[key].value"
-              class="field duration-field"
+              id="amount"
+              v-model.number="videoDays"
               type="number"
               min="1"
+              :max="maxU32"
               step="1"
-              :aria-label="label"
+              aria-label="视频采集时间"
+              required
             />
-            <SelectBox
-              v-model="durationInputs[key].unit"
-              :label="`${label}单位`"
-              :options="durationUnits"
-              class="duration-select"
-            />
+            <select id="unit" aria-label="单位">
+              <option>天</option>
+            </select>
           </div>
-          <p v-if="invalidDuration" class="warn" role="alert">
-            所选内容的采集时长须为有效范围内的正整数。
-          </p>
-          <div class="choice" role="group" aria-label="内容">
-            <strong>内容</strong>
+          <div class="row" role="radiogroup" aria-label="频道">
+            <strong>频道</strong>
             <label
-              ><input
-                v-model="content"
-                class="choice-control"
-                type="checkbox"
-                value="Articles"
-              />长文</label
-            >
-            <label
-              ><input
-                v-model="content"
-                class="choice-control"
-                type="checkbox"
-                value="post"
-              />短文</label
-            >
-          </div>
-          <div class="choice" role="radiogroup" aria-label="作者">
-            <strong>作者</strong>
-            <label
-              ><input
-                v-model="authorScope"
-                class="choice-control"
-                type="radio"
-                value="all"
-                name="author-scope"
-              />全部已启用</label
+              ><input v-model="authorScope" type="radio" name="scope" value="all" />全部（{{
+                accounts.length
+              }}）</label
             >
             <label
               ><input
                 v-model="authorScope"
-                class="choice-control"
                 type="radio"
+                name="scope"
                 value="specified"
-                name="author-scope"
               />手动指定</label
             >
-            <span v-if="authorScope === 'specified'" class="selected-count" role="status">
-              已选 {{ selectedHandles.length }} 位
-            </span>
           </div>
           <template v-if="authorScope === 'specified'">
-            <input
-              ref="searchInput"
-              v-model="query"
-              type="search"
-              class="field"
-              aria-label="搜索关注名单中的作者"
-              :placeholder="`搜索昵称、拼音或 @账号（${accounts.length} 位）`"
-              autocomplete="off"
-              spellcheck="false"
-              :disabled="loading"
-            />
-            <div class="author-list" role="group" aria-label="关注名单">
-              <label
-                v-for="a in filteredAccounts"
-                :key="a.handle"
-                class="author-item"
-                :class="{ selected: selectedHandles.includes(a.handle) }"
-              >
-                <input
-                  v-model="selectedHandles"
-                  class="choice-control"
-                  type="checkbox"
-                  :value="a.handle"
-                />
-                <span class="author-name"
-                  >{{ a.name }} <small>@{{ a.handle }}</small></span
+            <div class="field">
+              <input
+                id="pick-search"
+                ref="searchInput"
+                v-model="query"
+                type="search"
+                aria-label="搜索频道"
+                placeholder="搜索频道名称、@账号"
+                autocomplete="off"
+                spellcheck="false"
+                :disabled="loading"
+              />
+            </div>
+            <div class="checklist" role="group" aria-label="关注名单" :aria-busy="loading">
+              <label v-for="a in filteredAccounts" :key="a.id">
+                <input v-model="selectedIds" type="checkbox" class="pick" :value="a.id" />{{
+                  a.name
+                }}
+                <small>@{{ a.handle }}</small
+                ><small v-if="a.platform === 'youtube' && !a.enabled" class="push"
+                  >定时已暂停</small
                 >
               </label>
-              <p v-if="!filteredAccounts.length && !loading" class="empty-list">
-                {{ accounts.length ? '没有匹配的作者' : '暂无已启用的 X 作者' }}
-              </p>
+              <p v-if="!filteredAccounts.length && !loading" class="empty">没有匹配的频道</p>
             </div>
+            <small id="picked" role="status">已选 {{ selectedIds.length }} 个频道</small>
           </template>
-          <p v-else-if="loading">正在读取关注名单…</p>
-          <p v-else-if="accounts.length">共 {{ accounts.length }} 位已启用的 X 作者。</p>
-          <p v-else>暂无已启用的 X 作者，请先在「关注管理」中添加并启用。</p>
-          <p class="tip">从现在往前采集所选时长内的内容，不影响定时采集进度。</p>
-          <p v-if="busyContent" class="tip" role="status">
-            {{ busyContent }}任务正在运行；提交时分别检查，未被占用的类型仍可采集。
+          <p v-if="loading" class="muted" role="status">正在读取关注名单…</p>
+          <p v-else-if="authorScope === 'all' && !accounts.length" class="muted">
+            暂无已关注的频道，请先在「关注管理」中添加。
           </p>
-          <p v-if="error" role="alert" class="warn">{{ error }}</p>
+          <p class="muted">从现在向前回溯。包括已暂停定时采集的频道，不改变定时进度。</p>
+          <p v-if="youtubeBusy" class="muted" role="status">已有 YouTube 任务正在运行。</p>
         </div>
+        <div v-else id="collect-link-panel" role="tabpanel" aria-labelledby="collect-link-tab">
+          <label class="field"
+            >视频链接<input
+              id="video-link"
+              v-model.trim="url"
+              type="url"
+              placeholder="https://www.youtube.com/watch?v=…"
+              autocomplete="off"
+              spellcheck="false"
+              required
+              @input="unsupportedLink = false"
+            />
+          </label>
+          <p class="muted">只采集这条普通视频，无需关注频道，也不会自动添加关注。</p>
+        </div>
+        <div class="error" role="alert">
+          <template v-if="mode === 'authors'">
+            {{ error || (invalidDuration ? '视频采集天数须为有效范围内的正整数。' : '') }}
+          </template>
+          <template v-else-if="unsupportedLink">
+            仅支持普通视频，不支持短视频、直播或播放列表。
+          </template>
+        </div>
+        <div class="row end">
+          <button type="button" @click="close">取消</button>
+          <button type="submit" class="primary" :disabled="mode === 'authors' && !canSubmit">
+            开始采集
+          </button>
+        </div>
+      </template>
+      <template v-else>
+        <div class="head">
+          <h2 id="collect-modal-title">发起采集</h2>
+          <button type="button" class="close-btn" aria-label="关闭窗口" @click="close">×</button>
+        </div>
+        <div class="body">
+          <div class="modes" role="tablist" aria-label="采集方式" @keydown="moveTab">
+            <button
+              id="collect-authors-tab"
+              ref="authorTab"
+              type="button"
+              role="tab"
+              aria-controls="collect-authors-panel"
+              :aria-selected="mode === 'authors'"
+              :tabindex="mode === 'authors' ? 0 : -1"
+              @click="switchMode('authors')"
+            >
+              按作者采集
+            </button>
+            <button
+              id="collect-link-tab"
+              ref="linkTab"
+              type="button"
+              role="tab"
+              aria-controls="collect-link-panel"
+              :aria-selected="mode === 'link'"
+              :tabindex="mode === 'link' ? 0 : -1"
+              @click="switchMode('link')"
+            >
+              粘贴链接
+            </button>
+          </div>
 
-        <div
-          v-else
-          id="collect-link-panel"
-          class="panel"
-          role="tabpanel"
-          aria-labelledby="collect-link-tab"
-        >
-          <input
-            v-model.trim="url"
-            type="url"
-            class="field"
-            aria-label="原帖链接"
-            placeholder="https://x.com/账号/status/帖子ID"
-            autocomplete="off"
-            spellcheck="false"
-            required
-          />
-          <p class="tip">自动识别平台和长文、短文，目前仅支持已启用作者的 X 原帖链接。</p>
+          <div
+            v-if="mode === 'authors'"
+            id="collect-authors-panel"
+            class="panel"
+            role="tabpanel"
+            aria-labelledby="collect-authors-tab"
+          >
+            <div class="choice">
+              <strong>平台</strong>
+              <SelectBox
+                :model-value="platform"
+                label="平台"
+                :options="platformOptions"
+                class="platform-select"
+                data-collect-platform
+                @update:model-value="changePlatform"
+              />
+            </div>
+            <div v-for="(label, key) in durationLabels" :key="key" class="choice">
+              <strong>{{ label }}</strong>
+              <input
+                v-model.number="durationInputs[key].value"
+                class="field duration-field"
+                type="number"
+                min="1"
+                step="1"
+                :aria-label="label"
+              />
+              <SelectBox
+                v-model="durationInputs[key].unit"
+                :label="`${label}单位`"
+                :options="durationUnits"
+                class="duration-select"
+              />
+            </div>
+            <p v-if="invalidDuration" class="warn" role="alert">
+              所选内容的采集时长须为有效范围内的正整数。
+            </p>
+            <div class="choice" role="group" aria-label="内容">
+              <strong>内容</strong>
+              <label
+                ><input
+                  v-model="content"
+                  class="choice-control"
+                  type="checkbox"
+                  value="Articles"
+                />长文</label
+              >
+              <label
+                ><input
+                  v-model="content"
+                  class="choice-control"
+                  type="checkbox"
+                  value="post"
+                />短文</label
+              >
+            </div>
+            <div class="choice" role="radiogroup" aria-label="作者">
+              <strong>作者</strong>
+              <label
+                ><input
+                  v-model="authorScope"
+                  class="choice-control"
+                  type="radio"
+                  value="all"
+                  name="author-scope"
+                />全部已启用</label
+              >
+              <label
+                ><input
+                  v-model="authorScope"
+                  class="choice-control"
+                  type="radio"
+                  value="specified"
+                  name="author-scope"
+                />手动指定</label
+              >
+              <span v-if="authorScope === 'specified'" class="selected-count" role="status">
+                已选 {{ selectedIds.length }} 位
+              </span>
+            </div>
+            <template v-if="authorScope === 'specified'">
+              <input
+                ref="searchInput"
+                v-model="query"
+                type="search"
+                class="field"
+                aria-label="搜索关注名单中的作者"
+                :placeholder="`搜索昵称、拼音或 @账号（${accounts.length} 位）`"
+                autocomplete="off"
+                spellcheck="false"
+                :disabled="loading"
+              />
+              <div class="author-list" role="group" aria-label="关注名单">
+                <label
+                  v-for="a in filteredAccounts"
+                  :key="a.id"
+                  class="author-item"
+                  :class="{ selected: selectedIds.includes(a.id) }"
+                >
+                  <input
+                    v-model="selectedIds"
+                    class="choice-control"
+                    type="checkbox"
+                    :value="a.id"
+                  />
+                  <span class="author-name"
+                    >{{ a.name }} <small>@{{ a.handle }}</small></span
+                  >
+                </label>
+                <p v-if="!filteredAccounts.length && !loading" class="empty-list">
+                  {{ accounts.length ? '没有匹配的作者' : '暂无已启用的 X 作者' }}
+                </p>
+              </div>
+            </template>
+            <p v-else-if="loading">正在读取关注名单…</p>
+            <p v-else-if="accounts.length">共 {{ accounts.length }} 位已启用的 X 作者。</p>
+            <p v-else>暂无已启用的 X 作者，请先在「关注管理」中添加并启用。</p>
+            <p class="tip">从现在往前采集所选时长内的内容，不影响定时采集进度。</p>
+            <p v-if="busyContent" class="tip" role="status">
+              {{ busyContent }}任务正在运行；提交时分别检查，未被占用的类型仍可采集。
+            </p>
+            <p v-if="error" role="alert" class="warn">{{ error }}</p>
+          </div>
+
+          <div
+            v-else
+            id="collect-link-panel"
+            class="panel"
+            role="tabpanel"
+            aria-labelledby="collect-link-tab"
+          >
+            <input
+              v-model.trim="url"
+              type="url"
+              class="field"
+              aria-label="原帖链接"
+              placeholder="https://x.com/账号/status/帖子ID"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+            <p class="tip">
+              自动识别链接。YouTube 只采集链接指向的普通视频，不要求或新增关注；X
+              原帖仍要求作者已启用。
+            </p>
+          </div>
         </div>
-      </div>
-      <div class="foot">
-        <button type="button" @click="close">取消</button>
-        <button
-          type="submit"
-          class="primary"
-          :formnovalidate="mode === 'authors'"
-          :disabled="!canSubmit"
-        >
-          开始采集
-        </button>
-      </div>
+        <div class="foot">
+          <button type="button" @click="close">取消</button>
+          <button
+            type="submit"
+            class="primary"
+            :formnovalidate="mode === 'authors'"
+            :disabled="!canSubmit"
+          >
+            开始采集
+          </button>
+        </div>
+      </template>
     </form>
   </dialog>
 </template>
@@ -374,7 +616,7 @@ defineExpose({ open });
 .platform-select {
   flex: 0 0 96px;
 }
-.collect-dialog {
+.collect-dialog:not(.yt-collect) {
   width: min(510px, 94vw);
   height: min(620px, 90vh);
   overflow: hidden;
@@ -385,10 +627,10 @@ defineExpose({ open });
   color: var(--text);
   box-shadow: 0 16px 48px #172c4530;
 }
-.collect-dialog::backdrop {
+.collect-dialog:not(.yt-collect)::backdrop {
   background: #172c4538;
 }
-.collect-dialog form {
+.collect-dialog:not(.yt-collect) form {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -401,7 +643,7 @@ defineExpose({ open });
   padding: 13px 18px;
   border-bottom: 1px solid var(--line);
 }
-h2 {
+.head h2 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
@@ -465,7 +707,7 @@ h2 {
   margin: 0;
   color: var(--muted);
 }
-.field {
+.panel .field {
   display: block;
   width: 100%;
   height: 32px;
@@ -477,7 +719,7 @@ h2 {
   color: var(--text);
   background: white;
 }
-.duration-field {
+.panel .duration-field {
   width: 90px;
 }
 .duration-select {

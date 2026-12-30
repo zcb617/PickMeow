@@ -39,7 +39,7 @@ fn ipc_short_post_library_projects_distinct_posts_and_bounds_media_selection() {
         create("4", 1750000000000_i64),
     ] {
         db.execute(
-            "INSERT INTO short_posts VALUES (?1,?2)",
+            "INSERT INTO short_posts(post_id,payload) VALUES (?1,?2)",
             [item["id"].as_str().unwrap(), &item.to_string()],
         )
         .unwrap();
@@ -76,7 +76,7 @@ fn ipc_short_post_library_projects_distinct_posts_and_bounds_media_selection() {
     assert_eq!(
         result[1],
         json!({
-            "id":"1111111111111111111","publishedMs":1740000000000_i64,
+            "id":"1111111111111111111","publishedMs":1740000000000_i64,"favorite":false,
             "content":{"author":{"name":"示例","handle":"demo"},"text":"第一段\n\n第二段","media":["video"]},
             "quotes":[{"author":{"name":"示例","handle":"demo"},"text":"引用正文","media":["image"]}],
             "reposters":[{"handle":"Reposter","name":"Reposter"},{"handle":"other","name":"other"}],
@@ -84,6 +84,41 @@ fn ipc_short_post_library_projects_distinct_posts_and_bounds_media_selection() {
         })
     );
     assert_eq!(list().unwrap(), result);
+
+    let id = "1111111111111111111";
+    db.execute(
+        "INSERT INTO articles(article_id,source_url,author_handle,author_name,title,body,content_state,archive_root,relative_dir)
+         VALUES(?1,'https://x.com/demo/status/1111111111111111111','demo','示例','长文','长文正文','full',?2,'归档')",
+        [id, data.to_str().unwrap()],
+    )
+    .unwrap();
+    let set = |id, enabled| {
+        invoke_json(
+            &view,
+            "set_short_post_favorite",
+            json!({"id":id,"enabled":enabled}),
+        )
+    };
+    let article_favorite =
+        || invoke_json(&view, "list_articles", json!({})).unwrap()[0]["favorite"].clone();
+    for _ in 0..2 {
+        assert!(set(id, true).unwrap().is_null());
+    }
+    let mut saved = result.clone();
+    saved[1]["favorite"] = json!(true);
+    assert_eq!(list().unwrap(), saved);
+    assert_eq!(set("999", true).unwrap_err()["code"], 500);
+    assert_eq!(list().unwrap(), saved);
+    assert_eq!(article_favorite(), false);
+    assert!(
+        invoke_json(&view, "set_favorite", json!({"id":id,"enabled":true}))
+            .unwrap()
+            .is_null()
+    );
+    assert!(set(id, false).unwrap().is_null());
+    assert_eq!(list().unwrap(), result);
+    assert_eq!(article_favorite(), true);
+
     let media = |id, depth, position, preview| {
         invoke(
             &view,
@@ -92,7 +127,6 @@ fn ipc_short_post_library_projects_distinct_posts_and_bounds_media_selection() {
         )
         .unwrap_err()
     };
-    let id = "1111111111111111111";
     assert_eq!(media(id, 0, 0, false), "没有可读取的 X 媒体");
     assert_eq!(media(id, 1, 0, true), "没有可读取的 X 媒体");
     assert_eq!(media(id, 2, 0, true), "未找到引用短文");

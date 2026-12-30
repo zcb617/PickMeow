@@ -1,6 +1,42 @@
 use super::{AuthorProgressDto, AuthorReportDto, JsInteger};
-use crate::models::{batch::TaskStatus, collection, schedule::CollectionKind};
+use crate::models::{
+    batch::TaskStatus,
+    collection,
+    schedule::{CollectionKind, Plan, PostPlan, YoutubePlan},
+};
 use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
+pub struct SaveCollectionPlan {
+    enabled: bool,
+    times: Vec<String>,
+    #[serde(default = "default_scope")]
+    scope: Vec<CollectionKind>,
+    #[serde(default)]
+    post: PostPlan,
+    youtube: Option<YoutubePlan>,
+}
+
+fn default_scope() -> Vec<CollectionKind> {
+    Plan::default().scope
+}
+
+impl SaveCollectionPlan {
+    pub fn into_plan(self) -> (Plan, bool) {
+        let supplied_youtube = self.youtube.is_some();
+        (
+            Plan {
+                enabled: self.enabled,
+                times: self.times,
+                scope: self.scope,
+                post: self.post,
+                youtube: self.youtube.unwrap_or_default(),
+            },
+            supplied_youtube,
+        )
+    }
+}
 
 #[derive(Deserialize)]
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
@@ -33,6 +69,17 @@ pub enum CollectRequest {
     Link {
         url: String,
     },
+    #[serde(rename = "youtubeChannels")]
+    YoutubeChannels {
+        #[serde(rename = "accountIds")]
+        account_ids: Option<Vec<JsInteger>>,
+        days: u32,
+    },
+    #[serde(rename = "youtubeRetry")]
+    YoutubeRetry {
+        #[serde(rename = "taskId")]
+        task_id: JsInteger,
+    },
 }
 
 impl From<CollectRequest> for collection::Request {
@@ -54,6 +101,13 @@ impl From<CollectRequest> for collection::Request {
                 }),
             },
             CollectRequest::Link { url } => Self::Link(url),
+            CollectRequest::YoutubeChannels { account_ids, days } => Self::YoutubeChannels {
+                account_ids: account_ids.map(|ids| ids.into_iter().map(JsInteger::get).collect()),
+                days,
+            },
+            CollectRequest::YoutubeRetry { task_id } => Self::YoutubeRetry {
+                task_id: task_id.get(),
+            },
         }
     }
 }
@@ -94,6 +148,14 @@ pub enum CollectResult {
         id: String,
         existing: bool,
         warnings: Vec<String>,
+    },
+    Youtube {
+        #[serde(rename = "taskId")]
+        task_id: JsInteger,
+        status: TaskStatus,
+        #[serde(rename = "videoId")]
+        video_id: Option<String>,
+        existing: Option<bool>,
     },
 }
 
@@ -153,6 +215,17 @@ impl TryFrom<collection::ManualResult> for CollectResult {
                 id,
                 existing,
                 warnings,
+            },
+            collection::ManualResult::Youtube {
+                task_id,
+                status,
+                video_id,
+                existing,
+            } => Self::Youtube {
+                task_id: task_id.try_into()?,
+                status,
+                video_id,
+                existing,
             },
         })
     }

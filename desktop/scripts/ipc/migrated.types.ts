@@ -16,13 +16,25 @@ import {
   getVersionMedia,
   importArchive,
   resyncArticle,
+  setShortPostFavorite,
   type Article,
   type ArticleVersion,
   type Report,
   type ResyncResult,
   type Row,
   type SearchHit,
+  type ShortPost,
 } from '../../src/api/library'
+import {
+  getYoutubeCover,
+  listYoutubeVideos,
+  setYoutubeFavorite,
+  youtubeChannelId,
+  youtubeDetails,
+  youtubeFavoriteCount,
+  type YoutubeVideo,
+  type YoutubeVideoDetail,
+} from '../../src/api/youtube'
 
 const edit: Promise<void> = editFollow(7, '示例', '')
 const profile: Pick<Follow, 'platform' | 'handle' | 'url'> = {
@@ -42,6 +54,7 @@ const save: Promise<void> = saveCollectionSettings({
     times: [],
     scope: ['Articles', 'post'],
     post: { enabled: true, interval: 2, unit: 'hours' },
+    youtube: { enabled: false, times: [], poToken: false, useGpu: false },
   },
 })
 const batch: Promise<void> = collectBatch(false)
@@ -128,5 +141,38 @@ collectContent(
 )
 // @ts-expect-error the manual author picker only supports X
 collectContent({ mode: 'authors', platform: 'youtube', content: ['post'] }, () => {})
+collectContent({ mode: 'youtubeChannels', accountIds: [7], days: 1 }, () => {})
+collectContent({ mode: 'youtubeRetry', taskId: 7 }, () => {})
+const videos: Promise<YoutubeVideo[]> = listYoutubeVideos({
+  sort: 'comments',
+  fromDate: '2026-05-01',
+  toDate: '2026-05-02',
+})
+const dateOnly: YoutubeVideo['publishedDate'] = '2026-05-02'
+// @ts-expect-error publication time is not an epoch timestamp
+const timestamp: keyof YoutubeVideo = 'publishedMs'
+// @ts-expect-error video filters use dates, not milliseconds
+listYoutubeVideos({ fromMs: 0 })
+const youtubeCover: Promise<ArrayBuffer> = getYoutubeCover('Example_V01')
+const boundChannel: Promise<string | null> = youtubeChannelId(7)
+const saveShortPost: Promise<void> = setShortPostFavorite('7', true)
+const saveYoutube: Promise<void> = setYoutubeFavorite('Example_V01', false)
+const savedVideos: Promise<YoutubeVideo[]> = listYoutubeVideos({ favoritesOnly: true })
+const favoritesTotal: Promise<number> = youtubeFavoriteCount()
+const shortPostFavorite: ShortPost['favorite'] = false
+const youtubeVideoFavorite: YoutubeVideo['favorite'] = true
+const detailFavorite: YoutubeVideoDetail['summary']['favorite'] = false
+// @ts-expect-error omitted favoritesOnly is allowed, but null is not a boolean
+listYoutubeVideos({ favoritesOnly: null })
+// @ts-expect-error post identifiers are native strings
+setShortPostFavorite(7, true)
+// @ts-expect-error the public card list does not include the transcript
+const transcriptKey: keyof YoutubeVideo = 'transcript'
+// @ts-expect-error task identifiers are not strings
+youtubeDetails('7')
+// @ts-expect-error days must be numeric
+collectContent({ mode: 'youtubeChannels', accountIds: null, days: '1' }, () => {})
+// @ts-expect-error YouTube collection uses natural days, not minutes
+collectContent({ mode: 'youtubeChannels', accountIds: null, minutes: 60 }, () => {})
 // @ts-expect-error the link request has no caller-supplied content type
 collectContent({ mode: 'link', url: 'https://x.com/sample/status/77', content: ['post'] }, () => {})

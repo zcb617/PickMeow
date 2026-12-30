@@ -127,7 +127,14 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
     })?;
     // Remove post-V4 schema changes, retaining the synthetic article and snapshot.
     db.execute_batch(
-        "DROP TABLE short_post_metrics;
+        "DROP TABLE youtube_channel_profiles;
+        DROP TABLE youtube_attempts;
+        DROP TABLE youtube_tasks;
+        DROP TABLE youtube_metrics;
+        DROP TABLE youtube_videos;
+        DROP TABLE youtube_channel_sync;
+        ALTER TABLE followed_accounts DROP COLUMN youtube_enabled_ms;
+        DROP TABLE short_post_metrics;
         DROP TABLE short_post_sources;
         DROP TABLE short_post_task_authors;
         DROP TABLE short_posts;

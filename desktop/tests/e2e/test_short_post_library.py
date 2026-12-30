@@ -57,6 +57,64 @@ def seed_local_media(home, sample):
 
 
 class TestShortPostLibrary(AppTest):
+    def test_short_post_virtual_scroll_and_restore_media(self):
+        seed_archive(self.home)
+        database, = self.home.glob('.tmp*/library.sqlite')
+        folder = database.parent / '采集数据' / 'X短文' / '7'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'media-photo.gif').write_bytes(base64.b64decode(PIXEL))
+        with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True)) as db, db:
+            post = json.loads(db.execute("SELECT payload FROM short_posts WHERE post_id='7'").fetchone()[0])
+            post['local_media'] = {post['media'][0]['url'] + '?name=orig': 'media-photo.gif'}
+            db.execute("UPDATE short_posts SET payload=? WHERE post_id='7'", [json.dumps(post)])
+            for i in range(1000, 1800):
+                item = dict(post, id=str(i), url=f'https://x.com/demo/status/{i}', media=[],
+                            local_media={}, text=f'库存流水 {i} ' + '批次与领料记录' * (i % 12),
+                            published_ms=1730000000000 - i * 1000, quote=post['quote'] if i % 2 else None)
+                db.execute('INSERT INTO short_posts(post_id,payload) VALUES (?,?)', (str(i), json.dumps(item)))
+        self._js('location.reload()')
+        self.wait_text('长文标题')
+        self.click('短文')
+        self.wait_text('802 / 802 条', '最新短文')
+        loaded = '''
+            const image = document.querySelector('.short-grid .thumbnail img')
+            return image?.naturalWidth === 1 && !!document.querySelector('.short-grid .quote-preview')
+        '''
+        self._wait('含引用的短文加载本地缩略图', lambda: self._js(loaded))
+        self.assertLess(self._js('return document.querySelectorAll(".short-grid .short-preview").length'), 100)
+        self._js('''
+            const grid = document.querySelector('.short-grid')
+            grid.scrollTop = grid.scrollHeight / 2
+        ''')
+        self._wait('媒体离开渲染窗口', lambda: self._js('''
+            const grid = document.querySelector('.short-grid')
+            return !grid.querySelector('.thumbnail') && grid.innerText.includes('库存流水')
+        '''))
+        title = self._js('''
+            const grid = document.querySelector('.short-grid'), box = grid.getBoundingClientRect()
+            const row = document.elementFromPoint(box.left + 75, box.top + grid.clientHeight / 2).closest('tr')
+            row.click()
+            return row.querySelector('.post-text').textContent
+        ''')
+        self._wait('短文预览与选中项一致', lambda: self._js('''
+            return document.querySelector('[aria-label="推文正文"] .post-text')?.textContent === arguments[0]
+        ''', title))
+        splitter, left, width = self._js('''
+            const el = document.querySelector('.splitter'), p = el.parentNode.getBoundingClientRect()
+            return [el, p.left, p.width]
+        ''')
+        self.drag_horizontal(splitter, [left + width * fraction for fraction in (0.70, 0.50, 0.30)])
+        self.assertTrue(self._js('''
+            const grid = document.querySelector('.short-grid'), row = grid.querySelector('.selected')
+            const r = row.getBoundingClientRect()
+            return row.querySelector('.post-text').textContent === arguments[0] &&
+                r.top >= grid.querySelector('th').getBoundingClientRect().bottom - 1 &&
+                r.bottom <= grid.getBoundingClientRect().top + grid.clientHeight + 1
+        ''', title))
+        self._js('document.querySelector(".short-grid").scrollTop = 0')
+        self._wait('返回顶部重新加载本地缩略图与引用', lambda: self._js(loaded))
+        self.assertEqual(self._js('return document.querySelector(\'[aria-label="推文正文"] .post-text\').textContent'), title)
+
     def test_import_finishes_while_reading_posts(self):
         self.wait_text('导入归档')
         self._js('''

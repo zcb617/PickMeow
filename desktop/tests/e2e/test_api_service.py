@@ -95,6 +95,8 @@ class TestApiService(AppTest):
                     'get_article_image',
                     'get_article_video_info',
                     'get_article_video_frames',
+                    'list_youtube_videos',
+                    'get_youtube_video',
                 ],
             )
         self.click('随机生成')

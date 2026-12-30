@@ -464,7 +464,7 @@ fn v11_short_post_tasks_keep_scheduled_history_and_allow_manual_tasks_in_same_sl
          INSERT INTO account_sync VALUES (1,'post',100,200,210,NULL);
          INSERT INTO short_post_tasks VALUES (12,100,200,210,220,'success',NULL);
          INSERT INTO short_post_task_authors VALUES (12,1,'Alice',100,'success',1,NULL);
-         INSERT INTO short_posts VALUES ('301','{}');
+         INSERT INTO short_posts(post_id,payload) VALUES ('301','{}');
          INSERT INTO short_post_sources VALUES ('301',1,NULL);
          INSERT INTO short_post_metrics VALUES (12,1,'301',215,'{}');",
     )?;
@@ -518,5 +518,111 @@ fn v11_short_post_tasks_keep_scheduled_history_and_allow_manual_tasks_in_same_sl
     );
     assert_eq!(tasks.iter().map(|t| t.to_ms).collect::<Vec<_>>(), [200; 3]);
     integrity(&db)?;
+    Ok(())
+}
+
+#[test]
+fn v13_youtube_profile_migration_keeps_favorites_and_follows() -> DbResult<()> {
+    use crate::repositories::{account::Accounts, youtube::Youtube};
+    let tmp = tempdir()?;
+    let data = tmp.path();
+    seed(data, 13)?.execute_batch(
+        "INSERT INTO followed_accounts(id,platform,handle,handle_key,display_name,profile_url,is_following,collection_enabled,platform_user_id)
+         VALUES (1,'youtube','same','same','旧昵称','https://www.youtube.com/@same',1,0,'channel');
+         INSERT INTO youtube_videos(video_id,channel_id,channel_name,title,published_date,source_url,transcript,segments,favorite_ms)
+         VALUES ('v','channel','旧名称','视频','2026-12-12','source','正文','[]',100);",
+    )?;
+    drop(startup(data)?);
+    let accounts = Accounts::open(data)?;
+    assert!(accounts.youtube_avatars()?.is_empty());
+    assert_eq!(
+        Youtube::open(data)?.list(&Default::default())?[0]
+            .video
+            .channel_name,
+        "旧名称"
+    );
+    accounts.save_youtube_profile(1, "channel", "新名称", Some("data:image/png;base64,AA=="))?;
+    drop(accounts);
+    drop(startup(data)?);
+    assert_eq!(snapshots(data)?.len(), 1);
+    assert_eq!(Accounts::open(data)?.get(1)?.name, "旧昵称");
+    assert_eq!(Accounts::open(data)?.youtube_avatars()?.len(), 1);
+    let detail = Youtube::open(data)?.detail("v")?.unwrap();
+    assert!(detail.summary.favorite);
+    assert_eq!(detail.summary.video.channel_name, "新名称");
+    assert_eq!(detail.transcript.text, "正文");
+    Ok(())
+}
+
+#[test]
+fn v12_youtube_migration_adds_empty_archive_and_preserves_prior_platform_data() -> DbResult<()> {
+    use crate::models::youtube::TaskStatus;
+    use crate::repositories::{account::Accounts, youtube::Youtube};
+
+    let tmp = tempdir()?;
+    let data = tmp.path();
+    let old = seed(data, 12)?;
+    old.execute_batch(
+        "INSERT INTO followed_accounts(id,platform,handle,handle_key,display_name,profile_url,is_following,collection_enabled)
+         VALUES (1,'x','same','same','X','https://x.com/same',1,1),
+                (2,'youtube','same','same','频道','https://www.youtube.com/@same',1,0);
+         INSERT INTO account_sync VALUES (1,'article',100,200,210,'旧长文错误'),(1,'post',150,220,230,NULL);
+         INSERT INTO articles(article_id,source_url,author_handle,author_name,title,body,content_state,archive_root,relative_dir)
+         VALUES ('1','https://x.com/same/status/1','@same','X','旧标题','旧正文','full','/root','example/1');
+         INSERT INTO favorites VALUES ('1',220);
+         INSERT INTO manual_tasks VALUES (1,230,'article','@same','1','partial','旧记录','旧错误');
+         INSERT INTO short_post_tasks(id,from_ms,to_ms,started_ms,ended_ms,status)
+         VALUES (1,150,220,225,235,'success');
+         INSERT INTO short_post_task_authors VALUES (1,1,'same',150,'success',1,NULL);
+         INSERT INTO short_posts(post_id,payload) VALUES ('1','{}');
+         INSERT INTO short_post_sources VALUES ('1',1,NULL);",
+    )?;
+    drop(old);
+    drop(startup(data)?);
+    drop(startup(data)?);
+    assert_eq!(snapshots(data)?.len(), 1);
+    let db = connect(data)?;
+    assert_eq!(version(&db)?, target());
+    assert!(Youtube::open(data)?.history()?.is_empty());
+    assert!(Youtube::open(data)?.list(&Default::default())?.is_empty());
+    assert_eq!(Youtube::open(data)?.favorite_count()?, 0);
+    db.execute(
+        "INSERT INTO youtube_tasks (kind,trigger,started_ms,ended_ms,status)
+         VALUES ('channels','manual',300,301,'skipped')",
+        [],
+    )?;
+    let skipped = Youtube::open(data)?.history()?.remove(0);
+    assert_eq!(skipped.status, TaskStatus::Skipped);
+    assert_eq!(skipped.unresolved, 0);
+    assert_eq!(
+        db.query_row(
+            "SELECT payload,favorite_ms FROM short_posts WHERE post_id='1'",
+            [],
+            |r| { Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)) }
+        )?,
+        ("{}".into(), None)
+    );
+    assert!(Accounts::open(data)?
+        .youtube_scheduled(i64::MAX)?
+        .is_empty());
+    assert_eq!(Accounts::open(data)?.get(2)?.name, "频道");
+    assert_eq!(
+        db.query_row("SELECT body,saved_ms FROM articles a JOIN favorites f ON f.article_id=a.article_id WHERE a.article_id='1'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?,
+        ("旧正文".into(), 220)
+    );
+    assert_eq!(
+        db.query_row("SELECT through_ms,last_error FROM account_sync WHERE account_id=1 AND content_type='article'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?,
+        (200, "旧长文错误".into())
+    );
+    assert_eq!(
+        db.query_row("SELECT through_ms,added FROM account_sync JOIN short_post_task_authors USING(account_id) WHERE content_type='post'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?,
+        (220, 1)
+    );
+    assert_eq!(
+        db.query_row("SELECT message FROM manual_tasks WHERE id=1", [], |r| {
+            r.get::<_, String>(0)
+        })?,
+        "旧错误"
+    );
     Ok(())
 }

@@ -4,6 +4,20 @@ use crate::models::ImportResult;
 pub struct Client(reqwest::Client);
 
 impl Client {
+    pub async fn get_bytes(&self, url: &str) -> ImportResult<Vec<u8>> {
+        Ok(self
+            .0
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?
+            .bytes()
+            .await
+            .map_err(reqwest::Error::without_url)?
+            .to_vec())
+    }
+
     pub async fn get(&self, url: &str, user_agent: &str) -> ImportResult<String> {
         Ok(self
             .0
@@ -17,6 +31,34 @@ impl Client {
             .await
             .map_err(reqwest::Error::without_url)?)
     }
+}
+
+/// Stream a release attachment. Follow the hosting service's redirects but
+/// time out stalled reads, not the total transfer of a large package.
+pub async fn stream_get(
+    url: &str,
+    https_only: bool,
+    mut append: impl FnMut(&[u8]) -> ImportResult<()>,
+) -> ImportResult<()> {
+    let mut response = reqwest::Client::builder()
+        .https_only(https_only)
+        .read_timeout(std::time::Duration::from_secs(30))
+        .build()?
+        .get(url)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err("下载请求失败".into());
+    }
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(reqwest::Error::without_url)?
+    {
+        append(&chunk)?;
+    }
+    Ok(())
 }
 
 pub struct BoundedClient(reqwest::Client);

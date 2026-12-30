@@ -31,10 +31,31 @@ import {
 import {
   collectContent,
   type CollectionKind,
+  type CollectRequest,
   type AuthorProgress,
   type AuthorReport,
 } from '../api/collection';
-import CollectModal, { type CollectMode, type CollectSelection } from './CollectModal.vue';
+import { CommandResponseError } from '../api/response';
+import CollectModal, { type CollectOptions, type CollectSelection } from './CollectModal.vue';
+import { listFollows, type Platform } from '../api/accounts';
+import {
+  controlYoutube,
+  youtubeDetails,
+  youtubeHistory,
+  type YoutubeAction,
+  type YoutubeTask,
+  type YoutubeTaskDetails,
+} from '../api/youtube';
+import YoutubeTaskDetailsView from './YoutubeTaskDetails.vue';
+import YoutubeTaskRun from './YoutubeTaskRun.vue';
+import {
+  linkDisplayPlatform,
+  youtubeChannelAttempts,
+  youtubeRunTitle,
+  youtubeScheduleSummary,
+  youtubeTaskResult,
+  youtubeTaskStatusLabel,
+} from './youtubeView';
 import BrowserSettings from './BrowserSettings.vue';
 import MetricLog from './MetricLog.vue';
 import BatchAttempts from './BatchAttempts.vue';
@@ -87,6 +108,8 @@ const props = defineProps<{ active: boolean; singleRepair: boolean }>();
 const emit = defineEmits<{
   updated: [];
   postsChanged: [];
+  youtubeChanged: [];
+  youtubeCollected: [id: string, notice?: string];
   article: [id: string];
   collected: [id: string, content: CollectionKind, notice: string];
   badge: [text: string];
@@ -97,6 +120,185 @@ const modal = ref<InstanceType<typeof CollectModal>>();
 const mediaTask = ref<{ id: number; event?: BatchMediaProgress }>();
 const mediaMessage = ref('');
 const tab = ref<'current' | 'history' | 'settings'>('current');
+const platform = ref<Platform>('x');
+const platforms = { x: 'X', youtube: 'YouTube' } as const;
+const prototypeTasks = computed(
+  () => props.active && (platform.value === 'youtube' || tab.value === 'settings'),
+);
+const showingYoutubeCurrent = computed(
+  () => props.active && platform.value === 'youtube' && tab.value === 'current',
+);
+type YoutubeRequest = Extract<
+  CollectRequest,
+  { mode: 'youtubeChannels' | 'youtubeRetry' | 'link' }
+>;
+type YoutubeCollectResult = Extract<
+  Awaited<ReturnType<typeof collectContent>>,
+  { mode: 'youtube' }
+>;
+const youtubeRows = ref<YoutubeTask[]>();
+const youtubeRecords = computed(
+  () => youtubeRows.value?.filter(task => task.status !== 'running') ?? [],
+);
+const youtubeRunning = computed(() => {
+  const running = youtubeRows.value?.filter(task => task.status === 'running');
+  return running?.find(task => task.kind !== 'metrics') ?? running?.[0];
+});
+const youtubePending = computed(() => youtubeRecords.value.find(task => task.unresolved > 0));
+const youtubeSubmission = ref<{ title: string; url?: string; started: number }>();
+const youtubeControlPending = ref<YoutubeAction>();
+const youtubeBusy = computed(() => !!youtubeRunning.value || !!youtubeSubmission.value);
+const youtubeSelectedId = ref<number>();
+const youtubeSelected = computed(() =>
+  youtubeRows.value?.find(task => task.id === youtubeSelectedId.value),
+);
+const youtubeCompletedId = ref<number>();
+const youtubeCompleted = computed(() =>
+  youtubeRecords.value.find(task => task.id === youtubeCompletedId.value),
+);
+const youtubeResult = ref<YoutubeCollectResult>();
+const youtubeCompletedVideo = computed(() => {
+  const result = youtubeResult.value;
+  return result?.status === 'success' && result.taskId === youtubeCompletedId.value
+    ? result.videoId
+    : null;
+});
+const youtubeScheduleError = ref('');
+const youtubeReadError = ref('');
+const youtubeError = ref('');
+const youtubeChannels = ref<{ enabled: number; total: number }>();
+const youtubeConfigError = ref('');
+const youtubeProgressError = ref('');
+const youtubeHandles = ref(new Map<number, string>());
+const youtubeFocus = computed(() =>
+  showingYoutubeCurrent.value
+    ? (youtubeRunning.value ??
+      (youtubeSubmission.value ? undefined : (youtubeCompleted.value ?? youtubePending.value)))
+    : undefined,
+);
+const youtubeFocusDetails = ref<YoutubeTaskDetails>();
+const youtubeCurrentDetails = computed(() =>
+  youtubeFocusDetails.value?.task.id === youtubeFocus.value?.id
+    ? youtubeFocusDetails.value
+    : undefined,
+);
+const youtubeAttempts = computed(() => youtubeCurrentDetails.value?.attempts ?? []);
+const youtubePendingNames = computed(() =>
+  youtubeChannelAttempts(
+    youtubeAttempts.value.filter(
+      ({ result, resolved }) =>
+        !resolved && ['partial', 'failed', 'interrupted'].includes(result.status),
+    ),
+  ).map(({ target }) => {
+    const handle =
+      target.accountId === null ? undefined : youtubeHandles.value.get(target.accountId);
+    return handle ? `@${handle}` : target.name;
+  }),
+);
+watch(youtubeFocus, async (task, _, cleanup) => {
+  let stale = false;
+  cleanup(() => {
+    stale = true;
+  });
+  youtubeProgressError.value = '';
+  if (!task) return;
+  try {
+    const progress = await youtubeDetails(task.id);
+    if (!stale) youtubeFocusDetails.value = progress;
+  } catch (e) {
+    if (!stale) youtubeProgressError.value = `读取 YouTube 任务详情失败：${e}`;
+  }
+});
+
+async function controlYoutubeRun(action: YoutubeAction) {
+  const task = youtubeRunning.value;
+  if (!task || youtubeControlPending.value) return;
+  youtubeControlPending.value = action;
+  youtubeError.value = '';
+  try {
+    await controlYoutube(task.id, action);
+    await refreshYoutube();
+  } catch (e) {
+    youtubeError.value = String(e);
+  } finally {
+    youtubeControlPending.value = undefined;
+  }
+}
+let youtubeVersion = 0;
+let youtubeDirty = false;
+async function refreshYoutube() {
+  const version = ++youtubeVersion;
+  try {
+    const tasks = await youtubeHistory();
+    if (version !== youtubeVersion) return;
+    const previous = youtubeRows.value;
+    const latest = tasks.find(task => task.id === youtubeRunning.value?.id) ?? tasks[0];
+    if (previous && latest && latest.status !== 'running') {
+      const prior = previous.find(task => task.id === latest.id);
+      if (!prior || prior.status === 'running') {
+        youtubeDirty = true;
+        if (showingYoutubeCurrent.value) youtubeCompletedId.value = latest.id;
+      }
+    }
+    youtubeRows.value = tasks;
+    youtubeReadError.value = '';
+    if (youtubeDirty && !youtubeRunning.value) {
+      youtubeDirty = false;
+      emit('youtubeChanged');
+    }
+  } catch (e) {
+    if (version === youtubeVersion) youtubeReadError.value = `读取 YouTube 任务失败：${e}`;
+  }
+}
+
+async function runYoutube(request: YoutubeRequest) {
+  if (!connected.value) {
+    youtubeError.value = '无法接收采集进度，未发起任务。';
+    return;
+  }
+  if (
+    youtubeSubmission.value ||
+    (youtubeRunning.value && youtubeRunning.value.kind !== 'metrics')
+  ) {
+    youtubeError.value = '已有 YouTube 任务正在执行。';
+    return;
+  }
+  drawer.value?.close();
+  selectPlatform('youtube');
+  tab.value = 'current';
+  youtubeCompletedId.value = undefined;
+  youtubeResult.value = undefined;
+  youtubeError.value = '';
+  youtubeSubmission.value = {
+    title:
+      request.mode === 'youtubeRetry'
+        ? `重试 · 补采 #${request.taskId}`
+        : request.mode === 'link'
+          ? '手动 · 粘贴链接'
+          : '手动 · 按频道采集',
+    url: request.mode === 'link' ? request.url : undefined,
+    started: Date.now(),
+  };
+  try {
+    const result = await collectContent(request, () => {});
+    if (result.mode === 'youtube') {
+      youtubeResult.value = result;
+      if (showingYoutubeCurrent.value) youtubeCompletedId.value = result.taskId;
+      youtubeDirty = true;
+    } else if (result.mode === 'link') showCollectedLink(result);
+  } catch (e) {
+    youtubeError.value =
+      e instanceof CommandResponseError &&
+      request.mode === 'link' &&
+      !linkDisplayPlatform(request.url)
+        ? '请输入有效的 YouTube 视频链接。'
+        : String(e);
+  } finally {
+    await refreshYoutube();
+    youtubeSubmission.value = undefined;
+  }
+}
+
 const history = ref<BatchHistory>({ records: [], pending: [], prior: [], operations: [] });
 const postId = ref<number>();
 const posts = ref<PostTask[]>([]);
@@ -148,6 +350,8 @@ const scheduleSummary = computed(() => {
 });
 const scheduleError = ref('');
 const connected = ref(false);
+const connecting = ref(false);
+const connectionError = ref('');
 const error = ref('');
 const loadingError = ref('');
 const retryingArticles = ref(false);
@@ -200,9 +404,19 @@ const badge = computed(() => {
   if (round.value) return paused.value ? '已暂停' : '采集中';
   if (authorRun.value || linkRun.value) return '采集中';
   if (livePost.value) return '短文采集中';
-  if (scheduleError.value || postScheduleError.value) return '定时异常';
+  if (youtubeBusy.value)
+    return youtubeFocusDetails.value?.task.id === youtubeRunning.value?.id &&
+      youtubeFocusDetails.value?.run?.phase === 'paused'
+      ? '已暂停'
+      : '视频采集中';
+  if (scheduleError.value || postScheduleError.value || youtubeScheduleError.value)
+    return '定时异常';
   const n = history.value.pending.length;
-  return n ? `${n} 待处理` : latest.value?.state === 'interrupted' ? '已中断' : '';
+  if (n) return `${n} 待处理`;
+  if (youtubePending.value) return '视频待处理';
+  return latest.value?.state === 'interrupted' || youtubeRecords.value[0]?.status === 'interrupted'
+    ? '已中断'
+    : '';
 });
 watch(badge, value => emit('badge', value));
 
@@ -210,28 +424,54 @@ watch(
   () => props.active,
   active => {
     if (active) void refresh();
-    else completedRun.value = postCompletion.value = undefined;
+    else {
+      completedRun.value = postCompletion.value = undefined;
+      youtubeCompletedId.value = undefined;
+    }
   },
 );
 watch(tab, nextTab => {
-  if (nextTab === 'history') void refreshPosts();
-  if (nextTab !== 'current') completedRun.value = postCompletion.value = undefined;
+  if (nextTab === 'history') {
+    if (platform.value === 'x') void refreshPosts();
+    else void refreshYoutube();
+  }
+  if (nextTab !== 'current') {
+    completedRun.value = postCompletion.value = undefined;
+    youtubeCompletedId.value = undefined;
+  }
 });
 
 let generation = 0;
 async function refresh() {
   void refreshPosts();
+  void refreshYoutube();
   const version = ++generation;
   now.value = Date.now();
   loadingError.value = '';
   try {
-    const [result, accounts, config, browserConfig] = await Promise.allSettled([
+    const [result, accounts, config, browserConfig, follows] = await Promise.allSettled([
       batchHistory(),
       collectionAccounts(),
       collectionSettings(),
       browserSettings(),
+      listFollows(),
     ]);
     if (version !== generation) return;
+    const channels =
+      follows.status === 'fulfilled'
+        ? follows.value.filter(a => a.platform === 'youtube')
+        : undefined;
+    youtubeHandles.value = new Map(channels?.map(channel => [channel.id, channel.handle]));
+    youtubeChannels.value = channels && {
+      enabled: channels.filter(a => a.enabled).length,
+      total: channels.length,
+    };
+    youtubeConfigError.value =
+      config.status === 'rejected'
+        ? '无法读取定时配置：' + config.reason
+        : follows.status === 'rejected'
+          ? '无法读取频道名单：' + follows.reason
+          : '';
     if (accounts.status === 'fulfilled') roster.value = accounts.value;
     if (config.status === 'fulfilled') plan.value = config.value.plan;
     else plan.value = undefined;
@@ -247,18 +487,55 @@ async function refresh() {
   }
 }
 
-function openCollect(options?: { mode?: CollectMode; handle?: string }) {
+function selectPlatform(source: Platform) {
+  if (source === platform.value) return;
+  platform.value = source;
+  if (source === 'youtube') void refreshYoutube();
+  else {
+    youtubeCompletedId.value = undefined;
+    if (tab.value === 'history') void refreshPosts();
+  }
+}
+
+function openYoutubeSettings() {
+  selectPlatform('youtube');
+  tab.value = 'settings';
+  void refresh();
+}
+
+function openCollect(options?: CollectOptions) {
+  const source = options?.platform ?? (options && 'handle' in options ? 'x' : platform.value);
+  selectPlatform(source);
   tab.value = 'current';
   if (!connected.value) {
-    error.value = '无法接收采集进度，未发起任务。';
+    const message = '无法接收采集进度，未发起任务。';
+    if (source === 'youtube') youtubeError.value = message;
+    else error.value = message;
     return;
   }
-  void modal.value?.open(options);
+  if (source === 'youtube') {
+    modal.value?.open({
+      platform: 'youtube',
+      mode: options?.mode,
+      accountId: options?.platform === 'youtube' ? options.accountId : undefined,
+    });
+  } else {
+    modal.value?.open({
+      platform: 'x',
+      mode: options?.mode,
+      handle: options?.platform === 'youtube' ? undefined : options?.handle,
+    });
+  }
 }
-defineExpose({ refresh, openCollect });
+defineExpose({ refresh, openCollect, selectPlatform, openYoutubeSettings });
 
 function update(event: BatchEvent) {
   switch (event.type) {
+    case 'youtubechanged':
+      youtubeScheduleError.value = event.error ?? '';
+      youtubeDirty ||= !event.error;
+      void refreshYoutube();
+      break;
     case 'postschanged':
       postScheduleError.value = event.error ?? '';
       postsChanged = true;
@@ -332,25 +609,53 @@ function update(event: BatchEvent) {
   }
 }
 
+async function connect() {
+  if (connected.value || connecting.value) return;
+  connecting.value = true;
+  connectionError.value = '';
+  try {
+    await watchBatch(update);
+    connected.value = true;
+    // Cover tasks that started before the single shared channel was subscribed.
+    void refreshPosts();
+    void refreshYoutube();
+  } catch (e) {
+    connectionError.value = `无法接收采集进度：${e}`;
+  } finally {
+    connecting.value = false;
+  }
+}
+
 let timer: ReturnType<typeof setInterval>;
 onMounted(() => {
   timer = setInterval(() => {
     now.value = Date.now();
   }, 15000);
   void refresh();
-  watchBatch(update)
-    .then(() => {
-      connected.value = true;
-      // Cover a post run that started before the channel subscription.
-      void refreshPosts();
-    })
-    .catch(e => {
-      error.value = `无法接收采集进度：${e}`;
-    });
+  void connect();
 });
 onUnmounted(() => clearInterval(timer));
 
 const drawer = ref<HTMLDialogElement>();
+function inspectYoutube(task: YoutubeTask) {
+  youtubeSelectedId.value = task.id;
+  drawer.value?.showModal();
+}
+function retryYoutube(task: YoutubeTask) {
+  void runYoutube({ mode: 'youtubeRetry', taskId: task.id });
+}
+function openYoutubeVideo(id: string) {
+  drawer.value?.close();
+  const result = youtubeResult.value;
+  const notice =
+    result?.status === 'success' && result.videoId === id
+      ? result.existing
+        ? '视频已归档，未重复转写'
+        : '视频逐字稿已入库'
+      : undefined;
+  emit('youtubeCollected', id, notice);
+}
+
 function article(id: string) {
   drawer.value?.close();
   emit('article', id);
@@ -462,8 +767,27 @@ async function retryArticles(source?: number) {
   }
 }
 
+type LinkResult = Extract<Awaited<ReturnType<typeof collectContent>>, { mode: 'link' }>;
+function showCollectedLink(result: LinkResult) {
+  const label = result.content === 'Articles' ? '长文' : '短文';
+  let text = result.existing ? `素材库已有该${label}，已定位` : `${label}已入库`;
+  if (result.warnings.length) {
+    text += ` · ${result.warnings[0]}${result.warnings.length > 1 ? ` 等 ${result.warnings.length} 项` : ''}`;
+  }
+  emit('collected', result.id, result.content, text);
+}
+
 let collectSequence = 0;
 async function handleCollectSubmit({ request, name }: CollectSelection) {
+  if (
+    request.mode === 'youtubeChannels' ||
+    request.mode === 'youtubeRetry' ||
+    (request.mode === 'link' && (linkDisplayPlatform(request.url) ?? platform.value) === 'youtube')
+  ) {
+    await runYoutube(request);
+    return;
+  }
+  selectPlatform('x');
   if (!connected.value) {
     error.value = '无法接收采集进度，未发起任务。';
     return;
@@ -510,12 +834,13 @@ async function handleCollectSubmit({ request, name }: CollectSelection) {
       }
     });
     if (result.mode === 'link') {
-      const label = result.content === 'Articles' ? '长文' : '短文';
-      let text = result.existing ? `素材库已有该${label}，已定位` : `${label}已入库`;
-      if (result.warnings.length) {
-        text += ` · ${result.warnings[0]}${result.warnings.length > 1 ? ` 等 ${result.warnings.length} 项` : ''}`;
-      }
-      emit('collected', result.id, result.content, text);
+      showCollectedLink(result);
+      return;
+    }
+    if (result.mode === 'youtube') {
+      youtubeResult.value = result;
+      youtubeCompletedId.value = result.taskId;
+      youtubeDirty = true;
       return;
     }
     const errors: string[] = [];
@@ -571,39 +896,77 @@ async function control(action: BatchAction) {
 </script>
 
 <template>
-  <main>
-    <header>
-      <strong>采集任务 <span>/ X</span></strong>
+  <main :class="{ 'prototype-tasks': prototypeTasks }">
+    <header class="task-head">
+      <strong>采集任务</strong><span class="muted" aria-hidden="true">/</span>
+      <div class="sources" role="group" aria-label="切换采集平台">
+        <button
+          v-for="(label, source) in platforms"
+          :key="source"
+          type="button"
+          class="tab"
+          :class="{ on: platform === source }"
+          :aria-pressed="platform === source"
+          @click="selectPlatform(source)"
+        >
+          <svg
+            v-if="source === 'youtube'"
+            viewBox="0 0 28 20"
+            width="22"
+            height="16"
+            aria-hidden="true"
+          >
+            <rect width="28" height="20" rx="6" fill="#f03" />
+            <path fill="white" d="M11 5.5v9l8-4.5z" /></svg
+          >{{ label }}
+        </button>
+      </div>
     </header>
-    <div class="tabs" role="tablist" aria-label="采集任务视图">
+    <div class="task-tabs" role="group" aria-label="采集任务视图">
       <button
-        role="tab"
-        :aria-selected="tab === 'current'"
+        type="button"
+        class="tab"
+        :class="{ on: tab === 'current' }"
         :aria-pressed="tab === 'current'"
         @click="tab = 'current'"
       >
         当前任务
       </button>
       <button
-        role="tab"
-        :aria-selected="tab === 'history'"
+        type="button"
+        class="tab"
+        :class="{ on: tab === 'history' }"
         :aria-pressed="tab === 'history'"
         @click="tab = 'history'"
       >
         历史记录
       </button>
       <button
-        role="tab"
-        :aria-selected="tab === 'settings'"
+        type="button"
+        class="configure"
         :aria-pressed="tab === 'settings'"
         @click="tab = 'settings'"
       >
-        采集配置
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 7h4m6 0h8M3 17h8m6 0h4" />
+          <circle cx="10" cy="7" r="3" />
+          <circle cx="14" cy="17" r="3" /></svg
+        >采集配置
       </button>
     </div>
     <div
-      v-if="error || loadingError || scheduleError || paused || postScheduleError || postReadError"
-      class="alerts warn"
+      v-if="connectionError"
+      :class="prototypeTasks ? 'retry-banner' : 'alerts warn'"
+      role="alert"
+    >
+      {{ connectionError }} <button @click="connect">重新连接</button>
+    </div>
+    <div
+      v-if="
+        platform === 'x' &&
+        (error || loadingError || scheduleError || paused || postScheduleError || postReadError)
+      "
+      :class="prototypeTasks ? 'retry-banner' : 'alerts warn'"
       role="alert"
     >
       <div v-if="error">{{ error }}</div>
@@ -613,8 +976,29 @@ async function control(action: BatchAction) {
       <div v-if="postReadError">{{ postReadError }}</div>
       <div v-if="paused">{{ paused }}</div>
     </div>
+    <div
+      v-if="
+        platform === 'youtube' &&
+        (youtubeError ||
+          youtubeReadError ||
+          youtubeScheduleError ||
+          youtubeConfigError ||
+          youtubeProgressError)
+      "
+      class="retry-banner"
+      role="alert"
+    >
+      <div v-if="youtubeError">{{ youtubeError }}</div>
+      <div v-if="youtubeReadError">
+        {{ youtubeReadError }} <button @click="refreshYoutube">重试读取</button>
+      </div>
+      <div v-if="youtubeConfigError">{{ youtubeConfigError }}</div>
+      <div v-if="youtubeProgressError">{{ youtubeProgressError }}</div>
+      <div v-if="youtubeScheduleError">YouTube 定时采集异常：{{ youtubeScheduleError }}</div>
+    </div>
     <RepairStatus
       v-if="mediaTask"
+      v-show="platform === 'x'"
       :progress="mediaTask.event?.progress"
       :title="
         mediaTask.event
@@ -622,11 +1006,11 @@ async function control(action: BatchAction) {
           : `任务 #${mediaTask.id}`
       "
     />
-    <div v-else-if="mediaMessage" class="media-result" role="status">
+    <div v-else-if="platform === 'x' && mediaMessage" class="media-result" role="status">
       <span>{{ mediaMessage }}</span><button @click="mediaMessage = ''">关闭</button>
     </div>
     <HistoryList
-      v-show="tab === 'history'"
+      v-show="tab === 'history' && platform === 'x'"
       :records="records"
       :posts="postHistory"
       @post="inspectPost"
@@ -638,12 +1022,126 @@ async function control(action: BatchAction) {
       @operation="inspectOperation"
       @refresh="refresh"
     />
+    <HistoryList
+      :visible="tab === 'history' && platform === 'youtube'"
+      :youtube="youtubeRecords"
+      @youtube="inspectYoutube"
+      @refresh="refreshYoutube"
+    />
     <BrowserSettings
       v-show="tab === 'settings'"
       :active="props.active && tab === 'settings'"
+      :platform="platform"
+      :channels="youtubeChannels"
       @saved="refresh"
     />
-    <section v-if="tab === 'current'" class="current">
+    <section v-if="tab === 'current' && platform === 'youtube'" class="current">
+      <YoutubeTaskRun
+        v-if="youtubeBusy"
+        :task="youtubeRunning"
+        :details="youtubeRunning ? youtubeCurrentDetails : undefined"
+        :submitted="youtubeSubmission"
+        :action="youtubeControlPending"
+        :connected="connected"
+        @collect="openCollect()"
+        @control="controlYoutubeRun"
+      />
+      <div
+        v-else-if="youtubeCompleted"
+        class="status-card"
+        :class="{ done: youtubeCompleted.status === 'success' }"
+        role="status"
+      >
+        <div class="status-top">
+          <span class="pill" :class="youtubeCompleted.status === 'success' ? 'done' : 'paused'">
+            {{
+              youtubeCompleted.status === 'success'
+                ? '✓ 本轮已完成'
+                : youtubeCompleted.stopped
+                  ? '本轮已终止'
+                  : youtubeTaskStatusLabel(youtubeCompleted)
+            }}
+          </span>
+          <strong
+            >{{ triggerName[youtubeCompleted.trigger] }} ·
+            {{ youtubeRunTitle(youtubeCompleted, youtubeAttempts) }}</strong
+          >
+          <span class="status-meta">已归入历史记录</span>
+          <div class="status-actions row">
+            <button v-if="youtubeCompletedVideo" @click="openYoutubeVideo(youtubeCompletedVideo)">
+              查看素材
+            </button>
+            <button class="primary" :disabled="!connected" @click="openCollect()">
+              ＋ 发起采集
+            </button>
+            <button @click="tab = 'history'">在历史记录查看</button>
+            <button @click="youtubeCompletedId = undefined">返回空闲</button>
+          </div>
+        </div>
+        <p style="margin-top: 10px">
+          <template v-if="youtubeCompletedVideo">{{
+            youtubeResult?.existing ? '已归档，未重复转写。' : '已归档 1 条逐字稿。'
+          }}</template>
+          <template
+            v-else-if="
+              youtubeCompleted.kind === 'channels' && youtubeCompleted.status === 'success'
+            "
+            >{{
+              youtubeCompleted.added
+                ? `已归档 ${youtubeCompleted.added} 条逐字稿。`
+                : '检查完成，没有新视频。'
+            }}</template
+          >
+          <template v-else-if="youtubeCompleted.kind === 'metrics' && youtubeAttempts.length"
+            >互动更新 · 成功
+            {{ youtubeAttempts.filter(item => item.result.status === 'success').length }} · 失败
+            {{ youtubeAttempts.filter(item => item.result.status === 'failed').length }}</template
+          >
+          <template v-else>{{ youtubeTaskResult(youtubeCompleted) }}</template>
+          <span v-if="youtubeCompleted.error && !youtubeCompleted.stopped" class="warn">
+            · {{ youtubeCompleted.error }}</span
+          >
+        </p>
+      </div>
+      <template v-else>
+        <div v-if="youtubePending" class="retry-banner">
+          <span v-if="youtubePending.kind === 'channels'">
+            上次有 <strong>{{ youtubePending.unresolved }} 个</strong> 频道未采集成功<template
+              v-if="youtubePendingNames.length"
+              >（{{ youtubePendingNames.join('、') }}）</template
+            >
+          </span>
+          <span v-else
+            >上次有 <strong>{{ youtubePending.unresolved }} 个</strong> 视频未采集成功</span
+          >
+          <button :disabled="!connected" @click="retryYoutube(youtubePending)">
+            重试失败任务（{{ youtubePending.unresolved }}）
+          </button>
+        </div>
+        <div class="idle">
+          <div class="idle-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 7v5l3 2" />
+            </svg>
+          </div>
+          <h2>当前没有正在运行的采集任务</h2>
+          <p>已完成的任务和逐频道明细，统一在「历史记录」中查看。</p>
+          <div class="idle-actions">
+            <button class="primary" :disabled="!connected" @click="openCollect()">
+              ＋ 发起采集
+            </button>
+            <button @click="tab = 'history'">查看历史记录</button>
+          </div>
+          <div class="idle-foot">
+            <template v-if="youtubeChannels"
+              >已启用 {{ youtubeChannels.enabled }} 个频道 · </template
+            >{{ youtubeScheduleSummary(plan?.youtube) }}
+          </div>
+        </div>
+      </template>
+    </section>
+    <section v-if="tab === 'current' && platform === 'x'" class="current">
       <div v-if="livePost" class="status-card" role="status">
         <div class="status-top">
           <span class="pill running"><i class="dot" aria-hidden="true" />采集中</span>
@@ -974,20 +1472,32 @@ async function control(action: BatchAction) {
       </template>
     </section>
 
-    <CollectModal
-      ref="modal"
-      :articles-busy="articleActionsDisabled"
-      :posts-busy="!!livePost"
-      @submit="handleCollectSubmit"
-    />
+    <Teleport to="body">
+      <CollectModal
+        ref="modal"
+        :articles-busy="articleActionsDisabled"
+        :posts-busy="!!livePost"
+        :youtube-busy="youtubeBusy"
+        @submit="handleCollectSubmit"
+      />
+    </Teleport>
 
     <dialog
       ref="drawer"
-      class="detail-drawer"
-      aria-label="任务详情"
-      @close="selected = operation = postId = undefined"
+      :class="youtubeSelectedId !== undefined ? 'drawer' : 'detail-drawer'"
+      :aria-label="youtubeSelectedId === undefined ? '任务详情' : undefined"
+      :aria-labelledby="youtubeSelectedId !== undefined ? 'modal-title' : undefined"
+      @close="selected = operation = postId = youtubeSelectedId = undefined"
     >
-      <div v-if="selectedPost" class="drawer-content">
+      <YoutubeTaskDetailsView
+        v-if="youtubeSelected"
+        :task="youtubeSelected"
+        :busy="youtubeBusy || !connected"
+        @close="drawer?.close()"
+        @retry="retryYoutube"
+        @video="openYoutubeVideo"
+      />
+      <div v-else-if="selectedPost" class="drawer-content">
         <header>
           <strong>任务详情 · 采集短文 #{{ selectedPost.id }}</strong>
           <button autofocus @click="drawer?.close()">关闭</button>
@@ -1133,6 +1643,125 @@ async function control(action: BatchAction) {
 </template>
 
 <style scoped>
+main:not(.prototype-tasks) .task-head {
+  min-height: 52px;
+  padding: 0 16px;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+main:not(.prototype-tasks) .task-head strong {
+  font-size: inherit;
+  white-space: nowrap;
+}
+main:not(.prototype-tasks) .task-head .muted {
+  color: var(--muted);
+  font-size: 12px;
+}
+main:not(.prototype-tasks) .sources {
+  display: flex;
+  gap: 2px;
+  background: #f1f4f8;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px;
+}
+main:not(.prototype-tasks) .sources .tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  min-width: 44px;
+  gap: 6px;
+  padding: 2px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: #536479;
+  font-size: 13px;
+  font-weight: 500;
+}
+main:not(.prototype-tasks) .sources .tab:hover:not(.on) {
+  background: #eef4fb;
+}
+main:not(.prototype-tasks) .sources .tab.on {
+  background: white;
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px #16325a22;
+}
+main:not(.prototype-tasks) .sources svg {
+  width: 18px;
+  height: 13px;
+  stroke: none;
+}
+main:not(.prototype-tasks) .task-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 var(--page-gutter);
+  border-bottom: 1px solid var(--line);
+}
+main:not(.prototype-tasks) .task-tabs button {
+  min-height: 30px;
+  border: 0;
+  padding: 12px 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+main:not(.prototype-tasks) .task-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+main:not(.prototype-tasks) .task-tabs button[aria-pressed='true'] {
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+  font-weight: 600;
+}
+main:not(.prototype-tasks) .task-tabs button.configure {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 5px;
+  color: var(--accent);
+  font-weight: 500;
+}
+main:not(.prototype-tasks) .task-tabs button.configure:hover {
+  background: #f5f7fa;
+}
+main:not(.prototype-tasks) .configure svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+@media (max-width: 760px) {
+  main:not(.prototype-tasks) .sources .tab {
+    min-width: 42px;
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 510px) {
+  main:not(.prototype-tasks) .task-head {
+    font-size: 13px;
+  }
+  main:not(.prototype-tasks) .task-tabs {
+    gap: 11px;
+    padding-inline: 10px;
+  }
+  main:not(.prototype-tasks) .task-tabs button.configure {
+    padding-inline: 0;
+  }
+}
 .article {
   padding: 0;
   color: var(--accent);
@@ -1140,33 +1769,14 @@ async function control(action: BatchAction) {
   white-space: normal;
   text-align: left;
 }
-.tabs {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 0 var(--page-gutter);
-  border-bottom: 1px solid var(--line);
-}
-.tabs button {
-  border: 0;
-  padding: 12px 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-}
-.tabs button[aria-pressed='true'] {
-  color: var(--accent);
-  box-shadow: inset 0 -2px var(--accent);
-  font-weight: 600;
-}
-.current {
+main:not(.prototype-tasks) .current {
   min-height: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: auto;
 }
-.retry-banner {
+main:not(.prototype-tasks) .retry-banner {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1177,11 +1787,11 @@ async function control(action: BatchAction) {
   color: #94601e;
   font-size: 12px;
 }
-.retry-banner button {
+main:not(.prototype-tasks) .retry-banner button {
   height: 30px;
   flex-shrink: 0;
 }
-.idle {
+main:not(.prototype-tasks) .idle {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -1190,7 +1800,7 @@ async function control(action: BatchAction) {
   text-align: center;
   padding: 48px var(--page-gutter);
 }
-.idle-icon {
+main:not(.prototype-tasks) .idle-icon {
   width: 44px;
   height: 44px;
   border-radius: 12px;
@@ -1200,73 +1810,73 @@ async function control(action: BatchAction) {
   place-items: center;
   margin-bottom: 14px;
 }
-.idle-icon svg {
+main:not(.prototype-tasks) .idle-icon svg {
   width: 22px;
 }
-.idle h2 {
+main:not(.prototype-tasks) .idle h2 {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
 }
-.idle p {
+main:not(.prototype-tasks) .idle p {
   margin: 6px 0 18px;
   font-size: 12px;
   color: var(--muted);
 }
-.idle-actions {
+main:not(.prototype-tasks) .idle-actions {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.idle-actions button {
+main:not(.prototype-tasks) .idle-actions button {
   height: 32px;
 }
-.idle-foot {
+main:not(.prototype-tasks) .idle-foot {
   margin-top: 22px;
   font-size: 12px;
   color: var(--muted);
 }
-.status-card {
+main:not(.prototype-tasks) .status-card {
   padding: 14px var(--page-gutter);
   border-bottom: 1px solid var(--line);
   background: #f8fafd;
   flex-shrink: 0;
 }
-.status-card.done {
+main:not(.prototype-tasks) .status-card.done {
   background: #f5fbf7;
 }
-.status-top {
+main:not(.prototype-tasks) .status-top {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.status-top strong {
+main:not(.prototype-tasks) .status-top strong {
   font-size: 13px;
   color: var(--text);
 }
-.status-meta {
+main:not(.prototype-tasks) .status-meta {
   font-size: 12px;
   color: var(--muted);
 }
-.status-actions {
+main:not(.prototype-tasks) .status-actions {
   margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.status-actions button {
+main:not(.prototype-tasks) .status-actions button {
   height: 30px;
 }
-.danger-ghost {
+main:not(.prototype-tasks) .danger-ghost {
   color: #ad3526;
   border-color: #e4b7ae;
 }
-.danger-ghost:hover {
+main:not(.prototype-tasks) .danger-ghost:hover {
   background: #fdf2f0;
 }
-.pill {
+main:not(.prototype-tasks) .pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -1275,44 +1885,44 @@ async function control(action: BatchAction) {
   font-size: 11px;
   font-weight: 600;
 }
-.pill.running {
+main:not(.prototype-tasks) .pill.running {
   background: #dfe9f6;
   color: var(--accent);
 }
-.pill.paused {
+main:not(.prototype-tasks) .pill.paused {
   background: #fff0d7;
   color: #935709;
 }
-.pill.done {
+main:not(.prototype-tasks) .pill.done {
   background: #e7f6ee;
   color: #166a45;
 }
-.dot {
+main:not(.prototype-tasks) .dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
-.progress-wrap {
+main:not(.prototype-tasks) .progress-wrap {
   margin-top: 10px;
 }
-.progress-track {
+main:not(.prototype-tasks) .progress-track {
   width: 100%;
   height: 6px;
   border-radius: 99px;
   background: #dce5f0;
   overflow: hidden;
 }
-.progress-fill {
+main:not(.prototype-tasks) .progress-fill {
   height: 100%;
   border-radius: 99px;
   background: var(--accent);
   transition: width 0.25s ease;
 }
-.progress-fill.done {
+main:not(.prototype-tasks) .progress-fill.done {
   background: #16744c;
 }
-.progress-fill.indeterminate {
+main:not(.prototype-tasks) .progress-fill.indeterminate {
   width: 100%;
   background: linear-gradient(90deg, #d4e1ef 30%, #204f83 50%, #d4e1ef 70%) 0 0 / 200% 100%;
   animation: pulse-bar 1.5s linear infinite;
@@ -1322,7 +1932,7 @@ async function control(action: BatchAction) {
     background-position: -200% 0;
   }
 }
-.progress-info {
+main:not(.prototype-tasks) .progress-info {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1332,17 +1942,17 @@ async function control(action: BatchAction) {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.progress-info strong {
+main:not(.prototype-tasks) .progress-info strong {
   color: var(--text);
 }
-.author-report {
+main:not(.prototype-tasks) .author-report {
   margin-top: 10px;
   font-size: 12px;
   line-height: 1.8;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.author-report strong {
+main:not(.prototype-tasks) .author-report strong {
   color: var(--text);
 }
 .summary,

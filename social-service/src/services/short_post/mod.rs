@@ -20,7 +20,7 @@ pub(super) use batch::{
     Prepared,
 };
 pub use batch::{details, history, recover};
-pub use library::{list_posts, read_media};
+pub use library::{list_posts, read_media, set_favorite};
 
 pub struct ShortPostService {
     data_dir: PathBuf,

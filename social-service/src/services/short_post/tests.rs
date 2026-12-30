@@ -94,3 +94,47 @@ async fn checks_follow_and_allows_replacing_the_source() -> ImportResult<()> {
     assert_eq!(requests.lock().unwrap().len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn set_favorite_changes_only_the_selected_top_level_post() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    crate::services::account::follow(data, "https://x.com/Example", "", "")?;
+    let post = |id: &str, quote: Option<Box<ShortPost>>| ShortPost {
+        id: id.into(),
+        url: format!("https://x.com/Example/status/{id}"),
+        text: format!("正文 {id}"),
+        published_ms: 1_000,
+        author: PostAuthor {
+            handle: "Example".into(),
+            name: "示例".into(),
+            url: None,
+        },
+        media: vec![],
+        metrics: PostMetrics::default(),
+        replying_to: None,
+        quote,
+        reposted_by: None,
+    };
+    let quoted = post("13", None);
+    let root = post("12", Some(Box::new(quoted.clone())));
+    archive_link(data, "example", Box::new(root.clone()), || {}).await?;
+    assert!(set_favorite(data, "13", true).is_err());
+    set_favorite(data, "12", true)?;
+    set_favorite(data, "12", true)?;
+    archive_link(data, "example", Box::new(root), || {}).await?;
+    archive_link(data, "example", Box::new(quoted), || {}).await?;
+    let posts = list_posts(data)?;
+    assert_eq!(posts.iter().filter(|post| post.favorite).count(), 1);
+    assert_eq!(posts[0].post.id, "12");
+    assert_eq!(posts[0].post.quote.as_ref().unwrap().id, "13");
+    assert!(posts[0].favorite);
+    assert!(!posts[1].favorite);
+    set_favorite(data, "12", false)?;
+    set_favorite(data, "12", false)?;
+    let posts = list_posts(data)?;
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|post| !post.favorite));
+    assert_eq!(posts[0].post.quote.as_ref().unwrap().text, "正文 13");
+    Ok(())
+}

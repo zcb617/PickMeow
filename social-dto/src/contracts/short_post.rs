@@ -1,4 +1,4 @@
-//! Read-only X short-post task history and library projections.
+//! X short-post task history and library projections.
 use super::JsInteger;
 use crate::models::{
     batch::TaskStatus,
@@ -92,6 +92,7 @@ impl TryFrom<AuthorRecord> for PostAuthorRecordDto {
 pub struct ShortPostDto {
     id: String,
     published_ms: JsInteger,
+    favorite: bool,
     content: ShortPostContent,
     quotes: Vec<ShortPostContent>,
     reposters: Vec<ShortPostAuthor>,
@@ -191,6 +192,7 @@ impl TryFrom<ArchivedShortPost> for ShortPostDto {
         Ok(Self {
             id,
             published_ms,
+            favorite: archived.favorite,
             content,
             quotes,
             reposters: archived.reposters.into_iter().map(Into::into).collect(),

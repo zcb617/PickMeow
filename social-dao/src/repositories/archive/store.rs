@@ -254,7 +254,9 @@ fn article_save_waits_for_a_concurrent_post_writer() -> ImportResult<()> {
     let dir = tempfile::tempdir()?;
     let mut article_db = crate::db::open(dir.path())?;
     let post_db = crate::db::open(dir.path())?;
-    post_db.execute_batch("BEGIN IMMEDIATE; INSERT INTO short_posts VALUES ('1','{}');")?;
+    post_db.execute_batch(
+        "BEGIN IMMEDIATE; INSERT INTO short_posts(post_id,payload) VALUES ('1','{}');",
+    )?;
     let writer = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         post_db.execute_batch("COMMIT;")

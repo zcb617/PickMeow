@@ -19,6 +19,8 @@ const required = new Set([
   'collection and library wrappers keep channels, nullable cancellation and exact keys',
   'library view displays and sorts lossless metrics and relevance ranks',
   'image API accepts only raw ArrayBuffer and propagates rejection',
+  'YouTube wrappers preserve nullable channel IDs, task keys and raw covers',
+  'favorite wrappers send exact local commands and preserve zero and business rejection',
   'task presentation distinguishes discovery, overall status and skipped operations',
   'all generated commands and consumers pass without a fixed command count',
   'even a single unused legacy registration blocks acceptance, including on an incomplete scan',

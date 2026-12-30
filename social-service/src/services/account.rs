@@ -9,7 +9,7 @@ use crate::{
 };
 use percent_encoding::percent_decode_str;
 use pinyin::ToPinyin;
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 use url::Url;
 
 fn nickname_syllables(name: &str) -> Vec<String> {
@@ -54,10 +54,6 @@ pub fn parse_profile(input: &str) -> ImportResult<Profile> {
     })
 }
 
-fn supported(platform: Platform) -> bool {
-    platform == Platform::X
-}
-
 pub fn list(data: &Path) -> ImportResult<Vec<Follow>> {
     Accounts::open(data)?.list()
 }
@@ -77,6 +73,16 @@ fn validate(name: &str, notes: &str) -> ImportResult<()> {
 }
 
 pub fn follow(data: &Path, url: &str, name: &str, notes: &str) -> ImportResult<i64> {
+    follow_with_youtube(data, url, name, notes, None)
+}
+
+pub fn follow_with_youtube(
+    data: &Path,
+    url: &str,
+    name: &str,
+    notes: &str,
+    youtube_enabled: Option<bool>,
+) -> ImportResult<i64> {
     let profile = parse_profile(url)?;
     let name = if name.trim().is_empty() {
         &profile.handle
@@ -84,7 +90,31 @@ pub fn follow(data: &Path, url: &str, name: &str, notes: &str) -> ImportResult<i
         name.trim()
     };
     validate(name, notes.trim())?;
-    Accounts::open(data)?.follow(&profile, name, notes.trim(), supported(profile.platform))
+    let enabled = match profile.platform {
+        Platform::X => true,
+        Platform::Youtube => youtube_enabled.unwrap_or(false),
+    };
+    Accounts::open(data)?
+        .follow(&profile, name, notes.trim(), enabled)?
+        .ok_or_else(|| match profile.platform {
+            Platform::X => "已关注该平台账号，请直接编辑".into(),
+            Platform::Youtube => "已关注该频道，请直接编辑。".into(),
+        })
+}
+
+pub async fn refresh_youtube_profile(data: &Path, id: i64) -> ImportResult<()> {
+    let account = Accounts::open(data)?.get(id)?;
+    if !youtube_channel(&account) {
+        return Err("只能刷新已关注的 YouTube 频道".into());
+    }
+    let (_, url) = youtube::profile(&format!("@{}", account.profile.handle))?;
+    let (channel_id, name, avatar) = youtube::channel_profile(&url).await?;
+    validate(&name, "")?;
+    Accounts::open(data)?.save_youtube_profile(id, &channel_id, &name, avatar.as_deref())
+}
+
+pub fn youtube_avatars(data: &Path) -> ImportResult<std::collections::BTreeMap<String, String>> {
+    Accounts::open(data)?.youtube_avatars()
 }
 
 pub fn edit(data: &Path, id: i64, name: &str, notes: &str) -> ImportResult<()> {
@@ -97,11 +127,7 @@ pub fn unfollow(data: &Path, id: i64) -> ImportResult<()> {
 }
 
 pub fn set_collection_enabled(data: &Path, id: i64, enabled: bool) -> ImportResult<()> {
-    let repo = Accounts::open(data)?;
-    if !supported(repo.get(id)?.profile.platform) {
-        return Err("该平台尚未接入采集".into());
-    }
-    repo.set_state(id, true, enabled)
+    Accounts::open(data)?.set_state(id, true, enabled)
 }
 
 pub fn open_profile(data: &Path, id: i64) -> ImportResult<()> {
@@ -115,7 +141,7 @@ pub fn open_profile(data: &Path, id: i64) -> ImportResult<()> {
 }
 
 fn collectable(account: &Follow) -> bool {
-    supported(account.profile.platform) && account.enabled
+    account.profile.platform == Platform::X && account.enabled
 }
 
 pub fn accounts(data: &Path) -> ImportResult<Vec<Account>> {
@@ -151,6 +177,68 @@ pub(super) fn require_collectable_handles(
         .iter()
         .map(|handle| Ok(require_collectable(data, handle)?.profile.handle))
         .collect()
+}
+
+fn youtube_channel(account: &Follow) -> bool {
+    account.profile.platform == Platform::Youtube
+}
+
+pub(super) fn all_youtube_channels(data: &Path) -> ImportResult<Vec<Follow>> {
+    Ok(list(data)?.into_iter().filter(youtube_channel).collect())
+}
+
+pub(super) fn youtube_channels(data: &Path, ids: Option<&[i64]>) -> ImportResult<Vec<Follow>> {
+    let channels = match ids {
+        None => all_youtube_channels(data)?,
+        Some(ids) => {
+            let repo = Accounts::open(data)?;
+            let mut seen = HashSet::new();
+            ids.iter()
+                .filter(|&&id| seen.insert(id))
+                .map(|&id| {
+                    let channel = repo.get(id)?;
+                    if !youtube_channel(&channel) {
+                        return Err("只能选择已关注的 YouTube 频道".into());
+                    }
+                    Ok(channel)
+                })
+                .collect::<ImportResult<Vec<_>>>()?
+        }
+    };
+    if channels.is_empty() {
+        return Err("请至少选择一个已关注的 YouTube 频道".into());
+    }
+    Ok(channels)
+}
+
+pub(super) fn youtube_channel_active(
+    data: &Path,
+    channel: &Follow,
+    scheduled: bool,
+) -> ImportResult<bool> {
+    Ok(Accounts::open(data)?
+        .find(Platform::Youtube, &channel.profile.handle)?
+        .is_some_and(|current| current.id == channel.id && (!scheduled || current.enabled)))
+}
+
+pub(super) fn scheduled_youtube_channels(data: &Path, slot_ms: i64) -> ImportResult<Vec<Follow>> {
+    Accounts::open(data)?.youtube_scheduled(slot_ms)
+}
+
+pub(super) fn youtube_channel_id(data: &Path, id: i64) -> ImportResult<Option<String>> {
+    Accounts::open(data)?.youtube_channel_id(id)
+}
+
+pub(super) fn youtube_archive_id(data: &Path, id: i64) -> ImportResult<Option<String>> {
+    let followed = Accounts::open(data)?.get(id)?;
+    if !youtube_channel(&followed) {
+        return Err("只能选择已关注的 YouTube 频道".into());
+    }
+    Ok(followed.youtube_archive_id)
+}
+
+pub(super) fn bind_youtube_channel(data: &Path, id: i64, channel_id: &str) -> ImportResult<()> {
+    Accounts::open(data)?.bind_youtube_channel(id, channel_id)
 }
 
 #[cfg(test)]

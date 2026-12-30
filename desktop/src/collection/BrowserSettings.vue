@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import ScheduleSettings from './ScheduleSettings.vue';
+import DailyScheduleSettings, {
+  guardScheduleEditor,
+  type ScheduleEditor,
+} from './DailyScheduleSettings.vue';
+import type { Platform } from '../api/accounts';
 import {
   collectionSettings,
   saveCollectionSettings,
@@ -8,17 +13,30 @@ import {
   type CollectionSettings,
 } from '../api/browser';
 
-const props = defineProps<{ active: boolean }>();
+const props = defineProps<{
+  active: boolean;
+  platform: Platform;
+  channels?: { enabled: number; total: number };
+}>();
 const emit = defineEmits<{ saved: [] }>();
 const scopeLabels = { Articles: '长文', post: '短文' } as const;
 const saved = ref<CollectionSettings>();
 const draft = ref<CollectionSettings>();
 const pending = ref<'load' | 'test' | 'save' | null>(null);
-const editing = ref(false);
-const scheduleKey = ref(0);
-const error = ref('');
+const editor = ref<ScheduleEditor>();
+const scroll = ref<HTMLDivElement>();
+const browserSection = ref<HTMLElement>();
+const xSection = ref<HTMLElement>();
+const youtubeSection = ref<HTMLElement>();
+const sections = { browser: browserSection, x: xSection, youtube: youtubeSection };
+const error = ref<{ text: string; detail?: string }>();
 const version = ref('');
-const feedback = ref('');
+const feedback = ref<'initial' | 'modified' | 'saved'>('initial');
+const feedbackText = {
+  initial: '修改后统一保存',
+  modified: '有未保存的修改',
+  saved: '配置已保存并生效',
+};
 
 function cloneSettings(data: CollectionSettings): CollectionSettings {
   return {
@@ -28,41 +46,84 @@ function cloneSettings(data: CollectionSettings): CollectionSettings {
       times: [...data.plan.times],
       scope: [...data.plan.scope],
       post: { ...data.plan.post },
+      youtube: { ...data.plan.youtube, times: [...data.plan.youtube.times] },
     },
   };
 }
 
+const youtubeDaily = computed({
+  get: () => ({
+    enabled: draft.value?.plan.youtube.enabled ?? false,
+    times: draft.value?.plan.youtube.times ?? [],
+  }),
+  set: value => {
+    if (!draft.value) return;
+    draft.value.plan.youtube = { ...draft.value.plan.youtube, ...value };
+  },
+});
+
 function clearResult() {
-  error.value = '';
+  error.value = undefined;
   version.value = '';
-  feedback.value = '';
+}
+
+function modified() {
+  clearResult();
+  feedback.value = 'modified';
+}
+
+async function locate(section: keyof typeof sections = props.platform) {
+  await nextTick();
+  const box = scroll.value;
+  const target = sections[section].value;
+  if (props.active && box && target) {
+    box.scrollTop += target.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  }
 }
 
 function discard() {
   if (!saved.value || pending.value === 'save') return;
   draft.value = cloneSettings(saved.value);
-  editing.value = false;
-  scheduleKey.value += 1;
+  editor.value = undefined;
   clearResult();
+  feedback.value = 'initial';
 }
+
+function cancelEditor(event: KeyboardEvent) {
+  if (
+    event.key === 'Escape' &&
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    props.active &&
+    editor.value &&
+    !document.querySelector('dialog[open]')
+  ) {
+    event.preventDefault();
+    editor.value = undefined;
+  }
+}
+
+onMounted(() => window.addEventListener('keydown', cancelEditor));
+onUnmounted(() => window.removeEventListener('keydown', cancelEditor));
 
 let loadVersion = 0;
 async function load() {
   const token = ++loadVersion;
   pending.value = 'load';
-  editing.value = false;
-  scheduleKey.value += 1;
+  editor.value = undefined;
   clearResult();
+  feedback.value = 'initial';
   try {
     const data = await collectionSettings();
     if (token !== loadVersion) return;
     saved.value = cloneSettings(data);
     draft.value = cloneSettings(data);
+    void locate();
   } catch (e) {
     if (token !== loadVersion) return;
     saved.value = undefined;
     draft.value = undefined;
-    error.value = `无法读取采集配置：${e}`;
+    error.value = { text: `无法读取采集配置：${e}` };
   } finally {
     if (token === loadVersion) pending.value = null;
   }
@@ -76,25 +137,61 @@ watch(
   { immediate: true },
 );
 
-async function run(action: 'save' | 'test') {
-  if (!draft.value || pending.value) return;
-  if (action === 'save' && editing.value) {
-    error.value = '请先确认或取消正在编辑的时间。';
+watch(
+  () => props.platform,
+  () => {
+    if (pending.value !== 'load') void locate();
+  },
+);
+
+function showSaveError(detail: string) {
+  const timeRequired = '启用定时采集需至少添加一个时间';
+  if (detail.startsWith('日常浏览器：') || detail.startsWith('Docker 浏览器：')) {
+    error.value = { text: '请检查浏览器地址', detail };
+    void locate('browser');
+  } else if (detail === timeRequired) {
+    error.value = { text: '请添加长文采集时间', detail };
+    void locate('x');
+  } else if (detail === `YouTube：${timeRequired}`) {
+    error.value = { text: '请添加视频采集时间', detail };
+    void locate('youtube');
+  } else {
+    error.value = { text: detail };
+  }
+}
+
+async function save(event: SubmitEvent) {
+  if (!draft.value || pending.value || guardScheduleEditor(editor)) return;
+  const interval = (event.currentTarget as HTMLFormElement).elements.namedItem('post-interval');
+  if (interval instanceof HTMLInputElement && !interval.validity.valid) {
+    error.value = { text: '短文间隔须为正整数' };
+    void locate('x');
     return;
   }
-  pending.value = action;
+  pending.value = 'save';
   clearResult();
   try {
-    if (action === 'test') {
-      version.value = await testBrowser(draft.value.settings);
-    } else {
-      await saveCollectionSettings(draft.value);
-      saved.value = cloneSettings(draft.value);
-      feedback.value = '配置已保存并生效';
-      emit('saved');
-    }
+    await saveCollectionSettings(draft.value);
+    saved.value = cloneSettings(draft.value);
+    feedback.value = 'saved';
+    emit('saved');
   } catch (e) {
-    error.value = String(e);
+    showSaveError(String(e));
+  } finally {
+    pending.value = null;
+  }
+}
+
+async function test() {
+  if (!draft.value || pending.value) return;
+  const settings = draft.value.settings;
+  pending.value = 'test';
+  clearResult();
+  try {
+    const result = await testBrowser(settings);
+    if (draft.value?.settings === settings) version.value = result;
+  } catch (e) {
+    if (draft.value?.settings === settings) error.value = { text: String(e) };
   } finally {
     pending.value = null;
   }
@@ -102,13 +199,20 @@ async function run(action: 'save' | 'test') {
 </script>
 
 <template>
-  <form class="settings-panel" @submit.prevent="run('save')">
-    <div class="scroll">
-      <div v-if="draft">
-        <fieldset :disabled="!!pending" @input="clearResult" @change="clearResult">
+  <form class="settings-panel" novalidate @submit.prevent="save">
+    <div
+      id="settings-content"
+      ref="scroll"
+      class="scroll config-body"
+      tabindex="0"
+      aria-label="全部采集配置"
+      @change="modified"
+    >
+      <template v-if="draft">
+        <section id="section-browser" ref="browserSection" class="section">
           <div class="row">
             <h2>浏览器连接</h2>
-            <button type="button" @click="run('test')">测试连接</button>
+            <button type="button" class="push" :disabled="!!pending" @click="test">测试连接</button>
           </div>
           <div class="profile" :class="{ active: draft.settings.active === 'local' }">
             <label
@@ -117,15 +221,21 @@ async function run(action: 'save' | 'test') {
                 type="radio"
                 name="browser"
                 value="local"
+                :disabled="!!pending"
               />日常浏览器</label
             >
             <input
               v-model.trim="draft.settings.localUrl"
-              aria-label="日常浏览器 CDP 地址"
+              type="url"
+              aria-label="日常浏览器地址"
               placeholder="http://127.0.0.1:9222"
               spellcheck="false"
               autocomplete="off"
-              @input="draft.settings.active = 'local'"
+              :disabled="!!pending"
+              @input="
+                draft.settings.active = 'local';
+                modified();
+              "
             />
           </div>
           <div class="profile" :class="{ active: draft.settings.active === 'docker' }">
@@ -135,19 +245,25 @@ async function run(action: 'save' | 'test') {
                 type="radio"
                 name="browser"
                 value="docker"
-              />Docker 浏览器</label
+                :disabled="!!pending"
+              />Docker浏览器</label
             >
             <input
               v-model.trim="draft.settings.dockerUrl"
-              aria-label="Docker 浏览器 CDP 地址"
+              type="url"
+              aria-label="Docker浏览器地址"
               placeholder="http://127.0.0.1:9223"
               spellcheck="false"
               autocomplete="off"
-              @input="draft.settings.active = 'docker'"
+              :disabled="!!pending"
+              @input="
+                draft.settings.active = 'docker';
+                modified();
+              "
             />
           </div>
           <p aria-live="polite">
-            <span v-if="version" class="success"
+            <span v-if="version" class="ok"
               >{{ draft.settings.active === 'docker' ? 'Docker' : '日常' }} 浏览器 CDP 可用 ·
               {{ version }}</span
             >
@@ -158,170 +274,104 @@ async function run(action: 'save' | 'test') {
             >
             <span v-else>两套地址分别保留，仅支持本机回环 HTTP 地址。测试连接不检查 X 登录。</span>
           </p>
-        </fieldset>
-        <section class="source" aria-labelledby="x-heading">
-          <h2 id="x-heading">推特采集</h2>
-          <fieldset class="scope" aria-label="采集范围" :disabled="!!pending" @change="clearResult">
+        </section>
+        <section id="section-x" ref="xSection" class="section" aria-labelledby="x-heading">
+          <h2 id="x-heading">X 推特采集</h2>
+          <div class="row scope" role="group" aria-label="采集范围">
             <h3>采集范围</h3>
-            <label v-for="(label, key) in scopeLabels" :key="key">
-              <input
+            <label v-for="(label, key) in scopeLabels" :key="key"
+              ><input
                 v-model="draft.plan.scope"
                 class="choice-control"
                 type="checkbox"
                 :value="key"
-                :disabled="draft.plan.scope.length === 1 && draft.plan.scope[0] === key"
-              />
-              {{ label }}
-            </label>
-            <span>至少选一项。未勾选的类型不执行，定时设置会保留。</span>
-          </fieldset>
+                :disabled="
+                  !!pending || (draft.plan.scope.length === 1 && draft.plan.scope[0] === key)
+                "
+              />{{ label }}</label
+            >
+            <small>至少选一项。未勾选的类型不执行，定时设置会保留。</small>
+          </div>
           <ScheduleSettings
-            :key="scheduleKey"
             v-model="draft.plan"
+            v-model:editor="editor"
             :disabled="!!pending"
-            @update:model-value="clearResult"
-            @editing="
-              editing = $event;
-              error = '';
-              feedback = '';
-            "
+            @update:model-value="modified"
           />
-          <p class="hint">最小化时照常采集。退出期间错过多次，启动后每类只补采一轮。</p>
         </section>
-      </div>
-      <div v-else-if="!pending" class="reload">
-        <button type="button" @click="load">重新加载</button>
-      </div>
+        <section
+          id="section-youtube"
+          ref="youtubeSection"
+          class="section"
+          aria-labelledby="youtube-heading"
+        >
+          <h2 id="youtube-heading">YouTube 采集</h2>
+          <DailyScheduleSettings
+            id="daily-youtube"
+            v-model="youtubeDaily"
+            v-model:editor="editor"
+            platform="youtube"
+            time-label="普通视频"
+            :disabled="!!pending"
+            @update:model-value="modified"
+          >
+            <p v-if="channels">参与定时采集的频道：{{ channels.enabled }} / {{ channels.total }}</p>
+            <p>仅采集普通视频。每个频道首次回溯 90 天，之后从各自上次成功的位置继续。</p>
+          </DailyScheduleSettings>
+          <div class="setting-part">
+            <div class="row scope">
+              <h3>PO Token 验证</h3>
+              <label>
+                <input
+                  v-model="draft.plan.youtube.poToken"
+                  class="choice-control"
+                  type="checkbox"
+                  :disabled="!!pending"
+                  @change="modified"
+                />
+                采集时自动启动 PO Token 服务
+              </label>
+            </div>
+            <p>
+              默认不勾选。勾选后，每次定时采集、手动采集或同步互动前将在后台启动本地 PO Token
+              服务，任务结束后自动关闭；启动失败将中止本次采集并提示原因。
+            </p>
+          </div>
+          <div class="setting-part">
+            <div class="row scope">
+              <h3>没有字幕时，</h3>
+              <label>
+                <input
+                  v-model="draft.plan.youtube.useGpu"
+                  class="choice-control"
+                  type="checkbox"
+                  :disabled="!!pending"
+                  @change="modified"
+                />
+                使用 GPU 音频转逐字稿
+              </label>
+            </div>
+            <p>默认不勾选，使用 CPU。勾选后使用 GPU。</p>
+          </div>
+        </section>
+      </template>
+      <button v-else-if="!pending" type="button" @click="load">重新加载</button>
     </div>
-    <footer>
-      <div v-if="error" role="alert" class="warn">{{ error }}</div>
-      <div v-else role="status" class="feedback">{{ feedback }}</div>
-      <button type="button" :disabled="pending === 'save' || !draft" @click="discard">
-        放弃修改
-      </button>
-      <button type="submit" class="primary" :disabled="!!pending || !draft">保存配置</button>
+    <footer class="config-foot">
+      <span
+        id="config-feedback"
+        :role="error ? 'alert' : 'status'"
+        :class="{ warn: error, ok: !error && feedback === 'saved' }"
+        :title="error?.detail"
+        :aria-description="error?.detail"
+        >{{ error?.text ?? feedbackText[feedback] }}</span
+      >
+      <div class="buttons push">
+        <button type="button" :disabled="pending === 'save' || !draft" @click="discard">
+          放弃修改
+        </button>
+        <button type="submit" class="primary" :disabled="!!pending || !draft">保存配置</button>
+      </div>
     </footer>
   </form>
 </template>
-
-<style scoped>
-button:disabled {
-  cursor: not-allowed;
-}
-.settings-panel {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
-.scroll {
-  flex: 1;
-  overflow: auto;
-  padding: 0 var(--page-gutter);
-}
-.reload {
-  margin: 24px 0;
-}
-fieldset {
-  margin: 0;
-  padding: 23px 0;
-  border: none;
-  min-width: 0;
-}
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
-}
-p {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 8px 0 0;
-}
-.profile {
-  display: grid;
-  grid-template-columns: 128px 1fr;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  margin-top: 9px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-}
-.active {
-  border-color: #86a7cb;
-  background: #f5f9fe;
-}
-label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  cursor: pointer;
-}
-input[type='radio'] {
-  margin: 0;
-  accent-color: var(--accent);
-}
-.profile > input {
-  min-width: 0;
-  font: inherit;
-  color: var(--text);
-  padding: 5px 10px;
-  border: 1px solid #cfd8e3;
-  border-radius: 5px;
-}
-input:focus-visible {
-  outline: 1px solid var(--accent);
-}
-.source {
-  border-top: 1px solid var(--line);
-  padding: 20px 0;
-}
-.source h2 {
-  margin-bottom: 4px;
-}
-.hint {
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.scope {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line);
-}
-.scope h3 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-.scope span {
-  color: var(--muted);
-  font-size: 12px;
-}
-.success {
-  color: #176644;
-}
-footer {
-  min-height: 56px;
-  font-size: 12px;
-}
-footer div {
-  flex: 1;
-  overflow-wrap: anywhere;
-}
-footer button {
-  flex-shrink: 0;
-}
-.feedback {
-  color: #176644;
-}
-</style>

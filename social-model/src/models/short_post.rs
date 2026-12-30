@@ -113,6 +113,7 @@ pub struct AuthorRecord {
 pub struct ArchivedShortPost {
     pub post: ShortPost,
     pub reposters: Vec<PostAuthor>,
+    pub favorite: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

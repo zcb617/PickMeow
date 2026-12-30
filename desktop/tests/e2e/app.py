@@ -47,6 +47,8 @@ class AppTest(unittest.TestCase):
         env = dict(os.environ, HOME=home, TMPDIR=home, SOCIAL_E2E_HOME=home, XDG_DATA_HOME=home + '/data',
                    XDG_CONFIG_HOME=home + '/config', XDG_CACHE_HOME=home + '/cache',
                    GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1', TAURI_WEBVIEW_AUTOMATION='true')
+        # Per-case command fixtures (e.g. ytd) precede installed tools only in the isolated app.
+        env['PATH'] = home + os.pathsep + env['PATH']
         if self.use_fxembed_fixture:
             self.fxembed = {}
             responses = self.fxembed
@@ -231,6 +233,22 @@ class AppTest(unittest.TestCase):
             result.error = None if result.ok else payload['message']
         finally:
             self._js('delete window.e2eObservation')
+
+    def drag_horizontal(self, element, positions):
+        """Drag from the element center through viewport X coordinates with a real pointer."""
+        x, y = self._js('''
+            const r = arguments[0].getBoundingClientRect()
+            return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)]
+        ''', element)
+        self._call('/actions', {'actions': [{
+            'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'},
+            'actions': [
+                {'type': 'pointerMove', 'x': x, 'y': y, 'duration': 0},
+                {'type': 'pointerDown', 'button': 0},
+                *({'type': 'pointerMove', 'x': round(pos), 'y': y, 'duration': 32} for pos in positions),
+                {'type': 'pointerUp', 'button': 0},
+            ],
+        }]})
 
     def resize_window(self, width, height):
         return self._call('/window/rect', {'width': width, 'height': height})

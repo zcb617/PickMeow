@@ -50,6 +50,9 @@ pub enum BatchEvent {
     PostsChanged {
         error: Option<String>,
     },
+    YoutubeChanged {
+        error: Option<String>,
+    },
     // A delivery error is not evidence that the underlying job stopped.
     ProgressError {
         message: String,
@@ -109,6 +112,7 @@ impl TryFrom<Event> for BatchEvent {
             Event::Aborted { message } => Self::Aborted { message },
             Event::ScheduleError { message } => Self::ScheduleError { message },
             Event::PostsChanged { error } => Self::PostsChanged { error },
+            Event::YoutubeChanged { error } => Self::YoutubeChanged { error },
         })
     }
 }

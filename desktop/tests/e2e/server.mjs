@@ -16,6 +16,9 @@ const server = await createServer({
           source.replace(binding, 'invoke as realInvoke') +
           `
         function __TAURI_INVOKE(command, args, options) {
+          if (command === 'update_status' && window.e2eUpdate) {
+            return Promise.resolve({ code: 200, message: '', data: structuredClone(window.e2eUpdate), extendData: null })
+          }
           if (command === 'get_short_post_media') window.shortMediaCalls?.push(args)
           if (command.endsWith('_article_video') || command === 'get_article_video_poster') {
             window.e2eArticleVideoCalls?.push(command)

@@ -17,6 +17,7 @@ export function shortPostRow(post: ShortPost) {
     author: name || displayHandle(handle),
     handle: displayHandle(handle),
     published: displayDate(post.publishedMs),
+    favorite: post.favorite,
     ...post.metrics,
     post,
   }

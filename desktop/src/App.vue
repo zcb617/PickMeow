@@ -8,26 +8,24 @@ import {
   listShortPosts,
   repairMedia,
   setFavorite,
+  setShortPostFavorite,
   type RepairProgress,
   type Row,
   type ShortPost,
 } from './api/library';
 import RepairStatus from './library/RepairStatus.vue';
-import HighlightedText from './library/HighlightedText.vue';
-import SearchSnippet from './library/SearchSnippet.vue';
-import {
-  articleMetrics as metrics,
-  compareArticles,
-  formatArticleMetric,
-  type ArticleSort,
-} from './library/articleView';
+import { compareArticles, type ArticleSort } from './library/articleView';
 import { groupAuthors, groupDays, useFilters } from './library/useFilters';
+import FavoriteArticleReader from './library/FavoriteArticleReader.vue';
 import FavoriteButton from './library/FavoriteButton.vue';
+import FavoriteSources from './library/FavoriteSources.vue';
 import ImportButton from './library/ImportButton.vue';
 import Reader from './library/Reader.vue';
-import ShortPostPreview from './library/ShortPostPreview.vue';
+import XSourceTable from './library/XSourceTable.vue';
 import ShortPostReader from './library/ShortPostReader.vue';
-import { shortPostRow } from './library/shortPostView';
+import { displayHandle, shortPostRow, type LibraryRow } from './library/shortPostView';
+import YoutubeLibrary from './library/YoutubeLibrary.vue';
+import { useYoutubeLibrary } from './library/useYoutubeLibrary';
 import FollowManager from './collection/FollowManager.vue';
 import BatchTasks from './collection/BatchTasks.vue';
 import ApiServiceView from './ApiServiceView.vue';
@@ -39,22 +37,93 @@ import type { CollectionKind } from './api/collection';
 const runtime = new URLSearchParams(location.search).get('runtime');
 const logo = runtime === 'dev' || runtime === 'test' ? devLogo : releaseLogo;
 const desktop = isTauri();
-const view = ref<'library' | 'tasks' | 'follows' | 'api' | 'settings'>('library');
+const view = ref<'library' | 'youtube' | 'tasks' | 'follows' | 'api' | 'settings'>('library');
 const libraryTabs = { articles: '长文', posts: '短文' } as const;
 type LibraryTab = keyof typeof libraryTabs;
+type FavoriteSource = LibraryTab | 'youtube';
 const libraryTab = ref<LibraryTab>('articles');
-const short = computed(() => libraryTab.value === 'posts');
+const favoriteSource = ref<FavoriteSource | null>(null);
+const favorites = computed(() => favoriteSource.value !== null);
+const youtubeFavorites = computed(() => favoriteSource.value === 'youtube');
+const xFavorites = computed(
+  () => favoriteSource.value === 'articles' || favoriteSource.value === 'posts',
+);
+const xTab = computed(() =>
+  favoriteSource.value === 'articles' || favoriteSource.value === 'posts'
+    ? favoriteSource.value
+    : libraryTab.value,
+);
+const short = computed(() => xTab.value === 'posts');
 const apiStatus = ref<ApiServiceStatus>('stopped');
 const tasks = ref<InstanceType<typeof BatchTasks>>();
 const followCount = ref('—');
 const taskBadge = ref('');
 const collectNotice = ref('');
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-function viewAuthor(handle: string) {
-  selectLibraryTab('articles');
+const favoriteToast = ref(false);
+let favoriteToastTimer: ReturnType<typeof setTimeout> | undefined;
+const collectionLayout = computed(
+  () =>
+    view.value === 'follows' ||
+    view.value === 'tasks' ||
+    view.value === 'youtube' ||
+    (view.value === 'library' && xFavorites.value),
+);
+const youtube = useYoutubeLibrary(youtubeFavorites);
+const {
+  catalog: youtubeCatalog,
+  catalogReady: youtubeCatalogReady,
+  channels: youtubeChannels,
+  days: youtubeDays,
+  filters: youtubeFilters,
+  favoriteCount: youtubeFavoriteCount,
+} = youtube;
+const youtubeVideoNotice = ref('');
+const youtubeProfileRevision = ref(0);
+function youtubeProfileChanged() {
+  youtubeProfileRevision.value++;
+  youtube.refresh();
+}
+function openYoutubeLibrary(channelId = '', day = '') {
+  favoriteSource.value = null;
+  youtubeVideoNotice.value = '';
+  youtube.selected.value = '';
+  youtube.resetFilters(channelId, day);
+  view.value = 'youtube';
+}
+function openYoutubeVideos(accountId: number) {
+  openYoutubeLibrary();
+  youtubeFilters.value.followId = accountId;
+}
+async function openYoutubeTasks() {
+  view.value = 'tasks';
+  await nextTick();
+  tasks.value?.selectPlatform('youtube');
+}
+async function collectYoutube(accountId: number) {
+  view.value = 'tasks';
+  await nextTick();
+  tasks.value?.openCollect({ platform: 'youtube', accountId });
+}
+async function openYoutubeSettings() {
+  view.value = 'tasks';
+  await nextTick();
+  tasks.value?.openYoutubeSettings();
+}
+function openYoutubeVideo(id: string, notice?: string) {
+  openYoutubeLibrary();
+  youtubeVideoNotice.value = notice ?? '';
+  youtube.selected.value = id;
+}
+function openXLibrary() {
+  favoriteSource.value = null;
   view.value = 'library';
   reset();
-  filters.author = `@${handle.toLowerCase()}`;
+}
+function viewAuthor(handle: string) {
+  selectLibraryTab('articles');
+  openXLibrary();
+  filters.value.author = `@${handle.toLowerCase()}`;
 }
 async function collectFollow(handle: string) {
   view.value = 'tasks';
@@ -79,7 +148,22 @@ const postsLoading = ref(false);
 const postsError = ref('');
 const loading = computed(() => (short.value ? postsLoading.value : articlesLoading.value));
 const error = computed(() => (short.value ? postsError.value : articlesError.value));
-const favoriteCount = computed(() => articles.value.filter(row => row.favorite).length);
+const favoriteCounts = computed(() => ({
+  articles:
+    articlesLoading.value || articlesError.value
+      ? null
+      : articles.value.filter(row => row.favorite).length,
+  posts:
+    postsLoading.value || postsError.value
+      ? null
+      : posts.value.filter(post => post.favorite).length,
+  youtube: youtubeFavoriteCount.value,
+}));
+const totalFavorites = computed(() => {
+  const { articles, posts, youtube } = favoriteCounts.value;
+  return articles === null || posts === null || youtube === null ? '—' : articles + posts + youtube;
+});
+const xFavoriteCount = computed(() => favoriteCounts.value[xTab.value]);
 const selected = ref('');
 const directoryAuthors = computed(() => groupAuthors(articles.value));
 const days = computed(() => groupDays(articles.value));
@@ -95,37 +179,106 @@ const { filters, authors, filtered, matches, searching, searchError, clearFilter
   rows,
   selected,
   short,
+  xFavorites,
 );
 const searchBox = ref<HTMLInputElement>();
 const saving = ref(new Set<string>());
 const saveError = ref('');
 const expanded = ref(false);
-const listOnly = ref(false);
+const libraryListOnly = ref(false);
+const favoriteListOnly = ref(false);
+const listOnly = computed({
+  get: () => (xFavorites.value ? favoriteListOnly.value : libraryListOnly.value),
+  set: value => {
+    if (xFavorites.value) favoriteListOnly.value = value;
+    else libraryListOnly.value = value;
+  },
+});
 const grid = ref<HTMLElement>();
+const sourceTable = ref<InstanceType<typeof XSourceTable>>();
 const panes = ref<HTMLElement>();
 const widthKey = 'library.listPercent';
-const listPercent = ref(Number(localStorage.getItem(widthKey)) || 45);
-const dragging = ref(false);
+const clampWidth = (percent: number) => Math.min(70, Math.max(30, percent));
+const listPercent = ref(clampWidth(Number(localStorage.getItem(widthKey)) || 45));
+let drag:
+  | {
+      pointer: number;
+      splitter: HTMLElement;
+      left: number;
+      width: number;
+      down: number;
+      latest?: number;
+      applied: number;
+      frame?: number;
+    }
+  | undefined;
 
-function resize(percent: number) {
-  listPercent.value = Math.min(70, Math.max(30, percent));
+function saveWidth(percent: number) {
+  listPercent.value = percent;
+  localStorage.setItem(widthKey, String(percent));
 }
 function startResize(event: PointerEvent) {
-  if (event.button !== 0 || !event.isPrimary) return;
+  if (event.button !== 0 || !event.isPrimary || drag || !panes.value) return;
+  const { left, width } = panes.value.getBoundingClientRect();
+  if (!width) return;
   event.preventDefault();
   const splitter = event.currentTarget as HTMLElement;
   splitter.focus({ preventScroll: true });
   splitter.setPointerCapture(event.pointerId);
-  dragging.value = true;
+  sourceTable.value?.beginResize();
+  drag = {
+    pointer: event.pointerId,
+    splitter,
+    left,
+    width,
+    down: event.clientX,
+    applied: listPercent.value,
+  };
+  panes.value.classList.add('dragging');
 }
 function moveResize(event: PointerEvent) {
-  if (!dragging.value || !event.isPrimary || !panes.value) return;
-  const { left, width } = panes.value.getBoundingClientRect();
-  resize((100 * (event.clientX - left)) / width);
+  const gesture = drag;
+  if (!gesture || event.pointerId !== gesture.pointer) return;
+  gesture.latest = event.clientX;
+  if (gesture.frame !== undefined) return;
+  gesture.frame = requestAnimationFrame(() => {
+    gesture.frame = undefined;
+    const percent = dragWidth(gesture);
+    if (percent !== gesture.applied) {
+      sourceTable.value?.moveResize(percent);
+      gesture.splitter.setAttribute('aria-valuenow', String(Math.round(percent)));
+      gesture.applied = percent;
+    }
+  });
 }
-function saveWidth() {
-  dragging.value = false;
-  localStorage.setItem(widthKey, String(listPercent.value));
+function dragWidth(gesture: NonNullable<typeof drag>) {
+  return gesture.latest === undefined
+    ? gesture.applied
+    : clampWidth((100 * (gesture.latest - gesture.left)) / gesture.width);
+}
+function finishResize(event: PointerEvent) {
+  const gesture = drag;
+  if (!gesture || event.pointerId !== gesture.pointer) return;
+  drag = undefined;
+  if (
+    event.type === 'pointerup' &&
+    (gesture.latest !== undefined || event.clientX !== gesture.down)
+  ) {
+    gesture.latest = event.clientX;
+  }
+  if (gesture.frame !== undefined) cancelAnimationFrame(gesture.frame);
+  const percent = dragWidth(gesture);
+  panes.value?.classList.remove('dragging');
+  sourceTable.value?.endResize(percent);
+  gesture.splitter.setAttribute('aria-valuenow', String(Math.round(percent)));
+  saveWidth(percent);
+}
+function resize(percent: number) {
+  if (drag) return;
+  const width = clampWidth(percent);
+  sourceTable.value?.beginResize();
+  sourceTable.value?.endResize(width);
+  saveWidth(width);
 }
 const statusOptions = [
   { value: '', label: '全部状态' },
@@ -136,27 +289,34 @@ const statusOptions = [
 ];
 const authorOptions = computed(() => {
   const options = [{ value: '', label: '全部作者' }];
-  if (filters.author && !authors.value.some(a => a.handle === filters.author)) {
-    options.push({ value: filters.author, label: filters.author });
+  if (filters.value.author && !authors.value.some(a => a.handle === filters.value.author)) {
+    options.push({ value: filters.value.author, label: filters.value.author });
   }
   for (const a of authors.value) {
     options.push({ value: a.handle, label: `${a.name} ${a.handle}` });
   }
   return options;
 });
-const heading = computed(() =>
-  filters.favorites
-    ? '我的收藏'
-    : filters.day ||
-      authors.value.find(a => a.handle === filters.author)?.name ||
-      filters.author ||
-      (short.value ? '全部推文' : '全部文章'),
+const favoriteAuthorOptions = computed(() => [
+  { value: '', label: '全部作者' },
+  ...authors.value.map(({ handle, name }) => ({ value: handle, label: name })),
+]);
+const heading = computed(
+  () =>
+    filters.value.day ||
+    authors.value.find(a => a.handle === filters.value.author)?.name ||
+    filters.value.author ||
+    (short.value ? '全部推文' : '全部文章'),
 );
-const sort = ref<ArticleSort>('published');
-const descending = ref(true);
+const order = ref<{ sort: ArticleSort; descending: boolean }>({
+  sort: 'published',
+  descending: true,
+});
 const visible = computed(() =>
   [...filtered.value].sort((a, b) =>
-    compareArticles(a, b, sort.value, descending.value, matches.value),
+    xFavorites.value
+      ? compareArticles(a, b, 'published', true, null)
+      : compareArticles(a, b, order.value.sort, order.value.descending, matches.value),
   ),
 );
 const current = computed(
@@ -194,8 +354,7 @@ async function refreshPosts(preserveSelection = false) {
 function selectLibraryTab(tab: LibraryTab) {
   if (libraryTab.value === tab) return;
   libraryTab.value = tab;
-  filters.status = '';
-  filters.favorites = false;
+  if (!favorites.value) filters.value.status = '';
   resetPosition();
   if (desktop && tab === 'posts' && postsError.value) void refreshPosts();
 }
@@ -213,49 +372,106 @@ function moveLibraryTab(event: KeyboardEvent) {
   document.getElementById(`library-tab-${next}`)?.focus();
 }
 
+let resetYoutubeFavoriteFilters = true;
+function selectFavoriteSource(source: FavoriteSource) {
+  const alreadyInFavorites =
+    favorites.value && (view.value === 'library' || view.value === 'youtube');
+  const switched = !alreadyInFavorites || source !== favoriteSource.value;
+  if (!alreadyInFavorites) resetYoutubeFavoriteFilters = true;
+  favoriteSource.value = source;
+  if (source === 'youtube') {
+    youtubeVideoNotice.value = '';
+    youtube.selected.value = '';
+    if (resetYoutubeFavoriteFilters) {
+      youtube.resetFilters();
+      resetYoutubeFavoriteFilters = false;
+    }
+    view.value = 'youtube';
+    if (youtubeFavoriteCount.value === null) youtube.refresh();
+  } else {
+    if (switched) {
+      clearFilters();
+      favoriteListOnly.value = false;
+      resetPosition();
+    }
+    view.value = 'library';
+    if (desktop && source === 'posts' && postsError.value) void refreshPosts();
+  }
+}
 function openFavorites() {
-  const alreadyFavorite = view.value === 'library' && !short.value && filters.favorites;
-  selectLibraryTab('articles');
-  filters.favorites = !alreadyFavorite;
-  view.value = 'library';
+  selectFavoriteSource(
+    view.value === 'youtube' ? 'youtube' : view.value === 'library' ? xTab.value : 'articles',
+  );
 }
 
 function changeSort(key: ArticleSort) {
-  descending.value = key !== sort.value || !descending.value;
-  sort.value = key;
+  order.value.descending = key !== order.value.sort || !order.value.descending;
+  order.value.sort = key;
   resetPosition();
 }
 function resetPosition() {
   selected.value = '';
   expanded.value = false;
   grid.value?.scrollTo(0, 0);
+  if (!xFavorites.value) sourceTable.value?.resetScroll();
 }
-watch(filters, resetPosition);
+watch(
+  filters,
+  () => {
+    if (xFavorites.value) grid.value?.scrollTo(0, 0);
+    else resetPosition();
+  },
+  { deep: true },
+);
+watch([visible, searching], () => {
+  if (xFavorites.value && !searching.value && current.value) selected.value = current.value.id;
+});
 function selectBranch(key: 'day' | 'author', value: string) {
   const other = key === 'day' ? 'author' : 'day';
-  const deselect = view.value === 'library' && filters[key] === value && !filters[other];
-  filters[other] = '';
-  filters[key] = deselect ? '' : value;
+  const deselect =
+    !favorites.value &&
+    view.value === 'library' &&
+    filters.value[key] === value &&
+    !filters.value[other];
+  favoriteSource.value = null;
+  filters.value[other] = '';
+  filters.value[key] = deselect ? '' : value;
   view.value = 'library';
 }
 function reset() {
   clearFilters();
   resetPosition();
 }
-async function toggleFavorite(row: Row) {
-  if (saving.value.has(row.id)) return;
-  saving.value.add(row.id);
+function favoriteKey(row: LibraryRow) {
+  return `${'post' in row ? 'post' : 'article'}:${row.id}`;
+}
+async function toggleFavorite(row: LibraryRow) {
+  const key = favoriteKey(row);
+  if (saving.value.has(key)) return;
+  saving.value.add(key);
   saveError.value = '';
   const enabled = !row.favorite;
+  const notifyRemoval = !enabled && xFavorites.value;
   try {
-    await setFavorite(row.id, enabled);
-    const target = articles.value.find(r => r.id === row.id);
-    if (target) target.favorite = enabled;
+    if ('post' in row) {
+      await setShortPostFavorite(row.id, enabled);
+      const target = posts.value.find(post => post.id === row.id);
+      if (target) target.favorite = enabled;
+    } else {
+      await setFavorite(row.id, enabled);
+      const target = articles.value.find(article => article.id === row.id);
+      if (target) target.favorite = enabled;
+    }
+    if (notifyRemoval) {
+      clearTimeout(favoriteToastTimer);
+      favoriteToast.value = true;
+      favoriteToastTimer = setTimeout(() => (favoriteToast.value = false), 3200);
+    }
     if (!current.value) expanded.value = false;
   } catch (e) {
     saveError.value = `个人收藏未保存：${e}`;
   } finally {
-    saving.value.delete(row.id);
+    saving.value.delete(key);
   }
 }
 async function refresh() {
@@ -263,7 +479,7 @@ async function refresh() {
   articlesError.value = '';
   try {
     articles.value = await listArticles();
-    if (!short.value) reset();
+    if (!short.value && !xFavorites.value) reset();
   } catch (e) {
     articlesError.value = String(e);
   } finally {
@@ -318,6 +534,7 @@ async function repair(row: Row) {
   }
 }
 async function showCollected(id: string, tab: LibraryTab = 'articles') {
+  favoriteSource.value = null;
   view.value = 'library';
   selectLibraryTab(tab);
   reset();
@@ -329,7 +546,7 @@ async function showCollected(id: string, tab: LibraryTab = 'articles') {
   listOnly.value = false;
   selected.value = id;
   await nextTick();
-  grid.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+  sourceTable.value?.reveal(id);
 }
 function selectRow(id: string, expand = false) {
   selected.value = id;
@@ -358,42 +575,44 @@ function keydown(event: KeyboardEvent) {
     visible.value[visible.value.indexOf(current.value) + (event.key === 'ArrowDown' ? 1 : -1)];
   if (row) {
     selected.value = row.id;
-    nextTick(() => grid.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' }));
+    const favorite = xFavorites.value;
+    void nextTick(() => {
+      if (favorite) grid.value?.querySelector('.x-current')?.scrollIntoView({ block: 'nearest' });
+      else sourceTable.value?.reveal(row.id);
+    });
   }
 }
 onMounted(() => {
   if (desktop) {
     void refresh();
     void refreshPosts();
+    youtube.refresh();
   }
   window.addEventListener('keydown', keydown);
 });
 onUnmounted(() => {
   clearTimeout(noticeTimer);
+  clearTimeout(favoriteToastTimer);
+  if (drag?.frame !== undefined) cancelAnimationFrame(drag.frame);
   window.removeEventListener('keydown', keydown);
 });
 </script>
 
 <template>
-  <div class="workspace">
+  <div class="workspace" :class="{ desk: collectionLayout, 'task-layout': view === 'tasks' }">
     <aside>
       <header>
         <img :src="logo" width="32" height="32" alt="" />
-        <div>拾喵<span class="brand-subtitle">个人内容工作台</span></div>
+        <div>拾喵<small>个人内容工作台</small></div>
       </header>
-      <nav aria-label="素材目录">
-        <h2>内容来源</h2>
+      <nav class="scroll" aria-label="素材目录">
+        <small>内容来源</small>
         <details open>
           <summary>X 推特</summary>
           <button
             class="node"
-            :aria-pressed="
-              view === 'library' && !filters.day && !filters.author && !filters.favorites
-            "
-            @click="
-              view = 'library';
-              reset();
-            "
+            :aria-pressed="view === 'library' && !xFavorites && !filters.day && !filters.author"
+            @click="openXLibrary"
           >
             全部文章 <span>{{ directoryCount(articles.length, posts.length) }}</span>
           </button>
@@ -403,7 +622,7 @@ onUnmounted(() => {
               v-for="[day, count] in days"
               :key="day"
               class="node"
-              :aria-pressed="view === 'library' && filters.day === day"
+              :aria-pressed="view === 'library' && !xFavorites && filters.day === day"
               @click="selectBranch('day', day)"
             >
               {{ day }} <span>{{ directoryCount(count, postDays.get(day)) }}</span>
@@ -415,7 +634,7 @@ onUnmounted(() => {
               v-for="a in directoryAuthors"
               :key="a.handle"
               class="node"
-              :aria-pressed="view === 'library' && filters.author === a.handle"
+              :aria-pressed="view === 'library' && !xFavorites && filters.author === a.handle"
               :title="`${a.name} ${a.handle}`"
               @click="selectBranch('author', a.handle)"
             >
@@ -425,14 +644,57 @@ onUnmounted(() => {
             </button>
           </details>
         </details>
+        <details v-if="desktop" open>
+          <summary>YouTube</summary>
+          <button
+            class="node"
+            :aria-pressed="
+              view === 'youtube' &&
+              !youtubeFavorites &&
+              !youtubeFilters.day &&
+              !youtubeFilters.channelId &&
+              youtubeFilters.followId === null
+            "
+            @click="openYoutubeLibrary()"
+          >
+            全部视频 <span>{{ youtubeCatalogReady ? youtubeCatalog.length : '—' }}</span>
+          </button>
+          <details class="branch">
+            <summary>按时间</summary>
+            <button
+              v-for="[day, count] in youtubeDays"
+              :key="day"
+              class="node"
+              :aria-pressed="view === 'youtube' && !youtubeFavorites && youtubeFilters.day === day"
+              @click="openYoutubeLibrary('', day)"
+            >
+              {{ day }} <span>{{ count }}</span>
+            </button>
+          </details>
+          <details class="branch">
+            <summary>按作者</summary>
+            <button
+              v-for="channel in youtubeChannels"
+              :key="channel.id"
+              class="node"
+              :aria-pressed="
+                view === 'youtube' && !youtubeFavorites && youtubeFilters.channelId === channel.id
+              "
+              :title="channel.name"
+              @click="openYoutubeLibrary(channel.id)"
+            >
+              <span>{{ channel.name }}</span><span>{{ channel.count }}</span>
+            </button>
+          </details>
+        </details>
       </nav>
-      <div class="personal">
+      <div class="side">
         <button
           class="node"
-          :aria-pressed="view === 'library' && filters.favorites"
+          :aria-pressed="(view === 'library' || view === 'youtube') && favorites"
           @click="openFavorites"
         >
-          我的收藏 <span>{{ favoriteCount }}</span>
+          我的收藏 <span>{{ totalFavorites }}</span>
         </button>
         <button
           v-if="desktop"
@@ -443,7 +705,8 @@ onUnmounted(() => {
             tasks?.refresh();
           "
         >
-          采集任务 <span :class="{ warn: taskBadge.includes('待处理') }">{{ taskBadge }}</span>
+          采集任务
+          <span :class="{ 'badge warn': taskBadge.includes('待处理') }">{{ taskBadge }}</span>
         </button>
         <button
           v-if="desktop"
@@ -471,14 +734,40 @@ onUnmounted(() => {
         </button>
       </div>
     </aside>
+    <div v-if="collectionLayout" class="mobile">
+      <img :src="logo" alt="" />
+      <button class="tab" :class="{ on: view === 'follows' }" @click="view = 'follows'">
+        关注管理
+      </button>
+      <button class="tab" :class="{ on: view === 'tasks' }" @click="view = 'tasks'">
+        采集任务
+      </button>
+      <button
+        class="tab"
+        :class="{ on: view === 'youtube' && !youtubeFavorites }"
+        @click="openYoutubeLibrary()"
+      >
+        YouTube 素材库
+      </button>
+      <button
+        class="tab"
+        :class="{ on: favorites && (view === 'library' || view === 'youtube') }"
+        @click="openFavorites"
+      >
+        我的收藏 {{ totalFavorites }}
+      </button>
+    </div>
     <BatchTasks
       v-if="desktop"
+      class="task-page"
       v-show="view === 'tasks'"
       ref="tasks"
       :active="view === 'tasks'"
       :single-repair="!!repairing"
       @updated="updateBatchRows"
       @posts-changed="refreshPosts(true)"
+      @youtube-changed="youtube.refresh"
+      @youtube-collected="openYoutubeVideo"
       @article="showCollected"
       @collected="handleCollected"
       @repairing="batchRepairing = $event"
@@ -491,6 +780,10 @@ onUnmounted(() => {
       @count="followCount = $event"
       @view="viewAuthor"
       @collect="collectFollow"
+      @collect-youtube="collectYoutube"
+      @open-youtube-videos="openYoutubeVideos"
+      @open-youtube-settings="openYoutubeSettings"
+      @youtube-profile-changed="youtubeProfileChanged"
     />
     <ApiServiceView
       v-if="desktop"
@@ -499,7 +792,154 @@ onUnmounted(() => {
       @status="apiStatus = $event"
     />
     <SystemSettingsView v-if="desktop && view === 'settings'" />
-    <main v-show="view === 'library'" :class="{ favorites: filters.favorites }">
+    <YoutubeLibrary
+      v-if="desktop"
+      v-show="view === 'youtube'"
+      :active="view === 'youtube'"
+      :library="youtube"
+      :video-notice="youtubeVideoNotice"
+      :profile-revision="youtubeProfileRevision"
+      @tasks="openYoutubeTasks"
+    >
+      <template #favorites>
+        <FavoriteSources source="youtube" :counts="favoriteCounts" @select="selectFavoriteSource" />
+      </template>
+    </YoutubeLibrary>
+    <main v-if="xFavorites" v-show="view === 'library'">
+      <FavoriteSources :source="xTab" :counts="favoriteCounts" @select="selectFavoriteSource" />
+      <div class="bar">
+        <input
+          id="x-search"
+          ref="searchBox"
+          v-model="filters.query"
+          type="search"
+          aria-label="搜索收藏内容"
+          :placeholder="short ? '搜索推文、引用、作者' : '搜索标题、正文、作者'"
+        />
+        <SelectBox
+          id="x-author"
+          v-model="filters.author"
+          class="author-filter"
+          label="筛选作者"
+          :options="favoriteAuthorOptions"
+        />
+        <button type="button" @click="clearFilters">重置</button>
+        <button type="button" class="push" @click="favoriteListOnly = !favoriteListOnly">
+          {{ favoriteListOnly ? '显示预览' : '仅列表' }}
+        </button>
+      </div>
+      <div v-if="saveError" class="hint" role="alert">{{ saveError }}</div>
+      <div id="x-favs" class="x-favs">
+        <div v-if="error" class="empty" role="alert">
+          {{ error }} <button type="button" class="link" @click="retryLibrary">重试</button>
+        </div>
+        <div v-else-if="loading" class="empty" role="status">正在打开素材库…</div>
+        <div v-else-if="xFavoriteCount === 0" class="empty" role="status">
+          {{ short ? '尚未收藏短文。' : '尚未收藏文章，点击标题旁的星标即可收藏。' }}
+        </div>
+        <div v-else-if="searching" class="empty" role="status">检索中…</div>
+        <div v-else-if="searchError" class="empty" role="alert">
+          {{ searchError }}
+          <button type="button" class="link" @click="clearFilters">清空筛选</button>
+        </div>
+        <div v-else-if="!visible.length" class="empty" role="status">
+          {{ short ? '没有符合条件的收藏短文。' : '没有符合条件的收藏文章。'
+          }}<button type="button" class="link" @click="clearFilters">清空筛选</button>
+        </div>
+        <template v-else>
+          <section ref="grid" class="scroll" :aria-label="short ? '推文列表' : '文章列表'">
+            <table :class="{ 'short-fav': short }">
+              <thead>
+                <tr>
+                  <th>{{ short ? '推文' : '文章标题' }}</th>
+                  <th>作者</th>
+                  <th aria-sort="descending">发布时间 ↓</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in visible"
+                  :key="`${xTab}:${row.id}`"
+                  :class="{ 'x-current': row.id === current?.id }"
+                  @click="selected = row.id"
+                >
+                  <td v-if="'post' in row">
+                    <div class="post-line">
+                      <FavoriteButton
+                        in-favorites
+                        :saved="row.favorite"
+                        :busy="saving.has(favoriteKey(row))"
+                        :description="`${row.author} 的短文`"
+                        @toggle="toggleFavorite(row)"
+                      />
+                      <button
+                        type="button"
+                        class="plain post-select"
+                        :aria-current="row.id === current?.id ? 'true' : undefined"
+                        :aria-label="
+                          row.post.content.text || row.post.quotes.length
+                            ? undefined
+                            : `${row.author} 的短文`
+                        "
+                        @click.stop="selected = row.id"
+                      >
+                        <span class="post-excerpt">{{ row.post.content.text }}</span>
+                        <span v-if="row.post.quotes[0]" class="post-quote">
+                          <strong>{{
+                            `引用 · ${row.post.quotes[0].author.name} ${displayHandle(row.post.quotes[0].author.handle)}`
+                          }}</strong>
+                          <span>{{ row.post.quotes[0].text }}</span>
+                        </span>
+                      </button>
+                    </div>
+                  </td>
+                  <td v-else>
+                    <FavoriteButton
+                      in-favorites
+                      :saved="row.favorite"
+                      :busy="saving.has(favoriteKey(row))"
+                      :description="row.title"
+                      @toggle="toggleFavorite(row)"
+                    /><button
+                      type="button"
+                      class="plain x-title"
+                      :aria-current="row.id === current?.id ? 'true' : undefined"
+                      @click.stop="selected = row.id"
+                    >
+                      {{ row.title }}
+                    </button>
+                  </td>
+                  <td :title="row.handle">{{ row.author }}</td>
+                  <td :title="row.published ?? '时间未知'">
+                    {{ row.published?.slice(5, 16).replace('T', ' ') ?? '未知' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+          <template v-if="!favoriteListOnly && view === 'library'">
+            <ShortPostReader
+              v-if="postCurrent"
+              :key="postCurrent.id"
+              :post="postCurrent.post"
+              :published="postCurrent.published"
+              :saving="saving.has(favoriteKey(postCurrent))"
+              in-favorites
+              @favorite="toggleFavorite(postCurrent)"
+            />
+            <FavoriteArticleReader
+              v-else-if="articleCurrent"
+              :key="articleCurrent.id"
+              :row="articleCurrent"
+              :saving="saving.has(favoriteKey(articleCurrent))"
+              @favorite="toggleFavorite(articleCurrent)"
+            />
+          </template>
+        </template>
+      </div>
+      <div class="toast" role="status">{{ favoriteToast ? '已取消收藏' : '' }}</div>
+    </main>
+    <main v-else v-show="view === 'library'">
       <header>
         <strong>素材库</strong>
         <div
@@ -540,10 +980,12 @@ onUnmounted(() => {
               v-model="filters.query"
               type="search"
               aria-label="搜索本地素材"
-              :placeholder="short ? '搜索推文、引用、作者' : '搜索标题、正文、作者（支持拼音）'"
+              :placeholder="
+                short ? '搜索推文、引用、作者、转发者' : '搜索标题、正文、作者（支持拼音）'
+              "
               :title="
                 short
-                  ? '空格组合关键词 · Ctrl+F'
+                  ? '搜索推文、引用、作者、转发者 · Ctrl+F'
                   : '作者支持全拼、首字母和混拼 · 空格组合关键词 · Ctrl+F'
               "
             />
@@ -606,99 +1048,29 @@ onUnmounted(() => {
           >
         </section>
         <template v-else>
-          <div v-if="!short && saveError" class="notice" role="alert">
+          <div v-if="saveError" class="notice" role="alert">
             {{ saveError }} <button @click="saveError = ''">关闭</button>
           </div>
-          <div
-            ref="panes"
-            class="panes"
-            :class="{ dragging }"
-            :style="{ '--list-width': listPercent + '%' }"
-          >
-            <section
-              v-show="!expanded"
-              ref="grid"
-              class="grid"
-              :class="{ full: listOnly || !current, 'short-grid': short }"
-              :aria-label="short ? '推文列表' : '文章列表'"
-            >
-              <table>
-                <thead>
-                  <tr>
-                    <th>
-                      {{ short ? '推文' : '文章标题'
-                      }}<span
-                        v-if="!short && matches"
-                        title="作者和账号优先，其次是标题、摘录、正文；同级按所选列排序"
-                      >
-                        · 相关度优先</span
-                      >
-                    </th>
-                    <th class="author">作者</th>
-                    <th class="date">
-                      <button @click="changeSort('published')">
-                        发布时间{{ sort === 'published' ? (descending ? ' ↓' : ' ↑') : '' }}
-                      </button>
-                    </th>
-                    <th v-for="(label, key) in metrics" :key="key" :class="key">
-                      <button @click="changeSort(key)">
-                        {{ label }}{{ sort === key ? (descending ? ' ↓' : ' ↑') : '' }}
-                      </button>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    v-for="row in visible"
-                    :key="`${libraryTab}:${row.id}`"
-                    :class="{ selected: row.id === current?.id }"
-                    @click="selectRow(row.id)"
-                    @dblclick="selectRow(row.id, true)"
-                  >
-                    <td v-if="'post' in row"><ShortPostPreview :post="row.post" /></td>
-                    <td v-else :title="row.title">
-                      <FavoriteButton
-                        :saved="row.favorite"
-                        :busy="saving.has(row.id)"
-                        @toggle="toggleFavorite(row)"
-                      />
-                      <span v-if="row.missing" class="warn" :title="`缺 ${row.missing} 项媒体`"
-                        >●
-                      </span>
-                      <small v-else-if="filters.status === 'missing'">已补齐</small>
-                      <small v-if="row.state !== 'full'">{{
-                        row.state === 'excerpt' ? '仅摘录' : '未核实'
-                      }}</small>
-                      <HighlightedText :text="row.title" :spans="matches?.get(row.id)?.title" />
-                      <SearchSnippet v-if="matches" :snippet="matches.get(row.id)?.snippet" />
-                    </td>
-                    <td :title="row.handle">
-                      <HighlightedText
-                        :text="row.author"
-                        :spans="short ? undefined : matches?.get(row.id)?.author"
-                      />
-                    </td>
-                    <td :title="row.published ?? '时间未知'">
-                      {{ row.published?.slice(5, 16).replace('T', ' ') ?? '未知' }}
-                    </td>
-                    <td v-for="(_, key) in metrics" :key="key" :class="key">
-                      {{ formatArticleMetric(row[key]) }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-              <p v-if="!visible.length && !searching" class="no-result">
-                {{
-                  searchError ||
-                  (filters.favorites && !favoriteCount
-                    ? '尚未收藏文章，点击标题旁的星标即可收藏。'
-                    : short
-                      ? '没有符合条件的推文。'
-                      : '没有符合条件的文章。')
-                }}
-                <button @click="reset">清空筛选</button>
-              </p>
-            </section>
+          <div ref="panes" class="panes">
+            <XSourceTable
+              ref="sourceTable"
+              :active="view === 'library' && !expanded"
+              :full="listOnly || !current"
+              :width="listPercent"
+              :rows="visible"
+              :short="short"
+              :current-id="current?.id"
+              :order="order"
+              :status="filters.status"
+              :matches="matches"
+              :saving="saving"
+              :searching="searching"
+              :search-error="searchError"
+              @select="selectRow"
+              @sort="changeSort"
+              @favorite="toggleFavorite"
+              @reset="reset"
+            />
             <div
               v-if="current && !listOnly && !expanded"
               class="splitter"
@@ -712,19 +1084,12 @@ onUnmounted(() => {
               :aria-valuenow="Math.round(listPercent)"
               @pointerdown="startResize"
               @pointermove="moveResize"
-              @lostpointercapture="saveWidth"
-              @keydown.left.prevent="
-                resize(listPercent - 2);
-                saveWidth();
-              "
-              @keydown.right.prevent="
-                resize(listPercent + 2);
-                saveWidth();
-              "
-              @dblclick="
-                resize(45);
-                saveWidth();
-              "
+              @pointerup="finishResize"
+              @pointercancel="finishResize"
+              @lostpointercapture="finishResize"
+              @keydown.left.prevent="resize(listPercent - 2)"
+              @keydown.right.prevent="resize(listPercent + 2)"
+              @dblclick="resize(45)"
             />
             <Reader
               v-if="articleCurrent && !listOnly"
@@ -732,7 +1097,7 @@ onUnmounted(() => {
               :row="articleCurrent"
               :hit="matches?.get(articleCurrent.id)"
               :expanded="expanded"
-              :saving="saving.has(articleCurrent.id)"
+              :saving="saving.has(favoriteKey(articleCurrent))"
               :repairing="repairing?.id ?? ''"
               :batch-repairing="batchRepairing"
               :refresh-articles="updateBatchRows"
@@ -745,6 +1110,8 @@ onUnmounted(() => {
               :key="postCurrent.id"
               :post="postCurrent.post"
               :published="postCurrent.published"
+              :saving="saving.has(favoriteKey(postCurrent))"
+              @favorite="toggleFavorite(postCurrent)"
             />
           </div>
         </template>
@@ -761,4 +1128,5 @@ onUnmounted(() => {
 
 <style>
 @import './workspace.css';
+@import './collection-layout.css';
 </style>

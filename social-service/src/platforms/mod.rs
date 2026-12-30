@@ -2,6 +2,7 @@
 pub(crate) mod archive_video;
 pub mod autostart;
 pub mod browser;
+pub(crate) mod updates;
 #[cfg(target_os = "linux")]
 pub mod web_server;
 pub mod x;

@@ -11,18 +11,32 @@ import {
 import { windowSettings, updateWindowSettings } from './api/window';
 import { syncSettings, updateSyncSettings, type SyncSettingsDto } from './api/sync';
 
+import { useUpdates } from './useUpdates';
+
+const {
+  update,
+  pending: updatePending,
+  updateError,
+  phase,
+  button,
+  latest,
+  badge,
+  toggle,
+  act,
+} = useUpdates();
 const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
 const aboutError = ref('');
 const projectError = ref('');
 const openingProject = ref(false);
 // CHANGELOG.md 使用二级标题分隔版本，正文只按纯文本展示。
-const releases = (__DESKTOP_CHANGELOG__ ?? '')
+const localReleases = (__DESKTOP_CHANGELOG__ ?? '')
   .split(/^##[ \t]+/m)
   .slice(1)
   .map(section => {
     const [version, ...notes] = section.split('\n');
     return { version: version.trim(), notes: notes.join('\n').trim() };
   });
+const releases = computed(() => [...(update.value?.releases ?? []), ...localReleases]);
 const platformNames: Record<string, string> = {
   linux: 'Linux',
   macos: 'macOS',
@@ -278,6 +292,45 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="syncError" role="alert">{{ syncError }}</p>
       </section>
+      <section aria-labelledby="updates-heading">
+        <h2 id="updates-heading">更新设置</h2>
+        <div class="card row updates">
+          <div class="options">
+            <label
+              ><input
+                type="checkbox"
+                :checked="update?.settings.autoCheck"
+                :disabled="!update || updatePending"
+                @change="toggle('autoCheck')"
+              />自动检查更新</label
+            >
+            <label
+              ><input
+                type="checkbox"
+                :checked="update?.settings.autoDownload"
+                :disabled="!update || updatePending"
+                @change="toggle('autoDownload')"
+              />自动下载新版本</label
+            >
+          </div>
+          <div class="controls">
+            <span v-if="phase === 'downloading'"
+              >{{ latest }}　<progress max="100" :value="update?.percent" />
+              {{ update?.percent }}%</span
+            >
+            <span v-if="phase === 'ready'">{{ latest }} 已下载</span>
+            <button
+              type="button"
+              :class="{ primary: phase === 'available' || phase === 'ready' }"
+              :disabled="!update || updatePending || phase === 'checking' || phase === 'installing'"
+              @click="act"
+            >
+              {{ button }}
+            </button>
+          </div>
+        </div>
+        <p v-if="updateError || update?.error" role="alert">{{ updateError || update?.error }}</p>
+      </section>
       <section aria-labelledby="about-heading">
         <div class="heading">
           <h2 id="about-heading">关于拾喵</h2>
@@ -291,8 +344,15 @@ onBeforeUnmount(() => {
         <div class="card">
           <dl v-if="about" class="about-info">
             <div class="row">
-              <dt>产品版本</dt>
+              <dt>当前版本</dt>
               <dd>{{ productVersion }}</dd>
+            </div>
+            <div class="row">
+              <dt>最新版本</dt>
+              <dd class="latest" :class="{ newer: badge && phase !== 'current' }">
+                {{ latest
+                }}<em v-if="badge" :class="{ current: phase === 'current' }">{{ badge }}</em>
+              </dd>
             </div>
             <div class="row">
               <dt>构建编号</dt>
@@ -306,8 +366,17 @@ onBeforeUnmount(() => {
           <div class="changelog">
             <h3>更新日志</h3>
             <div v-if="releases.length">
-              <div v-for="release in releases" :key="release.version" class="release">
-                <strong>{{ release.version }}</strong>
+              <div
+                v-for="release in releases"
+                :key="release.version"
+                class="release"
+                :class="{ fresh: release.version === latest && release.version !== about?.version }"
+              >
+                <div class="version-label">
+                  <strong>{{ release.version }}</strong>
+                  <em v-if="release.version === about?.version" class="installed">当前</em>
+                  <em v-else-if="release.version === latest">最新</em>
+                </div>
                 <p>{{ release.notes }}</p>
               </div>
             </div>
@@ -444,7 +513,7 @@ h3 {
 }
 .about-info {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
   padding: 14px 0;
 }
@@ -468,21 +537,127 @@ h3 {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+.updates,
+.options,
+.controls,
+.latest,
+.options label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.options {
+  gap: 22px;
+}
+.options label {
+  cursor: pointer;
+}
+.options input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+.controls {
+  margin-left: auto;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.controls progress {
+  width: 98px;
+  accent-color: var(--accent);
+  vertical-align: middle;
+}
+.controls button {
+  padding: 4px 11px;
+  border: 1px solid #d3deea;
+  background: white;
+  color: var(--accent);
+  border-radius: 6px;
+  font-size: 13px;
+}
+.controls button.primary {
+  background: var(--accent);
+  color: white;
+  border-color: var(--accent);
+}
+.controls button:enabled:hover {
+  filter: brightness(0.94);
+}
+.about-info dd.newer {
+  color: #115993;
+  font-weight: 650;
+}
+em {
+  font-size: 11px;
+  font-weight: 500;
+  font-style: normal;
+  color: #125991;
+  background: #e5f1ff;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+em.current {
+  background: #e8f6f0;
+  color: #167052;
+}
+em.installed {
+  color: #697c92;
+  background: #edf1f6;
+}
+.version-label {
+  flex: none;
+  display: grid;
+  grid-template-columns: max-content;
+  gap: 4px;
+}
+.version-label em {
+  width: 100%;
+  padding: 1px 0;
+  text-align: center;
+  line-height: 16px;
+}
+.release.fresh {
+  padding: 9px 7px;
+  margin: -4px -7px 0;
+  border-radius: 5px;
+  background: #eef6ff;
+}
+@media (max-width: 740px) {
+  .about-info {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 16px;
+  }
+  .about-info .row:nth-child(3) {
+    border: 0;
+  }
+}
 .changelog,
 .release {
   display: flex;
   align-items: baseline;
   gap: 14px;
 }
+.release {
+  display: grid;
+  grid-template-columns: minmax(52px, max-content) minmax(0, 1fr);
+  gap: 10px;
+}
+.version-label {
+  justify-self: start;
+}
 .changelog {
-  padding: 10px 14px;
+  padding: 12px 14px;
   background: #fafbfd;
 }
 .changelog h3 {
   flex: none;
 }
 .release + .release {
-  margin-top: 8px;
+  margin-top: 14px;
 }
 .release strong {
   color: var(--accent);

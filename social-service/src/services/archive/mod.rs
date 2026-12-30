@@ -58,6 +58,13 @@ pub(super) fn try_job<T>(run: impl FnOnce() -> ImportResult<T>) -> ImportResult<
     run().map(Some)
 }
 
+pub(super) fn reserve_for_update(data: &Path) -> ImportResult<impl Send + Sync> {
+    let guard = job_lock()?;
+    let lease =
+        crate::repositories::archive::history::lease(data)?.ok_or("正在采集或同步 X 长文")?;
+    Ok((guard, lease))
+}
+
 pub fn list(data: &Path) -> ImportResult<Vec<Row>> {
     Library::open(data)?.list(data)
 }

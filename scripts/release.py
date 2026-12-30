@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import time
+import tempfile
 import tomllib
 
 
@@ -104,7 +105,7 @@ class GitHub:
         result = json.loads(out) if out else None
         return [entry for page in result for entry in page] if pages else result
 
-    def upload_deb(self, tag, deb):
+    def upload_asset(self, tag, deb):
         subprocess.run(['gh', 'release', 'upload', tag, str(deb), '--repo', self.repository], check=True)
 
 
@@ -217,11 +218,22 @@ def inspect_build_log(path):
     require(not third_party, f'未复用第三方二进制：{", ".join(sorted(third_party))}')
 
 
+def update_manifest(repository, version, changelog, deb):
+    headings = [v.strip() for v in re.findall(r'^##[ \t]+([^\n]+)', changelog, flags=re.MULTILINE)]
+    versions = sorted(headings, key=version_parts, reverse=True)
+    require(versions and versions[0] == version, '更新日志最新版本与安装包不符')
+    releases = [{'version': v, 'notes': changelog_notes(changelog, v)} for v in versions]
+    package = {'filename': deb.name, 'size': deb.stat().st_size,
+               'url': f'https://github.com/{repository}/releases/download/v{version}/{deb.name}'}
+    return {'version': version, 'releases': releases, 'platforms': {'linux-x86_64': package}}
+
+
 def assets_for(gh, release_id, expected_name):
     assets = gh.api(f'releases/{release_id}/assets?per_page=100', pages=True)
-    require(not assets or (len(assets) == 1 and assets[0]['name'] == expected_name),
+    by_name = {asset['name']: asset for asset in assets}
+    require(len(by_name) == len(assets) and by_name.keys() <= {expected_name, 'latest.json'},
             '发布草稿内含意外附件')
-    return assets
+    return by_name
 
 
 def asset_matches(asset, digest, size):
@@ -229,10 +241,10 @@ def asset_matches(asset, digest, size):
             and asset.get('digest') == f'sha256:{digest}')
 
 
-def publish(gh, sha, version, notes, deb, digest):
+def publish(gh, sha, version, notes, deb, digest, changelog):
     require(deb.name == deb_name(version) and deb_digest(deb) == digest, '安装包名称或 SHA-256 不符')
-    size = deb.stat().st_size
-    require(size > 0, '安装包为空')
+    require(deb.stat().st_size > 0, '安装包为空')
+    manifest = update_manifest(gh.repository, version, changelog, deb)
     tag = f'v{version}'
     draft, target = release_state(gh, sha, version, notes, publishing=True)
     if not draft:
@@ -253,16 +265,23 @@ def publish(gh, sha, version, notes, deb, digest):
         gh.api('git/refs', method='POST', data={'ref': f'refs/tags/{tag}', 'sha': sha})
     draft, target = release_state(gh, sha, version, notes, publishing=True)
     require(draft and draft['id'] == release_id and target == sha, '无法核对发布草稿及其标签指向')
-    if not assets or not asset_matches(assets[0], digest, size):
-        if assets:
-            # A failed upload can leave a starter asset; a rebuilt DEB can also differ.
-            # Only replace the expected attachment on this verified, unpublished draft.
-            gh.api(f'releases/assets/{assets[0]["id"]}', method='DELETE')
-        gh.upload_deb(tag, deb)
-    draft, target = release_state(gh, sha, version, notes, publishing=True)
-    require(draft and draft['id'] == release_id and target == sha, '公开前草稿或标签已改变')
-    assets = assets_for(gh, release_id, deb.name)
-    require(assets and asset_matches(assets[0], digest, size), '草稿缺少完整的 Ubuntu x64 DEB')
+    with tempfile.TemporaryDirectory() as directory:
+        latest = Path(directory) / 'latest.json'
+        latest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        expected = {deb: digest, latest: deb_digest(latest)}
+        for path, checksum in expected.items():
+            previous = assets.get(path.name)
+            if previous and asset_matches(previous, checksum, path.stat().st_size):
+                continue
+            if previous:
+                gh.api(f'releases/assets/{previous["id"]}', method='DELETE')
+            gh.upload_asset(tag, path)
+        draft, target = release_state(gh, sha, version, notes, publishing=True)
+        require(draft and draft['id'] == release_id and target == sha, '公开前草稿或标签已改变')
+        assets = assets_for(gh, release_id, deb.name)
+        for path, checksum in expected.items():
+            require(path.name in assets and asset_matches(assets[path.name], checksum, path.stat().st_size),
+                    f'草稿缺少完整的 {path.name}')
     result = gh.api(f'releases/{release_id}', method='PATCH', data={'draft': False})
     require(result['id'] == release_id and not result['draft'] and result['tag_name'] == tag,
             '无法核对 GitHub Release 公开结果')
@@ -300,7 +319,7 @@ def main():
         release_state(gh, sha, version, notes)
     else:
         deb = single_deb(Path(os.environ['RUNNER_TEMP']) / 'release-deb', version)
-        publish(gh, sha, version, notes, deb, os.environ['RELEASE_DIGEST'])
+        publish(gh, sha, version, notes, deb, os.environ['RELEASE_DIGEST'], git('show', f'{sha}:CHANGELOG.md'))
 
 
 if __name__ == '__main__':

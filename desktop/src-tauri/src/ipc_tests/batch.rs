@@ -180,6 +180,29 @@ fn ipc_watch_batch_replays_then_delivers_live_messages() {
             json!({"type":"postschanged","error":error})
         );
     }
+    batch.youtube_changed(Some("视频异常".into()));
+    assert_eq!(
+        rx.try_recv().unwrap().2,
+        json!({"type":"youtubechanged","error":"视频异常"})
+    );
+    assert!(
+        invoke_json(&view, "watch_batch", json!({"progress":"__CHANNEL__:43"}))
+            .unwrap()
+            .is_null()
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (43, 0, json!({"type":"youtubechanged","error":"视频异常"}))
+    );
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (43, 1, json!({"type":"scheduleerror","message":"live"}))
+    );
+    batch.youtube_changed(None);
+    assert_eq!(
+        rx.try_recv().unwrap(),
+        (43, 2, json!({"type":"youtubechanged","error":null}))
+    );
     assert!(rx.try_recv().is_err());
 }
 

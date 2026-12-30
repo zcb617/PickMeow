@@ -1,6 +1,6 @@
 mod library;
 mod media;
-pub use library::{list_posts, read_post};
+pub use library::{list_posts, read_post, set_favorite};
 pub use media::AuthorMedia;
 
 use crate::{

@@ -111,6 +111,7 @@ fn validate_worktree(data: &Path, daily: &Path) -> std::io::Result<()> {
         "schedule.json",
         "window.json",
         "sync.json",
+        "updates.json",
     ] {
         let path = data.join(name);
         let meta = match path.symlink_metadata() {
@@ -161,6 +162,9 @@ mod ipc_tests;
 ipc_registry! {
     typed: [
         about_info,
+        update_status,
+        configure_updates,
+        run_update::<tauri::Wry>,
         open_project_home,
         window_settings,
         update_window_settings,
@@ -179,6 +183,9 @@ ipc_registry! {
         batch_history::<tauri::Wry>,
         short_post_history::<tauri::Wry>,
         short_post_details::<tauri::Wry>,
+        youtube_history::<tauri::Wry>,
+        youtube_details::<tauri::Wry>,
+        control_youtube,
         batch_details::<tauri::Wry>,
         batch_screenshot::<tauri::Wry>,
         watch_batch::<tauri::Wry>,
@@ -192,6 +199,8 @@ ipc_registry! {
         list_follows::<tauri::Wry>,
         parse_profile,
         follow::<tauri::Wry>,
+        refresh_youtube_profile::<tauri::Wry>,
+        youtube_avatars::<tauri::Wry>,
         edit_follow::<tauri::Wry>,
         unfollow::<tauri::Wry>,
         set_collection_enabled::<tauri::Wry>,
@@ -203,7 +212,17 @@ ipc_registry! {
         import_archive::<tauri::Wry>,
         list_articles::<tauri::Wry>,
         list_short_posts::<tauri::Wry>,
+        set_short_post_favorite::<tauri::Wry>,
         get_short_post_media::<tauri::Wry>,
+        list_youtube_videos::<tauri::Wry>,
+        youtube_channel_id::<tauri::Wry>,
+        get_youtube_video::<tauri::Wry>,
+        get_youtube_cover::<tauri::Wry>,
+        set_youtube_favorite::<tauri::Wry>,
+        youtube_favorite_count::<tauri::Wry>,
+        open_youtube_source::<tauri::Wry>,
+        youtube_metric_history::<tauri::Wry>,
+        sync_youtube_metrics::<tauri::Wry>,
         search_articles::<tauri::Wry>,
         set_favorite::<tauri::Wry>,
         open_source::<tauri::Wry>,
@@ -1267,8 +1286,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 services::archive::set_article_video_project(project)?;
             }
             app.manage(commands::DataRoot(data.clone()));
+            let release = RuntimeConfig::is_release();
+            let cache = if release { app.path().app_cache_dir()? } else { data.join("cache") };
+            let updater = services::updates::Updater::new(data.clone(), cache.join("updates"), env!("CARGO_PKG_VERSION"), release);
+            if release {
+                tauri::async_runtime::spawn(updater.clone().schedule());
+            }
+            app.manage(updater);
             services::archive::history::recover(&data).map_err(std::io::Error::other)?;
             services::short_post::recover(&data).map_err(std::io::Error::other)?;
+            services::youtube::recover(&data).map_err(std::io::Error::other)?;
             let server = social_api::ApiServerHandle::startup(data.clone());
             app.manage(tauri::async_runtime::block_on(server));
             match tauri::async_runtime::block_on(social_api::ArticleVideoServer::start()) {
@@ -1286,6 +1313,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             services::schedule::tick_posts(&post_data, &batch),
                         ) {
                             batch.posts_changed(Some(error.to_string()));
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                    }
+                })?;
+            let youtube_data = data.clone();
+            let youtube_app = app.handle().clone();
+            std::thread::Builder::new()
+                .name("youtube-schedule".into())
+                .spawn(move || {
+                    let batch = youtube_app.state::<services::archive::Batch>();
+                    loop {
+                        if let Err(error) = tauri::async_runtime::block_on(
+                            services::schedule::tick_youtube(&youtube_data, &batch),
+                        ) {
+                            batch.youtube_changed(Some(error.to_string()));
                         }
                         std::thread::sleep(std::time::Duration::from_secs(5));
                     }
@@ -1355,6 +1397,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     desktop.run(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
+            if !services::youtube::shutdown_ytd_invocations() {
+                eprintln!("[退出] 等待 YouTube ytd 清理超时");
+            }
             if let Some(server) = app.try_state::<social_api::ArticleVideoServer>() {
                 tauri::async_runtime::block_on(server.shutdown());
             }

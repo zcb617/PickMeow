@@ -33,4 +33,6 @@ pub struct Follow {
     pub name: String,
     pub notes: String,
     pub enabled: bool,
+    /// Local library identity only; not evidence for binding a channel during collection.
+    pub youtube_archive_id: Option<String>,
 }

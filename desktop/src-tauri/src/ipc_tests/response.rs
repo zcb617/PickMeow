@@ -8,7 +8,7 @@ use specta::{
 use std::{io, path::Path};
 use tauri_specta::{BuilderConfiguration, LanguageExt};
 
-pub(super) const RAW_COMMANDS: [&str; 7] = [
+pub(super) const RAW_COMMANDS: [&str; 8] = [
     "batch_screenshot",
     "get_article_video_poster",
     "get_cover",
@@ -16,6 +16,7 @@ pub(super) const RAW_COMMANDS: [&str; 7] = [
     "get_short_post_media",
     "get_version_cover",
     "get_version_media",
+    "get_youtube_cover",
 ];
 
 pub(super) struct CheckedTypescript;

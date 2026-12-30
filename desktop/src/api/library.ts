@@ -31,6 +31,9 @@ export const metricHistory = (id: string) => unwrapResponse(commands.metricHisto
 export const syncMetrics = (id: string) => unwrapResponse(commands.syncMetrics(id))
 export const listArticles = () => unwrapResponse(commands.listArticles())
 export const listShortPosts = () => unwrapResponse(commands.listShortPosts())
+export async function setShortPostFavorite(id: string, enabled: boolean) {
+  await unwrapResponse(commands.setShortPostFavorite(id, enabled), 'empty')
+}
 export const searchArticles = (query: string) => unwrapResponse(commands.searchArticles(query))
 export async function setFavorite(id: string, enabled: boolean) {
   await unwrapResponse(commands.setFavorite(id, enabled), 'empty')

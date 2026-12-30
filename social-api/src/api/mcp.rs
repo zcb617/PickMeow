@@ -13,8 +13,14 @@ use social_dto::contracts::api::{
     ArticleImageMetaDto, ArticleVideoFrameMetaDto, ArticleVideoFramesMetaDto, ImageToolRequest,
     MetricToolRequest, VideoFramesToolRequest, VideoInfoToolRequest,
 };
-use social_model::models::api::{QueryError, QueryResult};
-use social_service::services::archive;
+use social_dto::contracts::youtube::{
+    YoutubeVideoDetailDto, YoutubeVideoDto, YoutubeVideoQuery, YoutubeVideoToolRequest,
+};
+use social_model::models::{
+    api::{QueryError, QueryResult},
+    youtube::ListQuery,
+};
+use social_service::services::{archive, youtube};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -106,6 +112,17 @@ fn tools() -> Value {
         "timestamps": {"type":"array","items":{"type":"number","minimum":0},"minItems":1,"maxItems":8,"description":"精看模式指定秒数列表（1 至 8 个，不可与 count 同时传入，不可超出视频时长）"}
     }));
     video_frames["required"] = json!(["id", "position"]);
+    let video_list = schema(json!({
+        "keyword": string,
+        "channelId": string,
+        "fromDate": {"type":"string","format":"date","description":"发布日期下界（YYYY-MM-DD，含）"},
+        "toDate": {"type":"string","format":"date","description":"发布日期上界（YYYY-MM-DD，含）"},
+        "sort": {"type":"string","enum":["published","views","likes","comments"]},
+        "offset": {"type":"integer","minimum":0},
+        "limit": {"type":"integer","minimum":1,"description":"不指定时返回全部匹配项"}
+    }));
+    let mut youtube_video = schema(json!({"id":string}));
+    youtube_video["required"] = json!(["id"]);
     json!({"tools":[
     {"name":"list_authors","description":"查询作者及归档统计","inputSchema":schema(json!({"q":string,"onlyWithArticles":{"type":"boolean"}}))},
     {"name":"list_articles","description":"筛选文章元数据，互动条件基于最新快照","inputSchema":schema(list)},
@@ -114,7 +131,9 @@ fn tools() -> Value {
     {"name":"get_article_metrics","description":"按 id 或 ids 获取最新互动，二选一","inputSchema":schema(json!({"id":string,"ids":ids(100)}))},
     {"name":"get_article_image","description":"按文章 ID 获取封面图或正文指定 position 的本地归档图片，返回多模态图像内容","inputSchema":image},
     {"name":"get_article_video_info","description":"按文章 ID 与视频块 position 获取本地归档视频的时长、分辨率、音轨与大小等元信息（仅 Linux 支持）","inputSchema":video_info},
-    {"name":"get_article_video_frames","description":"按文章 ID 与视频块 position 均匀抽帧或按指定秒数抽取视频画面，返回多模态图像列表（仅 Linux 支持）","inputSchema":video_frames}
+    {"name":"get_article_video_frames","description":"按文章 ID 与视频块 position 均匀抽帧或按指定秒数抽取视频画面，返回多模态图像列表（仅 Linux 支持）","inputSchema":video_frames},
+    {"name":"list_youtube_videos","description":"检索已归档的 YouTube 视频素材（标题、频道、逐字稿），仅返回元数据","inputSchema":video_list},
+    {"name":"get_youtube_video","description":"按视频编号读取已归档的 YouTube 逐字稿全文及原有时间戳","inputSchema":youtube_video}
     ]})
 }
 #[derive(Deserialize)]
@@ -130,12 +149,52 @@ fn text_content<T: Serialize>(value: T) -> QueryResult<Vec<McpContent>> {
     let text = serde_json::to_string(&value).map_err(|_| QueryError::Internal)?;
     Ok(vec![McpContent::Text { text }])
 }
+#[derive(Serialize)]
+struct YoutubeVideoPage {
+    limit: Option<u32>,
+    offset: u32,
+    items: Vec<YoutubeVideoDto>,
+}
+
+fn list_youtube_videos(
+    data: &std::path::Path,
+    query: YoutubeVideoQuery,
+) -> QueryResult<YoutubeVideoPage> {
+    let query = ListQuery::try_from(query).map_err(QueryError::Invalid)?;
+    let videos = youtube::list(data, &query)
+        .map_err(|_| QueryError::Unavailable("无法检索已归档的 YouTube 视频"))?;
+    let items = videos
+        .into_iter()
+        .map(YoutubeVideoDto::try_from)
+        .collect::<Result<_, _>>()
+        .map_err(|_| QueryError::Internal)?;
+    Ok(YoutubeVideoPage {
+        limit: query.limit,
+        offset: query.offset,
+        items,
+    })
+}
+
 fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpContent>> {
     let mut args = call.arguments.unwrap_or_else(|| json!({}));
     match call.name.as_str() {
         "list_authors" => text_content(archive::authors(&data, decode(args)?)?),
         "list_articles" => text_content(archive::query_articles(&data, decode(args)?)?),
         "get_article" => text_content(http::content(data, decode(args)?)?),
+        "list_youtube_videos" => {
+            if args.get("favoritesOnly").is_some() {
+                return Err(QueryError::Invalid(
+                    "工具参数无效，请检查字段名、类型和必填参数",
+                ));
+            }
+            text_content(list_youtube_videos(&data, decode(args)?)?)
+        }
+        "get_youtube_video" => {
+            let r: YoutubeVideoToolRequest = decode(args)?;
+            let detail = youtube::detail(&data, &r.id)
+                .map_err(|_| QueryError::Unavailable("无法读取指定视频的已归档逐字稿"))?;
+            text_content(YoutubeVideoDetailDto::try_from(detail).map_err(|_| QueryError::Internal)?)
+        }
         "get_articles_batch" => {
             if args.get("ids").is_none() && args.get("filter").is_none() {
                 let fields = args

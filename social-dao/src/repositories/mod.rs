@@ -5,4 +5,6 @@ pub mod browser;
 pub mod harness;
 pub mod short_post;
 pub mod sync_settings;
+pub mod updates;
 pub mod window;
+pub mod youtube;

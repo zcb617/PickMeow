@@ -1,13 +1,16 @@
 //! Entry point shared by on-demand collection and the scheduler. A scheduled
 //! input has already claimed its own slot; a manual input never reads the plan.
-use super::{account, archive, short_post};
+use super::{account, archive, short_post, youtube};
 use crate::{
     models::{
         collection::{AuthorCompletion, ManualResult, Progress, Request},
         schedule::CollectionKind,
         ImportResult,
     },
-    platforms::x::{self, short_post::LinkedPost},
+    platforms::{
+        x::{self, short_post::LinkedPost},
+        youtube::is_youtube_link,
+    },
 };
 pub use short_post::CollectionSource;
 use std::{collections::HashSet, ops::RangeInclusive, path::Path};
@@ -26,6 +29,7 @@ pub enum Job {
     Manual(Request, CollectionSource),
     ScheduledArticles(archive::ScheduledRun),
     ScheduledPosts(short_post::Prepared),
+    ScheduledYoutube(youtube::Prepared),
 }
 
 pub async fn run(
@@ -44,6 +48,31 @@ pub async fn run(
         Job::ScheduledPosts(task) => {
             short_post::execute(data, task, || batch.posts_changed(None)).await?;
             return Ok(None);
+        }
+        Job::ScheduledYoutube(task) => {
+            youtube::run(data, youtube::Job::Scheduled(task), || {
+                batch.youtube_changed(None)
+            })
+            .await?;
+            return Ok(None);
+        }
+        Job::Manual(Request::YoutubeChannels { account_ids, days }, _) => {
+            youtube::run(data, youtube::Job::Channels { account_ids, days }, || {
+                batch.youtube_changed(None)
+            })
+            .await?
+        }
+        Job::Manual(Request::YoutubeRetry { task_id }, _) => {
+            youtube::run(data, youtube::Job::Retry(task_id), || {
+                batch.youtube_changed(None)
+            })
+            .await?
+        }
+        Job::Manual(Request::Link(url), _) if is_youtube_link(&url) => {
+            youtube::run(data, youtube::Job::Link(url), || {
+                batch.youtube_changed(None)
+            })
+            .await?
         }
         Job::Manual(
             Request::Authors {

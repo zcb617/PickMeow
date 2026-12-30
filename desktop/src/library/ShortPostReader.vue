@@ -1,20 +1,72 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { ShortPost } from '../api/library';
+import FavoriteButton from './FavoriteButton.vue';
 import ShortPostMedia from './ShortPostMedia.vue';
 import { displayHandle } from './shortPostView';
 
-const props = defineProps<{ post: ShortPost; published: string | null }>();
+const props = defineProps<{
+  post: ShortPost;
+  published: string | null;
+  saving: boolean;
+  inFavorites?: boolean;
+}>();
+const emit = defineEmits<{ favorite: [] }>();
 const contents = computed(() => [props.post.content, ...props.post.quotes]);
 </script>
 
 <template>
-  <section class="short-reader" aria-label="推文预览">
+  <article v-if="inFavorites" class="scroll post-detail" aria-label="推文预览" tabindex="0">
+    <header>
+      <strong>{{
+        `${post.content.author.name} ${displayHandle(post.content.author.handle)}`.trim()
+      }}</strong>
+      <small>{{ published?.slice(0, 16).replace('T', ' ') ?? '时间未知' }}</small>
+      <FavoriteButton
+        in-favorites
+        label
+        :saved="post.favorite"
+        :busy="saving"
+        @toggle="emit('favorite')"
+      />
+    </header>
+    <div>
+      <small v-if="post.reposters.length">
+        转发者：{{ post.reposters.map(a => a.name || displayHandle(a.handle)).join('、') }}
+      </small>
+      <template v-for="(content, depth) in contents" :key="depth">
+        <p v-if="!depth && content.text">{{ content.text }}</p>
+        <span v-else-if="depth" class="post-quote">
+          <strong>{{
+            `引用 · ${content.author.name} ${displayHandle(content.author.handle)}`
+          }}</strong>
+          <span>{{ content.text }}</span>
+        </span>
+        <ShortPostMedia
+          v-for="(kind, position) in content.media"
+          :key="position"
+          :id="post.id"
+          :depth="depth"
+          :position="position"
+          :kind="kind"
+          :preview="false"
+        />
+      </template>
+    </div>
+  </article>
+  <section v-else class="short-reader" aria-label="推文预览">
     <header>
       <strong
         >{{ post.content.author.name }} {{ displayHandle(post.content.author.handle) }}</strong
       >
       <span>{{ published?.slice(0, 16).replace('T', ' ') ?? '时间未知' }}</span>
+      <FavoriteButton
+        class="favorite"
+        label
+        :saved="post.favorite"
+        :busy="saving"
+        @toggle="emit('favorite')"
+      />
     </header>
     <div class="short-reader-body">
       <p v-if="post.reposters.length" class="reposters">
@@ -52,7 +104,7 @@ const contents = computed(() => [props.post.content, ...props.post.quotes]);
   min-height: 0;
   min-width: 0;
 }
-header {
+.short-reader header {
   flex: 0 0 auto;
   height: auto;
   min-height: 39px;
@@ -61,8 +113,11 @@ header {
   padding-block: 6px;
   overflow-wrap: anywhere;
 }
-header strong {
+.short-reader header strong {
   color: var(--text);
+}
+.favorite {
+  margin-left: auto;
 }
 .short-reader-body {
   overflow: auto;

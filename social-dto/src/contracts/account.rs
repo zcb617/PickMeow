@@ -11,6 +11,8 @@ pub struct FollowDto {
     name: String,
     notes: String,
     enabled: bool,
+    #[serde(rename = "youtubeArchiveId", skip_serializing_if = "Option::is_none")]
+    youtube_archive_id: Option<String>,
 }
 
 impl TryFrom<Follow> for FollowDto {
@@ -23,6 +25,7 @@ impl TryFrom<Follow> for FollowDto {
             name: follow.name,
             notes: follow.notes,
             enabled: follow.enabled,
+            youtube_archive_id: follow.youtube_archive_id,
         })
     }
 }

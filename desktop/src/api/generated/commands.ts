@@ -7,6 +7,9 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	aboutInfo: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<AboutInfo_Serialize>>("about_info", undefined, options),
+	updateStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<UpdateStatus_Serialize>>("update_status", undefined, options),
+	configureUpdates: (request: UpdateSettings, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("configure_updates", { request }, options),
+	runUpdate: (action: UpdateAction, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("run_update", { action }, options),
 	openProjectHome: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_project_home", undefined, options),
 	windowSettings: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<WindowSettingsDto>>("window_settings", undefined, options),
 	updateWindowSettings: (request: UpdateWindowSettingsRequest, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<WindowSettingsDto>>("update_window_settings", { request }, options),
@@ -25,6 +28,9 @@ export const commands = {
 	batchHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BatchHistory_Serialize>>("batch_history", undefined, options),
 	shortPostHistory: (latestOnly: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<PostTaskDto_Serialize[]>>("short_post_history", { latestOnly }, options),
 	shortPostDetails: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<PostAuthorRecordDto_Serialize[]>>("short_post_details", { id }, options),
+	youtubeHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeTaskDto_Serialize[]>>("youtube_history", undefined, options),
+	youtubeDetails: (taskId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeTaskDetailsDto_Serialize>>("youtube_details", { taskId }, options),
+	controlYoutube: (taskId: JsInteger, action: Control, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("control_youtube", { taskId, action }, options),
 	batchDetails: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BatchAttempt_Serialize[]>>("batch_details", { id }, options),
 	batchScreenshot: (id: JsInteger, sequence: JsInteger, index: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("batch_screenshot", { id, sequence, index }, options),
 	watchBatch: (progress: Channel<BatchEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("watch_batch", { progress }, options),
@@ -35,21 +41,33 @@ export const commands = {
 	repairMedia: (id: string, progress: Channel<RepairProgressDto>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<MediaRepairDto>>("repair_media", { id, progress }, options),
 	repairBatchMedia: (id: JsInteger, progress: Channel<BatchMediaProgress>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BatchMediaResult>>("repair_batch_media", { id, progress }, options),
 	collectionAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Account[]>>("collection_accounts", undefined, options),
-	listFollows: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<FollowDto[]>>("list_follows", undefined, options),
+	listFollows: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<FollowDto_Serialize[]>>("list_follows", undefined, options),
 	parseProfile: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Profile>>("parse_profile", { url }, options),
-	follow: (url: string, name: string, notes: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<JsInteger>>("follow", { url, name, notes }, options),
+	follow: (url: string, name: string, notes: string, youtubeEnabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<JsInteger>>("follow", { url, name, notes, youtubeEnabled }, options),
+	refreshYoutubeProfile: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("refresh_youtube_profile", { id }, options),
+	youtubeAvatars: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<{ [key in string]: string }>>("youtube_avatars", undefined, options),
 	editFollow: (id: JsInteger, name: string, notes: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("edit_follow", { id, name, notes }, options),
 	unfollow: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("unfollow", { id }, options),
 	setCollectionEnabled: (id: JsInteger, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_collection_enabled", { id, enabled }, options),
 	openProfile: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_profile", { id }, options),
-	saveCollectionSettings: (settings: Settings, plan: Plan_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("save_collection_settings", { settings, plan }, options),
+	saveCollectionSettings: (settings: Settings, plan: SaveCollectionPlan_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("save_collection_settings", { settings, plan }, options),
 	collectBatch: (retry: boolean, source: JsInteger | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("collect_batch", { retry, source }, options),
 	controlBatch: (action: Control, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("control_batch", { action }, options),
 	stopAuthor: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("stop_author", undefined, options),
 	importArchive: (progress: Channel<ImportProgress>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ImportReport | null>>("import_archive", { progress }, options),
 	listArticles: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ArticleRow_Serialize[]>>("list_articles", undefined, options),
 	listShortPosts: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ShortPostDto_Serialize[]>>("list_short_posts", undefined, options),
+	setShortPostFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_short_post_favorite", { id, enabled }, options),
 	getShortPostMedia: (id: string, depth: number, position: number, preview: boolean, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_short_post_media", { id, depth, position, preview }, options),
+	listYoutubeVideos: (query: YoutubeVideoQuery_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeVideoDto_Serialize[]>>("list_youtube_videos", { query }, options),
+	youtubeChannelId: (accountId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("youtube_channel_id", { accountId }, options),
+	getYoutubeVideo: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeVideoDetailDto_Serialize>>("get_youtube_video", { id }, options),
+	getYoutubeCover: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_youtube_cover", { id }, options),
+	setYoutubeFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_youtube_favorite", { id, enabled }, options),
+	youtubeFavoriteCount: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<number>>("youtube_favorite_count", undefined, options),
+	openYoutubeSource: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_youtube_source", { id }, options),
+	youtubeMetricHistory: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeMetricHistoryDto_Serialize>>("youtube_metric_history", { id }, options),
+	syncYoutubeMetrics: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeMetricHistoryDto_Serialize>>("sync_youtube_metrics", { id }, options),
 	searchArticles: (query: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<SearchHitDto_Serialize[]>>("search_articles", { query }, options),
 	setFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_favorite", { id, enabled }, options),
 	openSource: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_source", { id }, options),
@@ -325,6 +343,10 @@ export type ArticleVideoPlaybackDto = {
 	url: string,
 };
 
+export type AttemptStage = "channel" | "transcript" | "metrics";
+
+export type AttemptStatus = "skipped" | "pending" | "running" | "success" | "partial" | "failed" | "interrupted";
+
 export type AuthorItemKind = "paywall" | "failed" | "missing_media";
 
 export type AuthorPhase = "scan" | "collect";
@@ -421,9 +443,9 @@ export type BatchAuthorCounts = {
 
 export type BatchEvent = BatchEvent_Serialize | BatchEvent_Deserialize;
 
-export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "youtubechanged"; error?: string | null } | { type: "progresserror"; message: string };
 
-export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "youtubechanged"; error: string | null } | { type: "progresserror"; message: string };
 
 export type BatchHistory = BatchHistory_Serialize | BatchHistory_Deserialize;
 
@@ -564,15 +586,15 @@ export type CollectAuthors = string | string[];
 
 export type CollectRequest = CollectRequest_Serialize | CollectRequest_Deserialize;
 
-export type CollectRequest_Deserialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes?: number | null; postMinutes?: number | null; author?: CollectAuthors | null } | { mode: "link"; url: string };
+export type CollectRequest_Deserialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes?: number | null; postMinutes?: number | null; author?: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds?: JsInteger[] | null; days: number } | { mode: "youtubeRetry"; taskId: JsInteger };
 
-export type CollectRequest_Serialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes: number | null; postMinutes: number | null; author: CollectAuthors | null } | { mode: "link"; url: string };
+export type CollectRequest_Serialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes: number | null; postMinutes: number | null; author: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds: JsInteger[] | null; days: number } | { mode: "youtubeRetry"; taskId: JsInteger };
 
 export type CollectResult = CollectResult_Serialize | CollectResult_Deserialize;
 
-export type CollectResult_Deserialize = { mode: "authors"; articles?: ArticleCollection_Deserialize | null; posts?: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] };
+export type CollectResult_Deserialize = { mode: "authors"; articles?: ArticleCollection_Deserialize | null; posts?: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId?: string | null; existing?: boolean | null };
 
-export type CollectResult_Serialize = { mode: "authors"; articles: ArticleCollection_Serialize | null; posts: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] };
+export type CollectResult_Serialize = { mode: "authors"; articles: ArticleCollection_Serialize | null; posts: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId: string | null; existing: boolean | null };
 
 export type CollectionKind = "Articles" | "post";
 
@@ -594,11 +616,22 @@ export type CollectionSettings_Serialize = {
 
 export type Control = "continue" | "pause" | "stop";
 
-export type FollowDto = {
+export type FollowDto = FollowDto_Serialize | FollowDto_Deserialize;
+
+export type FollowDto_Deserialize = {
 	id: JsInteger,
 	name: string,
 	notes: string,
 	enabled: boolean,
+	youtubeArchiveId?: string | null,
+} & Profile;
+
+export type FollowDto_Serialize = {
+	id: JsInteger,
+	name: string,
+	notes: string,
+	enabled: boolean,
+	youtubeArchiveId?: string,
 } & Profile;
 
 export type HarnessBatchResultDto = HarnessBatchResultDto_Serialize | HarnessBatchResultDto_Deserialize;
@@ -723,6 +756,7 @@ export type Plan_Deserialize = {
 	times: string[],
 	scope?: CollectionKind[],
 	post?: PostPlan,
+	youtube?: YoutubePlan_Deserialize,
 };
 
 export type Plan_Serialize = {
@@ -730,6 +764,7 @@ export type Plan_Serialize = {
 	times: string[],
 	scope: CollectionKind[],
 	post: PostPlan,
+	youtube: YoutubePlan_Serialize,
 };
 
 export type Platform = "x" | "youtube";
@@ -810,6 +845,11 @@ export type Profile = {
 	url: string,
 };
 
+export type ReleaseNotes = {
+	version: string,
+	notes: string,
+};
+
 export type RepairProgressDto = { phase: "connecting" } | { phase: "verifying" } | { phase: "downloading"; done: JsInteger; total: JsInteger; failed: JsInteger; item: string } | { phase: "saving"; downloaded: JsInteger; total: JsInteger };
 
 export type ResyncResultDto = ResyncResultDto_Serialize | ResyncResultDto_Deserialize;
@@ -841,6 +881,24 @@ export type SaveApiServiceRequest = {
 	host: string,
 	port: number,
 	token: string,
+};
+
+export type SaveCollectionPlan = SaveCollectionPlan_Serialize | SaveCollectionPlan_Deserialize;
+
+export type SaveCollectionPlan_Deserialize = {
+	enabled: boolean,
+	times: string[],
+	scope?: CollectionKind[],
+	post?: PostPlan,
+	youtube?: YoutubePlan_Deserialize | null,
+};
+
+export type SaveCollectionPlan_Serialize = {
+	enabled: boolean,
+	times: string[],
+	scope: CollectionKind[],
+	post: PostPlan,
+	youtube: YoutubePlan_Serialize | null,
 };
 
 export type SearchHitDto = SearchHitDto_Serialize | SearchHitDto_Deserialize;
@@ -885,6 +943,7 @@ export type ShortPostDto = ShortPostDto_Serialize | ShortPostDto_Deserialize;
 export type ShortPostDto_Deserialize = {
 	id: string,
 	publishedMs: JsInteger,
+	favorite: boolean,
 	content: ShortPostContent,
 	quotes: ShortPostContent[],
 	reposters: ShortPostAuthor[],
@@ -894,6 +953,7 @@ export type ShortPostDto_Deserialize = {
 export type ShortPostDto_Serialize = {
 	id: string,
 	publishedMs: JsInteger,
+	favorite: boolean,
 	content: ShortPostContent,
 	quotes: ShortPostContent[],
 	reposters: ShortPostAuthor[],
@@ -922,6 +982,8 @@ export type ShortPostMetrics_Serialize = {
 
 export type SnippetField = "handle" | "excerpt" | "body";
 
+export type Sort = "published" | "views" | "likes" | "comments";
+
 export type StartupAvailabilityDto = "available" | "non_release" | "unsupported_platform";
 
 export type StartupStateDto = {
@@ -935,15 +997,46 @@ export type SyncSettingsDto = {
 	videoMaxMiB: number,
 };
 
+export type TaskKind = "channels" | "link" | "metrics";
+
 export type TaskStatus = "running" | "interrupted" | "stopped" | "success" | "partial" | "failed" | "skipped";
 
 export type TaskTrigger = "scheduled" | "manual";
 
 export type Trigger = "manual" | "retry" | "scheduled";
 
+export type UpdateAction = "check" | "download" | "cancel" | "install";
+
+export type UpdatePhase = "unchecked" | "checking" | "current" | "available" | "downloading" | "ready" | "installing" | "failed";
+
+export type UpdateSettings = {
+	autoCheck: boolean,
+	autoDownload: boolean,
+};
+
 export type UpdateStartupRequest = {
 	autoStart: boolean,
 	startMinimized: boolean,
+};
+
+export type UpdateStatus = UpdateStatus_Serialize | UpdateStatus_Deserialize;
+
+export type UpdateStatus_Deserialize = {
+	settings: UpdateSettings,
+	phase: UpdatePhase,
+	latest?: string | null,
+	releases: ReleaseNotes[],
+	percent: number,
+	error?: string | null,
+};
+
+export type UpdateStatus_Serialize = {
+	settings: UpdateSettings,
+	phase: UpdatePhase,
+	latest: string | null,
+	releases: ReleaseNotes[],
+	percent: number,
+	error: string | null,
 };
 
 export type UpdateWindowSettingsRequest = {
@@ -952,6 +1045,316 @@ export type UpdateWindowSettingsRequest = {
 
 export type WindowSettingsDto = {
 	closeToTray: boolean,
+};
+
+export type YoutubeAttemptDto = YoutubeAttemptDto_Serialize | YoutubeAttemptDto_Deserialize;
+
+export type YoutubeAttemptDto_Deserialize = {
+	sequence: JsInteger,
+	target: YoutubeAttemptTargetDto_Deserialize,
+	result: YoutubeAttemptResultDto_Deserialize,
+	resolved: boolean,
+};
+
+export type YoutubeAttemptDto_Serialize = {
+	sequence: JsInteger,
+	target: YoutubeAttemptTargetDto_Serialize,
+	result: YoutubeAttemptResultDto_Serialize,
+	resolved: boolean,
+};
+
+export type YoutubeAttemptResultDto = YoutubeAttemptResultDto_Serialize | YoutubeAttemptResultDto_Deserialize;
+
+export type YoutubeAttemptResultDto_Deserialize = {
+	status: AttemptStatus,
+	added: number,
+	completeScan: boolean,
+	failures: YoutubeVideoFailureDto[],
+	reason?: string | null,
+};
+
+export type YoutubeAttemptResultDto_Serialize = {
+	status: AttemptStatus,
+	added: number,
+	completeScan: boolean,
+	failures: YoutubeVideoFailureDto[],
+	reason: string | null,
+};
+
+export type YoutubeAttemptTargetDto = YoutubeAttemptTargetDto_Serialize | YoutubeAttemptTargetDto_Deserialize;
+
+export type YoutubeAttemptTargetDto_Deserialize = {
+	stage: AttemptStage,
+	accountId?: JsInteger | null,
+	channelId?: string | null,
+	videoId?: string | null,
+	name: string,
+	window?: YoutubeWindowDto | null,
+	automaticRetry: boolean,
+};
+
+export type YoutubeAttemptTargetDto_Serialize = {
+	stage: AttemptStage,
+	accountId: JsInteger | null,
+	channelId: string | null,
+	videoId: string | null,
+	name: string,
+	window: YoutubeWindowDto | null,
+	automaticRetry: boolean,
+};
+
+export type YoutubeLatestMetricsDto = YoutubeLatestMetricsDto_Serialize | YoutubeLatestMetricsDto_Deserialize;
+
+export type YoutubeLatestMetricsDto_Deserialize = {
+	views?: YoutubeMetricValueDto | null,
+	likes?: YoutubeMetricValueDto | null,
+	comments?: YoutubeMetricValueDto | null,
+};
+
+export type YoutubeLatestMetricsDto_Serialize = {
+	views: YoutubeMetricValueDto | null,
+	likes: YoutubeMetricValueDto | null,
+	comments: YoutubeMetricValueDto | null,
+};
+
+export type YoutubeMetricCountsDto = YoutubeMetricCountsDto_Serialize | YoutubeMetricCountsDto_Deserialize;
+
+export type YoutubeMetricCountsDto_Deserialize = {
+	views?: string | null,
+	likes?: string | null,
+	comments?: string | null,
+};
+
+export type YoutubeMetricCountsDto_Serialize = {
+	views: string | null,
+	likes: string | null,
+	comments: string | null,
+};
+
+export type YoutubeMetricHistoryDto = YoutubeMetricHistoryDto_Serialize | YoutubeMetricHistoryDto_Deserialize;
+
+export type YoutubeMetricHistoryDto_Deserialize = {
+	latest: YoutubeLatestMetricsDto_Deserialize,
+	snapshots: YoutubeMetricSnapshotDto_Deserialize[],
+};
+
+export type YoutubeMetricHistoryDto_Serialize = {
+	latest: YoutubeLatestMetricsDto_Serialize,
+	snapshots: YoutubeMetricSnapshotDto_Serialize[],
+};
+
+export type YoutubeMetricSnapshotDto = YoutubeMetricSnapshotDto_Serialize | YoutubeMetricSnapshotDto_Deserialize;
+
+export type YoutubeMetricSnapshotDto_Deserialize = {
+	observedMs: JsInteger,
+	values: YoutubeMetricCountsDto_Deserialize,
+};
+
+export type YoutubeMetricSnapshotDto_Serialize = {
+	observedMs: JsInteger,
+	values: YoutubeMetricCountsDto_Serialize,
+};
+
+export type YoutubeMetricValueDto = {
+	count: string,
+	observedMs: JsInteger,
+};
+
+export type YoutubePlan = YoutubePlan_Serialize | YoutubePlan_Deserialize;
+
+export type YoutubePlan_Deserialize = {
+	enabled: boolean,
+	times: string[],
+	poToken?: boolean,
+	useGpu?: boolean,
+};
+
+export type YoutubePlan_Serialize = {
+	enabled: boolean,
+	times: string[],
+	poToken: boolean,
+	useGpu: boolean,
+};
+
+export type YoutubeRunPhase = "running" | "cooldown" | "pausing" | "paused" | "stopping";
+
+export type YoutubeRunState = YoutubeRunState_Serialize | YoutubeRunState_Deserialize;
+
+export type YoutubeRunState_Deserialize = {
+	phase: YoutubeRunPhase,
+	restricted: boolean,
+	videos?: YoutubeVideoProgress | null,
+};
+
+export type YoutubeRunState_Serialize = {
+	phase: YoutubeRunPhase,
+	restricted: boolean,
+	videos: YoutubeVideoProgress | null,
+};
+
+export type YoutubeTaskDetailsDto = YoutubeTaskDetailsDto_Serialize | YoutubeTaskDetailsDto_Deserialize;
+
+export type YoutubeTaskDetailsDto_Deserialize = {
+	task: YoutubeTaskDto_Deserialize,
+	attempts: YoutubeAttemptDto_Deserialize[],
+	run?: YoutubeRunState_Deserialize | null,
+};
+
+export type YoutubeTaskDetailsDto_Serialize = {
+	task: YoutubeTaskDto_Serialize,
+	attempts: YoutubeAttemptDto_Serialize[],
+	run: YoutubeRunState_Serialize | null,
+};
+
+export type YoutubeTaskDto = YoutubeTaskDto_Serialize | YoutubeTaskDto_Deserialize;
+
+export type YoutubeTaskDto_Deserialize = {
+	id: JsInteger,
+	kind: TaskKind,
+	trigger: YoutubeTaskTrigger,
+	sourceTaskId?: JsInteger | null,
+	plannedMs?: JsInteger | null,
+	startedMs: JsInteger,
+	endedMs?: JsInteger | null,
+	status: YoutubeTaskStatus,
+	stopped: boolean,
+	added: number,
+	error?: string | null,
+	unresolved: number,
+	resolved: boolean,
+};
+
+export type YoutubeTaskDto_Serialize = {
+	id: JsInteger,
+	kind: TaskKind,
+	trigger: YoutubeTaskTrigger,
+	sourceTaskId: JsInteger | null,
+	plannedMs: JsInteger | null,
+	startedMs: JsInteger,
+	endedMs: JsInteger | null,
+	status: YoutubeTaskStatus,
+	stopped: boolean,
+	added: number,
+	error: string | null,
+	unresolved: number,
+	resolved: boolean,
+};
+
+export type YoutubeTaskStatus = "running" | "success" | "partial" | "failed" | "interrupted" | "skipped";
+
+export type YoutubeTaskTrigger = "manual" | "scheduled" | "retry";
+
+export type YoutubeTranscriptDto = YoutubeTranscriptDto_Serialize | YoutubeTranscriptDto_Deserialize;
+
+export type YoutubeTranscriptDto_Deserialize = {
+	text: string,
+	language?: string | null,
+	segments: YoutubeTranscriptSegmentDto_Deserialize[],
+};
+
+export type YoutubeTranscriptDto_Serialize = {
+	text: string,
+	language: string | null,
+	segments: YoutubeTranscriptSegmentDto_Serialize[],
+};
+
+export type YoutubeTranscriptSegmentDto = YoutubeTranscriptSegmentDto_Serialize | YoutubeTranscriptSegmentDto_Deserialize;
+
+export type YoutubeTranscriptSegmentDto_Deserialize = {
+	startMs?: JsInteger | null,
+	endMs?: JsInteger | null,
+	text: string,
+	append: boolean,
+	offsets: YoutubeTranscriptWordOffsetDto[],
+};
+
+export type YoutubeTranscriptSegmentDto_Serialize = {
+	startMs: JsInteger | null,
+	endMs: JsInteger | null,
+	text: string,
+	append: boolean,
+	offsets: YoutubeTranscriptWordOffsetDto[],
+};
+
+export type YoutubeTranscriptWordOffsetDto = {
+	offsetMs: JsInteger,
+	text: string,
+};
+
+export type YoutubeVideoDetailDto = YoutubeVideoDetailDto_Serialize | YoutubeVideoDetailDto_Deserialize;
+
+export type YoutubeVideoDetailDto_Deserialize = {
+	summary: YoutubeVideoDto_Deserialize,
+	transcript: YoutubeTranscriptDto_Deserialize,
+};
+
+export type YoutubeVideoDetailDto_Serialize = {
+	summary: YoutubeVideoDto_Serialize,
+	transcript: YoutubeTranscriptDto_Serialize,
+};
+
+export type YoutubeVideoDto = YoutubeVideoDto_Serialize | YoutubeVideoDto_Deserialize;
+
+export type YoutubeVideoDto_Deserialize = {
+	id: string,
+	channelId: string,
+	channelName: string,
+	title: string,
+	url: string,
+	publishedDate: string,
+	durationMs?: JsInteger | null,
+	favorite: boolean,
+	hasCover: boolean,
+	metrics: YoutubeLatestMetricsDto_Deserialize,
+};
+
+export type YoutubeVideoDto_Serialize = {
+	id: string,
+	channelId: string,
+	channelName: string,
+	title: string,
+	url: string,
+	publishedDate: string,
+	durationMs: JsInteger | null,
+	favorite: boolean,
+	hasCover: boolean,
+	metrics: YoutubeLatestMetricsDto_Serialize,
+};
+
+export type YoutubeVideoFailureDto = {
+	videoId: string,
+	reason: string,
+};
+
+export type YoutubeVideoProgress = { phase: "scan"; found: number } | { phase: "process"; done: number; total: number };
+
+export type YoutubeVideoQuery = YoutubeVideoQuery_Serialize | YoutubeVideoQuery_Deserialize;
+
+export type YoutubeVideoQuery_Deserialize = {
+	keyword?: string | null,
+	channelId?: string | null,
+	fromDate?: string | null,
+	toDate?: string | null,
+	favoritesOnly?: boolean,
+	sort?: Sort | null,
+	limit?: number | null,
+	offset?: number | null,
+};
+
+export type YoutubeVideoQuery_Serialize = {
+	keyword: string | null,
+	channelId: string | null,
+	fromDate: string | null,
+	toDate: string | null,
+	favoritesOnly: boolean,
+	sort: Sort | null,
+	limit: number | null,
+	offset: number | null,
+};
+
+export type YoutubeWindowDto = {
+	fromDate: string,
+	toDate: string,
 };
 
 /* Tauri Specta runtime */

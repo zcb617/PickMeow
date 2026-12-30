@@ -74,6 +74,9 @@ pub enum Event {
     PostsChanged {
         error: Option<String>,
     },
+    YoutubeChanged {
+        error: Option<String>,
+    },
 }
 
 #[derive(Clone, Serialize)]

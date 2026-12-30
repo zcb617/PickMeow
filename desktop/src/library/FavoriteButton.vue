@@ -1,16 +1,40 @@
 <script setup lang="ts">
-defineProps<{ saved: boolean; busy: boolean; label?: boolean }>();
+defineProps<{
+  saved: boolean;
+  busy: boolean;
+  label?: boolean;
+  description?: string;
+  inFavorites?: boolean;
+}>();
 defineEmits<{ toggle: [] }>();
 </script>
 
 <template>
   <button
-    class="star"
+    v-if="inFavorites"
+    type="button"
+    :class="label ? 'push' : ['star', { on: saved }]"
+    :aria-pressed="saved"
+    :disabled="busy"
+    :title="saved ? '取消个人收藏' : '加入个人收藏'"
+    :aria-label="
+      (saved ? '取消个人收藏' : '加入个人收藏') + (description ? `：${description}` : '')
+    "
+    @click.stop="$emit('toggle')"
+    @dblclick.stop
+  >
+    {{ saved ? (label ? '★ 已收藏' : '★') : label ? '☆ 收藏' : '☆' }}
+  </button>
+  <button
+    v-else
+    class="star library-star"
     :class="{ labeled: label }"
     :aria-pressed="saved"
     :disabled="busy"
     :title="saved ? '取消个人收藏' : '加入个人收藏'"
-    :aria-label="saved ? '取消个人收藏' : '加入个人收藏'"
+    :aria-label="
+      (saved ? '取消个人收藏' : '加入个人收藏') + (description ? `：${description}` : '')
+    "
     @click.stop="$emit('toggle')"
     @dblclick.stop
   >
@@ -24,7 +48,7 @@ defineEmits<{ toggle: [] }>();
 </template>
 
 <style scoped>
-.star {
+.library-star {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -35,23 +59,23 @@ defineEmits<{ toggle: [] }>();
   border: 0;
   color: #7a899c;
 }
-.star svg {
+.library-star svg {
   width: 16px;
   height: 16px;
   stroke-linejoin: round;
 }
-.star.labeled {
+.library-star.labeled {
   padding: 4px 8px;
   border: 1px solid var(--line);
   color: var(--text);
 }
-.star:hover {
+.library-star:hover {
   background: #e8edf4;
 }
-.star[aria-pressed='true'] {
+.library-star[aria-pressed='true'] {
   color: #976116;
 }
-.star[aria-pressed='true'] svg {
+.library-star[aria-pressed='true'] svg {
   fill: #c68725;
 }
 </style>

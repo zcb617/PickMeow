@@ -14,6 +14,13 @@ pub enum Request {
         authors: Option<Vec<String>>,
     },
     Link(String),
+    YoutubeChannels {
+        account_ids: Option<Vec<i64>>,
+        days: u32,
+    },
+    YoutubeRetry {
+        task_id: i64,
+    },
 }
 
 pub enum Progress {
@@ -36,5 +43,11 @@ pub enum ManualResult {
         id: String,
         existing: bool,
         warnings: Vec<String>,
+    },
+    Youtube {
+        task_id: i64,
+        status: TaskStatus,
+        video_id: Option<String>,
+        existing: Option<bool>,
     },
 }

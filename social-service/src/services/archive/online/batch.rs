@@ -27,6 +27,7 @@ enum Discovery {
 struct Feed {
     history: Vec<Event>,
     post_error: Option<String>,
+    youtube_error: Option<String>,
     observer: Option<Box<dyn Fn(Event) + Send>>,
 }
 
@@ -70,6 +71,11 @@ impl Batch {
                 error: Some(error.clone()),
             });
         }
+        if let Some(error) = &feed.youtube_error {
+            send(Event::YoutubeChanged {
+                error: Some(error.clone()),
+            });
+        }
         for event in &feed.history {
             send(event.clone());
         }
@@ -91,6 +97,14 @@ impl Batch {
             send(Event::PostsChanged {
                 error: feed.post_error.clone(),
             });
+        }
+    }
+
+    pub fn youtube_changed(&self, error: Option<String>) {
+        let mut feed = self.feed.lock().unwrap();
+        feed.youtube_error = error.clone();
+        if let Some(send) = &feed.observer {
+            send(Event::YoutubeChanged { error });
         }
     }
 

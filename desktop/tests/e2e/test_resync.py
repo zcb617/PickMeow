@@ -199,8 +199,8 @@ class TestResync(AppTest):
 
         self.click_prefix("采集任务")
         self.click("采集配置")
-        self.choose("Docker 浏览器")
-        self.fill("Docker 浏览器 CDP 地址", cdp.url)
+        self.choose('Docker浏览器')
+        self.fill("Docker浏览器地址", cdp.url)
         with self.observe("save_collection_settings") as saved:
             self.click("保存配置")
         self.assertTrue(saved.ok, saved.error)

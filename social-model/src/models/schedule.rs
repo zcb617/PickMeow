@@ -40,6 +40,18 @@ impl Default for PostPlan {
     }
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct YoutubePlan {
+    pub enabled: bool,
+    pub times: Vec<String>,
+    #[serde(default)]
+    pub po_token: bool,
+    #[serde(default)]
+    pub use_gpu: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
 pub struct Plan {
@@ -49,6 +61,8 @@ pub struct Plan {
     pub scope: Vec<CollectionKind>,
     #[serde(default)]
     pub post: PostPlan,
+    #[serde(default)]
+    pub youtube: YoutubePlan,
 }
 
 impl Default for Plan {
@@ -58,6 +72,7 @@ impl Default for Plan {
             times: Vec::new(),
             scope: default_scope(),
             post: PostPlan::default(),
+            youtube: YoutubePlan::default(),
         }
     }
 }
@@ -77,4 +92,27 @@ pub struct Schedule {
     pub through: Option<NaiveDateTime>,
     // Activation time or last claimed interval boundary, in UTC rather than local wall time.
     pub post_through: Option<DateTime<Utc>>,
+    pub youtube_through: Option<NaiveDateTime>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_schedule_defaults_to_disabled_youtube_without_losing_article_progress() {
+        let saved: Schedule = serde_json::from_str(
+            r#"{"enabled":true,"times":["08:00"],"through":"2026-12-12T08:00:00"}"#,
+        )
+        .unwrap();
+        assert_eq!(saved.plan.youtube, YoutubePlan::default());
+        assert!(saved.youtube_through.is_none());
+        assert_eq!(saved.through.unwrap().to_string(), "2026-12-12 08:00:00");
+        let config = serde_json::to_value(saved.plan).unwrap();
+        assert_eq!(
+            config["youtube"],
+            serde_json::json!({"enabled":false,"times":[],"poToken":false,"useGpu":false})
+        );
+        assert!(config.get("youtube_through").is_none());
+    }
 }

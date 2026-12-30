@@ -14,6 +14,7 @@ mod safe_integer;
 pub mod startup;
 pub mod sync_settings;
 pub mod window;
+pub mod youtube;
 
 pub use account::FollowDto;
 pub use author::{AuthorProgressDto, AuthorReportDto};

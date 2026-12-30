@@ -29,6 +29,11 @@ pub fn list_posts(data: &Path) -> ImportResult<Vec<ArchivedShortPost>> {
     Ok(posts)
 }
 
+pub fn set_favorite(data: &Path, id: &str, enabled: bool) -> ImportResult<()> {
+    // The repository targets the top-level archive, not any nested quoted post.
+    short_post::set_favorite(data, id, enabled)
+}
+
 enum MediaRead {
     Local(Vec<u8>),
     Online(PostMedia),

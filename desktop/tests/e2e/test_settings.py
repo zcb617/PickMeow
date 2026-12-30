@@ -41,8 +41,8 @@ class TestSettings(AppTest):
         self.click_prefix("采集任务")
         self.click("采集配置")
         self.assertFalse(self._js('return !!document.querySelector("dialog[open]")'))
-        self.assertNotEqual(self.value("日常浏览器 CDP 地址"), url)
-        self.fill("日常浏览器 CDP 地址", url)
+        self.assertNotEqual(self.value("日常浏览器地址"), url)
+        self.fill("日常浏览器地址", url)
 
         with self.observe("save_collection_settings") as saved:
             self.click("保存配置")
@@ -55,13 +55,13 @@ class TestSettings(AppTest):
             self.click("采集配置")
         self.assertTrue(loaded.ok, loaded.error)
         self.assertEqual(loaded.data["settings"]["localUrl"], url)
-        self.assertEqual(self.value("日常浏览器 CDP 地址"), url)
+        self.assertEqual(self.value("日常浏览器地址"), url)
         self.screenshot("settings-open")
 
     def test_scheduled_post_history_without_browser_or_manual_dispatch(self):
         self.click_prefix("采集任务")
         self.click("采集配置")
-        self.click("启用短文采集")
+        self.click("启用短文定时采集")
         self.click("保存配置")
         self.wait_text("配置已保存并生效")
         # Only move the test sandbox's clock boundary. The empty roster avoids real HTTP.
@@ -93,11 +93,19 @@ class TestSettings(AppTest):
             ''')
 
         def toggle(key):
-            self._js('document.querySelector(`input[type=checkbox][value="${arguments[0]}"]`).click()', key)
+            self._js('document.querySelector(`#section-x input[type=checkbox][value="${arguments[0]}"]`).click()', key)
 
         both = [["长文", "Articles", True, False], ["短文", "post", True, False]]
         post_only = [["长文", "Articles", False, False], ["短文", "post", True, True]]
         self.assertEqual(options(), both)
+        self.assertTrue(self._js('''
+            const boxes = document.querySelectorAll('#section-x input[type=checkbox]');
+            return boxes.length === 2 && [...boxes].every(box => {
+                const style = getComputedStyle(box);
+                return style.width === '14px' && style.height === '14px'
+                    && style.backgroundImage.includes('data:image/svg+xml');
+            });
+        '''))
         toggle("post")
         self.assertEqual(options(), [["长文", "Articles", True, True], ["短文", "post", False, False]])
         self.click("放弃修改")
@@ -151,33 +159,32 @@ class TestSettings(AppTest):
         self.wait_text("推特采集", "采集范围", "长文采集", "短文采集")
 
         def scope(key):
-            self._js('document.querySelector(`input[type=checkbox][value="${arguments[0]}"]`).click()', key)
+            self._js('document.querySelector(`#section-x input[type=checkbox][value="${arguments[0]}"]`).click()', key)
 
         def switch(kind):
             return self._js('''
-                const el = document.querySelector(`button[aria-label="启用${arguments[0]}采集"]`)
-                return [el.disabled, el.getAttribute("aria-checked"), el.innerText.trim(),
-                        getComputedStyle(el).color, getComputedStyle(el.querySelector("i")).backgroundColor]
+                const el = document.querySelector(`button[aria-label="启用${arguments[0]}定时采集"]`)
+                return [el.disabled, el.getAttribute("aria-checked"), el.classList.contains('on')]
             ''', kind)
 
-        self.assertEqual(switch("短文")[:3], [False, "false", "已关闭"])
+        self.assertEqual(switch("短文")[:3], [False, "false", False])
         self.assertEqual(self.value("短文采集间隔"), "1")
-        self.assertEqual(switch("长文")[:3], [False, "false", "已关闭"])
+        self.assertEqual(switch("长文")[:3], [False, "false", False])
         self.click("＋ 添加时间")
         self.click("确定")
         self.wait_hidden("每天执行")
-        self.click("启用长文采集")
-        self.click("启用短文采集")
+        self.click("启用长文定时采集")
+        self.click("启用短文定时采集")
         self.fill("短文采集间隔", "15")
-        self.click("短文采集间隔单位")
         self._js('''
-            const choices = [...document.querySelectorAll('[role=option]')]
-            choices.find(el => el.innerText.trim() === '分钟').click()
+            const unit = document.querySelector('select[aria-label="短文时间单位"]');
+            unit.value = 'minutes';
+            unit.dispatchEvent(new Event('change', {bubbles:true}));
         ''')
-        self.wait_text("分钟")
+        self.assertEqual(self.value('短文时间单位'), 'minutes')
         article, post = switch("长文"), switch("短文")
-        self.assertEqual(article[:3], [False, "true", "已开启"])
-        self.assertEqual(post[:3], [False, "true", "已开启"])
+        self.assertEqual(article[:3], [False, "true", True])
+        self.assertEqual(post[:3], [False, "true", True])
         self.assertEqual(self.value("短文采集间隔"), "15")
         # Wait for WebKit to paint the changed interval and dismiss the dropdown.
         self._call('/execute/async', {
@@ -208,10 +215,10 @@ class TestSettings(AppTest):
             self.click("采集配置")
         self.assertTrue(loaded.ok, loaded.error)
         self.assertEqual(loaded.data["plan"], plan)
-        self.click("启用长文采集")
+        self.click("启用长文定时采集")
         self.wait_text(plan["times"][0], "＋ 添加时间")
         self.wait_hidden("每天执行")
-        self.click("修改时间 " + plan["times"][0])
+        self.click("修改长文时间 " + plan["times"][0])
         self.click("取消编辑")
         self.assertEqual(switch("短文"), [True, *post[1:]])
         scope("post")
@@ -225,21 +232,23 @@ class TestSettings(AppTest):
         self.click_prefix("采集任务")
         self.click("采集配置")
         self.assertFalse(self._js('return !!document.querySelector("dialog[open]")'))
-        original = self.value("日常浏览器 CDP 地址")
-        self.fill("日常浏览器 CDP 地址", "invalid")
+        original = self.value("日常浏览器地址")
+        self.fill("日常浏览器地址", "invalid")
         with self.observe("save_collection_settings") as saved:
             self.click("保存配置")
         self.assertEqual(saved.args["settings"]["localUrl"], "invalid")
         self.assertFalse(saved.ok)
         self.assertIn("本机 CDP 地址", saved.error)
-        self.assertEqual(self.alert(), saved.error)
+        self.assertEqual(self.alert(), '请检查浏览器地址')
+        self.assertEqual(self._js('return document.querySelector("#config-feedback").title'), saved.error)
         self.click("放弃修改")
-        self.assertEqual(self.value("日常浏览器 CDP 地址"), original)
+        self.assertEqual(self.value("日常浏览器地址"), original)
 
     def test_follows_and_task_configure_use_main_pane(self):
-        self.assertEqual(self._js('return document.querySelectorAll("select").length'), 0)
+        self.assertFalse(self._js('return [...document.querySelectorAll("select")].some(el => el.checkVisibility())'))
         self.assertEqual(self._js('''
             return [...document.querySelectorAll('main header button, main header input')]
+                .filter(el => el.getClientRects().length)
                 .map(el => [el.getAttribute('role'), el.textContent.trim()]);
         '''), [['tab', '长文'], ['tab', '短文']])
         self.screenshot("library-open")
@@ -251,7 +260,7 @@ class TestSettings(AppTest):
 
         self.click_prefix("采集任务")
         self.wait_text("当前任务", "历史记录", "采集配置", "当前没有正在运行的采集任务", "＋ 发起采集")
-        self.assertEqual(self._js('return document.querySelectorAll(".tabs button").length'), 3)
+        self.assertEqual(self._js('return document.querySelectorAll(".task-tabs button").length'), 3)
         self.screenshot("tasks-open")
 
         self.click("＋ 发起采集")

@@ -13,6 +13,8 @@ pub mod schedule;
 pub mod short_post;
 pub mod startup;
 pub mod sync_settings;
+pub mod updates;
 pub mod window;
 pub mod x;
+pub mod youtube;
 pub type ImportResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

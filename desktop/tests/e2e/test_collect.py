@@ -28,8 +28,8 @@ class TestCollect(AppTest):
         cdp = _MockCdp(responses)
         self.addCleanup(cdp.close)
         self.click('采集配置')
-        self.choose('Docker 浏览器')
-        self.fill('Docker 浏览器 CDP 地址', cdp.url)
+        self.choose('Docker浏览器')
+        self.fill('Docker浏览器地址', cdp.url)
         with self.observe('save_collection_settings') as saved:
             self.click('保存配置')
         self.assertTrue(saved.ok, saved.error)
@@ -235,10 +235,10 @@ class TestCollect(AppTest):
             return self._js('return document.querySelector(".collect-dialog").getBoundingClientRect().height')
 
         self.click('平台')
-        self._wait('X 平台选项', lambda: self._js('''
-            const options = document.querySelectorAll('[role="listbox"][aria-label="平台"] [role="option"]');
-            return options.length === 1 && options[0].getAttribute('aria-selected') === 'true' &&
-                   options[0].querySelector('.text').innerText === 'X';
+        self._wait('X 和 YouTube 平台选项', lambda: self._js('''
+            const options = [...document.querySelectorAll('[role="listbox"][aria-label="平台"] [role="option"]')];
+            return options.map(el => el.querySelector('.text').innerText).join('|') === 'X|YouTube' &&
+                   options[0].getAttribute('aria-selected') === 'true';
         '''))
         self.screenshot('platform')
         self.click('平台')

@@ -122,6 +122,128 @@ async fn auth_and_body_limit() {
     s.listener.stop().await;
 }
 #[tokio::test]
+async fn mcp_youtube_search_pages_local_transcripts_and_reads_original_text() {
+    let s = TestServer::new().await;
+    let db = rusqlite::Connection::open(s._dir.path().join("library.sqlite")).unwrap();
+    let text = "稀有短语\n未改写的最后一行。";
+    for (id, published_date, transcript) in [
+        ("Example_V01", "2026-05-02", text),
+        ("Example_V02", "2026-05-01", "稀有短语"),
+    ] {
+        db.execute(
+            "INSERT INTO youtube_videos (video_id,channel_id,channel_name,title,published_date,source_url,transcript,language,segments)
+             VALUES(?1,'UC0000000000000000000000','示例频道','测试标题',?2,?3,?4,'zh',?5)",
+            rusqlite::params![id, published_date, format!("https://www.youtube.com/watch?v={id}"), transcript,
+                r#"[{"start_ms":0,"end_ms":1000,"text":"稀有短语","append":false,"offsets":[{"offset_ms":0,"text":"稀有"}]}]"#],
+        ).unwrap();
+    }
+    let params = |name, args| json!({"name":name,"arguments":args});
+    let decoded = |result: Value| {
+        assert_eq!(result["isError"], false, "{result}");
+        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let page = decoded(
+        s.rpc(
+            "tools/call",
+            params("list_youtube_videos", json!({"keyword":"稀有短语"})),
+        )
+        .await,
+    );
+    assert!(page["limit"].is_null());
+    assert_eq!(page["offset"], 0);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    assert_eq!(page["items"][0]["id"], "Example_V01");
+    assert_eq!(page["items"][0]["publishedDate"], "2026-05-02");
+    assert!(page["items"][0].get("publishedMs").is_none());
+    assert!(page["items"][0].get("transcript").is_none());
+    let same_day = decoded(
+        s.rpc(
+            "tools/call",
+            params(
+                "list_youtube_videos",
+                json!({"fromDate":"2026-05-02","toDate":"2026-05-02"}),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(same_day["items"], json!([page["items"][0]]));
+    let next = decoded(
+        s.rpc(
+            "tools/call",
+            params(
+                "list_youtube_videos",
+                json!({"keyword":"稀有短语","limit":1,"offset":1}),
+            ),
+        )
+        .await,
+    );
+    assert_eq!(next["items"].as_array().unwrap().len(), 1);
+    assert_eq!(next["items"][0]["id"], "Example_V02");
+    let detail = decoded(
+        s.rpc(
+            "tools/call",
+            params("get_youtube_video", json!({"id":"Example_V01"})),
+        )
+        .await,
+    );
+    assert_eq!(detail["summary"], page["items"][0]);
+    assert_eq!(
+        detail["transcript"],
+        json!({"text":text,"language":"zh","segments":[
+        {"startMs":0,"endMs":1000,"text":"稀有短语","append":false,"offsets":[{"offsetMs":0,"text":"稀有"}]}]})
+    );
+    db.execute_batch("WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<102)
+        INSERT INTO youtube_videos (video_id,channel_id,channel_name,title,published_date,source_url,transcript,segments)
+        SELECT printf('Page%07d',i),'UC0000000000000000000000','示例频道','分页验证','2026-05-01','https://example.org','分页正文','[]' FROM ids").unwrap();
+    for (args, expected) in [
+        (json!({"keyword":"分页验证"}), 102),
+        (json!({"keyword":"分页验证","limit":101}), 101),
+    ] {
+        let result = decoded(
+            s.rpc("tools/call", params("list_youtube_videos", args))
+                .await,
+        );
+        assert_eq!(result["items"].as_array().unwrap().len(), expected);
+    }
+    for (name, args) in [
+        ("list_youtube_videos", json!({"limit":0})),
+        ("list_youtube_videos", json!({"fromMs":2,"toMs":1})),
+        (
+            "list_youtube_videos",
+            json!({"fromDate":"2026-05-02T00:00:00Z"}),
+        ),
+        (
+            "list_youtube_videos",
+            json!({"fromDate":"2026-05-02","toDate":"2026-05-01"}),
+        ),
+        ("list_youtube_videos", json!({"unknown":true})),
+        ("list_youtube_videos", json!({"favoritesOnly":true})),
+        ("get_youtube_video", json!({"id":"absent"})),
+        (
+            "get_youtube_video",
+            json!({"url":"https://www.youtube.com/watch?v=Example_V01"}),
+        ),
+        ("sync_youtube_metrics", json!({"id":"Example_V01"})),
+        (
+            "set_youtube_favorite",
+            json!({"id":"Example_V01","enabled":true}),
+        ),
+        ("set_short_post_favorite", json!({"id":"7","enabled":true})),
+    ] {
+        let rejection = s.rpc("tools/call", params(name, args)).await;
+        assert_eq!(rejection["isError"], true, "{rejection}");
+        assert!(!rejection.to_string().contains("library.sqlite"));
+    }
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM youtube_tasks", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    s.listener.stop().await;
+}
+
+#[tokio::test]
 async fn filters_sort_and_pages() {
     let s = TestServer::new().await;
     let authors = s.get("authors", 200).await;
@@ -486,7 +608,11 @@ async fn mcp_protocol_and_tools() {
     assert_eq!(notification.status(), 202);
     assert_eq!(s.rpc("ping", json!({})).await, json!({}));
     let tools = s.rpc("tools/list", json!({})).await;
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 8);
+    let tools = tools["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 10);
+    for name in ["list_youtube_videos", "get_youtube_video"] {
+        assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
+    }
     for (tool, good, bad, expected) in [
         ("list_authors", json!({}), json!({"q":1}), "articleCount"),
         (

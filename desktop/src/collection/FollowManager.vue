@@ -6,19 +6,25 @@ import {
   listFollows,
   openProfile,
   parseProfile,
+  refreshYoutubeProfile,
   setCollectionEnabled,
   unfollow,
   type Follow,
   type Platform,
   type Profile,
 } from '../api/accounts';
-
+import { collectionSettings, type SchedulePlan } from '../api/browser';
 import SelectBox from '../SelectBox.vue';
+import { youtubeScheduleSummary } from './youtubeView';
 
 const props = defineProps<{ active: boolean }>();
 const emit = defineEmits<{
   collect: [handle: string];
   view: [handle: string];
+  collectYoutube: [accountId: number];
+  openYoutubeVideos: [accountId: number];
+  openYoutubeSettings: [];
+  youtubeProfileChanged: [];
   count: [label: string];
 }>();
 const rosterEl = ref<HTMLElement>();
@@ -28,6 +34,12 @@ const loading = ref(false);
 const busy = ref(false);
 const error = ref('');
 const formError = ref('');
+const feedback = ref('');
+watch(feedback, (message, _, cleanup) => {
+  if (!message) return;
+  const timer = setTimeout(() => (feedback.value = ''), 3200);
+  cleanup(() => clearTimeout(timer));
+});
 const query = ref('');
 const platform = ref<Platform | 'all'>('all');
 const status = ref('');
@@ -35,14 +47,16 @@ const statusOptions = [
   { value: '', label: '全部状态' },
   { value: '已启用', label: '已启用' },
   { value: '已暂停', label: '已暂停' },
-  { value: '待接入', label: '待接入' },
 ];
 const labels = { all: '全部', x: 'X', youtube: 'YouTube' };
 const tabs = ['all', 'x', 'youtube'] as const;
 const count = (key: typeof platform.value) =>
   key === 'all' ? rows.value.length : rows.value.filter(a => a.platform === key).length;
-const state = (a: Follow) =>
-  a.platform === 'youtube' ? '待接入' : a.enabled ? '已启用' : '已暂停';
+const state = (a: Follow) => (a.enabled ? '已启用' : '已暂停');
+const youtubePlan = ref<SchedulePlan['youtube']>();
+const enabledChannels = computed(
+  () => rows.value.filter(a => a.platform === 'youtube' && a.enabled).length,
+);
 const visible = computed(() => {
   const terms = query.value.toLowerCase().trim().split(/\s+/);
   return rows.value.filter(a => {
@@ -70,19 +84,34 @@ async function reload() {
 onMounted(reload);
 watch(
   () => props.active,
-  active => {
-    if (active && !loading.value) void reload();
+  async (active, _, cleanup) => {
+    if (!active) return;
+    if (!loading.value) void reload();
+    let stale = false;
+    cleanup(() => {
+      stale = true;
+    });
+    youtubePlan.value = undefined;
+    try {
+      const data = await collectionSettings();
+      if (!stale) youtubePlan.value = data.plan.youtube;
+    } catch {
+      // The configuration page provides the actionable error; keep roster actions available.
+    }
   },
+  { immediate: true },
 );
 const action = ref<'add' | 'edit' | 'remove'>('add');
 const current = ref<Follow>();
 const url = ref('');
 const name = ref('');
 const notes = ref('');
+const youtubeEnabled = ref(false);
 const preview = ref<Profile>();
 const parseError = ref('');
 watch(url, (value, _, cleanup) => {
   preview.value = undefined;
+  youtubeEnabled.value = false;
   parseError.value = '';
   if (!value) return;
   let stale = false;
@@ -101,7 +130,7 @@ watch(url, (value, _, cleanup) => {
 });
 
 async function showForm(mode: typeof action.value, account?: Follow) {
-  formError.value = '';
+  formError.value = feedback.value = '';
   current.value = account;
   action.value = mode;
   url.value = '';
@@ -111,19 +140,57 @@ async function showForm(mode: typeof action.value, account?: Follow) {
   editor.value?.showModal();
 }
 
+const refreshing = ref<number>();
+const profileError = ref<{ id: number; message: string }>();
+async function refreshProfile(id: number, added = false) {
+  refreshing.value = id;
+  profileError.value = undefined;
+  feedback.value = '';
+  try {
+    await refreshYoutubeProfile(id);
+    emit('youtubeProfileChanged');
+    feedback.value = added ? '已添加到本地关注名单' : '已刷新频道资料';
+  } catch (e) {
+    profileError.value = {
+      id,
+      message: (added ? '已添加关注，' : '') + '频道资料获取失败：' + e + '。请点击「刷新」重试。',
+    };
+  } finally {
+    refreshing.value = undefined;
+  }
+}
+
 async function save() {
-  if (busy.value) return;
+  if (busy.value || (!current.value && !preview.value)) return;
   formError.value = '';
   busy.value = true;
   try {
     const account = current.value;
     let added: number | undefined;
     if (!account) {
-      added = await follow(url.value, name.value, notes.value);
-      platform.value = 'all';
+      const youtube = preview.value?.platform === 'youtube';
+      added = await follow(
+        url.value,
+        name.value,
+        notes.value,
+        youtube ? youtubeEnabled.value : undefined,
+      );
+      if (youtube) await refreshProfile(added, true);
+      platform.value = youtube ? 'youtube' : 'all';
       status.value = query.value = '';
-    } else if (action.value === 'remove') await unfollow(account.id);
-    else await editFollow(account.id, name.value, notes.value);
+    } else if (action.value === 'remove') {
+      await unfollow(account.id);
+      if (account.platform === 'youtube') feedback.value = '已取消关注，已归档素材保留';
+    } else {
+      const youtube = account.platform === 'youtube';
+      const nickname = youtube ? name.value.trim() || account.handle : name.value;
+      await editFollow(account.id, nickname, notes.value);
+      if (youtube) {
+        platform.value = 'youtube';
+        status.value = query.value = '';
+        feedback.value = '已更新关注信息';
+      }
+    }
     editor.value?.close();
     await reload();
     if (added !== undefined) {
@@ -139,14 +206,26 @@ async function save() {
   }
 }
 
-async function perform(account: Follow, operation: 'open' | 'toggle') {
+async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh') {
   if (busy.value) return;
   busy.value = true;
-  error.value = '';
+  error.value = feedback.value = '';
   try {
     if (operation === 'open') await openProfile(account.id);
-    else {
+    else if (operation === 'refresh') {
+      await refreshProfile(account.id);
+      await reload();
+    } else {
       await setCollectionEnabled(account.id, !account.enabled);
+      if (account.platform === 'youtube') {
+        feedback.value = account.enabled
+          ? '仅暂停定时采集，仍可手动采集'
+          : youtubePlan.value?.enabled === false
+            ? '频道已启用，YouTube 总开关仍关闭'
+            : youtubePlan.value?.enabled
+              ? '已启用，将在下一计划时间采集'
+              : '频道定时采集已启用，不会立即发起任务';
+      }
       await reload();
     }
   } catch (e) {
@@ -159,84 +238,138 @@ async function perform(account: Follow, operation: 'open' | 'toggle') {
 
 <template>
   <main class="follows">
-    <header>
-      <strong>关注管理 <span>/ 本地关注名单</span></strong>
-    </header>
-    <div class="bar tools">
-      <button
-        v-for="tab in tabs"
-        :key="tab"
-        :aria-pressed="platform === tab"
-        @click="platform = tab"
-      >
-        {{ labels[tab] }} {{ count(tab) }}
-      </button>
+    <header>关注管理<small>/ 本地关注名单</small><span class="push"></span></header>
+    <div class="bar">
+      <div class="tabs">
+        <button
+          v-for="tab in tabs"
+          :key="tab"
+          type="button"
+          class="tab"
+          :class="{ on: platform === tab }"
+          :aria-pressed="platform === tab"
+          @click="platform = tab"
+        >
+          {{ labels[tab] }} {{ count(tab) }}
+        </button>
+      </div>
       <input
+        id="roster-search"
         v-model="query"
+        class="push"
         type="search"
         aria-label="搜索关注名单"
         placeholder="搜索昵称、@账号、备注"
       />
       <SelectBox v-model="status" label="采集状态" :options="statusOptions" align="right" />
-      <button class="primary" :disabled="busy || loading" @click="showForm('add')">
+      <button type="button" class="primary" :disabled="busy || loading" @click="showForm('add')">
         ＋ 添加关注
       </button>
     </div>
-    <div v-if="error" role="alert" class="warn error-bar">
-      {{ error }} <button @click="reload">重试</button>
+    <div v-if="platform !== 'x'" class="hint">
+      {{
+        `YouTube · ${youtubeScheduleSummary(youtubePlan)}　${enabledChannels} 个频道已启用。暂停只影响定时采集。`
+      }}<button type="button" class="link" @click="emit('openYoutubeSettings')">采集配置</button>
     </div>
-    <div ref="rosterEl" class="roster table-pane">
-      <table>
+    <div v-if="error" role="alert" class="hint danger">
+      {{ error }} <button type="button" @click="reload">重试</button>
+    </div>
+    <div ref="rosterEl" class="scroll">
+      <table class="roster">
         <thead>
           <tr>
-            <th>平台</th>
+            <th class="platform">平台</th>
             <th>作者 / 主页</th>
-            <th>备注</th>
-            <th>采集状态</th>
-            <th>操作</th>
+            <th class="notes">备注</th>
+            <th class="status">{{ platform === 'youtube' ? '定时采集' : '采集状态' }}</th>
+            <th class="actions">操作</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody id="accounts">
           <tr v-for="a in visible" :key="a.id" :data-account="a.id">
-            <td>{{ labels[a.platform] }}</td>
+            <td class="platform">{{ labels[a.platform] }}</td>
             <td>
               <button
+                type="button"
                 class="link"
+                style="text-align: left; white-space: normal"
                 :title="`打开主页：${a.url}`"
                 :disabled="busy"
                 @click="perform(a, 'open')"
               >
-                {{ a.name }}<span>@{{ a.handle }} ↗</span>
+                <span class="name">{{ a.name }}</span><small>@{{ a.handle }} ↗</small>
               </button>
+              <div v-if="profileError?.id === a.id" role="alert" class="danger">
+                {{ profileError.message }}
+              </div>
             </td>
-            <td :title="a.notes">{{ a.notes || '—' }}</td>
-            <td>
-              <span :class="{ active: a.enabled }">{{ state(a) }}</span>
+            <td class="notes muted" :title="a.notes">{{ a.notes || '—' }}</td>
+            <td class="nowrap">
+              <span class="live" :class="a.enabled ? 'ok' : 'muted'">{{ state(a) }}</span>
             </td>
-            <td>
-              <template v-if="a.platform === 'x'">
-                <button :disabled="busy" @click="emit('view', a.handle)">文章</button>
-                <button v-if="a.enabled" :disabled="busy" @click="emit('collect', a.handle)">
-                  采集
+            <td class="actions">
+              <div class="buttons">
+                <template v-if="a.platform === 'x'">
+                  <button type="button" :disabled="busy" @click="emit('view', a.handle)">
+                    文章
+                  </button>
+                  <button
+                    v-if="a.enabled"
+                    type="button"
+                    :disabled="busy"
+                    @click="emit('collect', a.handle)"
+                  >
+                    采集
+                  </button>
+                </template>
+                <template v-else-if="a.platform === 'youtube'">
+                  <button type="button" :disabled="busy" @click="emit('openYoutubeVideos', a.id)">
+                    视频
+                  </button>
+                  <button type="button" :disabled="busy" @click="emit('collectYoutube', a.id)">
+                    采集
+                  </button>
+                </template>
+                <button
+                  type="button"
+                  :disabled="busy"
+                  :aria-label="
+                    a.platform === 'youtube'
+                      ? `${a.enabled ? '暂停' : '启用'} ${a.name} 的定时采集`
+                      : undefined
+                  "
+                  @click="perform(a, 'toggle')"
+                >
+                  {{ a.enabled ? '暂停' : a.platform === 'youtube' ? '启用' : '恢复' }}
                 </button>
-                <button :disabled="busy" @click="perform(a, 'toggle')">
-                  {{ a.enabled ? '暂停' : '恢复' }}
+                <button
+                  v-if="a.platform === 'youtube'"
+                  type="button"
+                  :disabled="busy"
+                  @click="perform(a, 'refresh')"
+                >
+                  {{ refreshing === a.id ? '刷新中' : '刷新' }}
                 </button>
-              </template>
-              <button :disabled="busy" @click="showForm('edit', a)">编辑</button>
-              <button :disabled="busy" @click="showForm('remove', a)">取消关注</button>
+                <button type="button" :disabled="busy" @click="showForm('edit', a)">编辑</button>
+                <button type="button" :disabled="busy" @click="showForm('remove', a)">
+                  取消关注
+                </button>
+              </div>
+            </td>
+          </tr>
+          <tr v-if="!visible.length && !error">
+            <td colspan="5" class="empty">
+              <span role="status">{{ loading ? '正在加载…' : '没有匹配的关注账号' }}</span>
             </td>
           </tr>
         </tbody>
       </table>
-      <p v-if="!visible.length && !error" role="status">
-        {{ loading ? '正在加载…' : rows.length ? '没有匹配的关注账号' : '还没有关注账号' }}
-      </p>
     </div>
     <footer>
-      共 {{ visible.length }} 个账号 · 仅管理本地名单，不改变平台上的关注关系。YouTube
-      暂不支持采集。
+      <span id="roster-total">共 {{ visible.length }} 个账号</span>
+      <span class="push">仅管理本地关注名单</span>
     </footer>
+    <div class="toast" role="status">{{ feedback }}</div>
     <dialog
       ref="editor"
       class="editor"
@@ -247,185 +380,83 @@ async function perform(account: Follow, operation: 'open' | 'toggle') {
         <h2 id="edit-title">
           {{ action === 'add' ? '添加关注' : action === 'edit' ? '编辑关注' : '取消关注' }}
         </h2>
-        <p v-if="current">
-          {{ labels[current.platform] }} · {{ current.name }} @{{ current.handle }}
-        </p>
-        <p v-if="action === 'remove'">
-          从本地关注名单移除该账号？已采集的文章、收藏和同步进度会保留。
-        </p>
+        <template v-if="action === 'remove'">
+          <p v-if="current?.platform === 'youtube'">
+            将「{{ current.name }}」移出本地关注名单？已归档素材、收藏和采集进度均保留。
+          </p>
+          <template v-else>
+            <p v-if="current">
+              {{ labels[current.platform] }} · {{ current.name }} @{{ current.handle }}
+            </p>
+            <p>从本地关注名单移除该账号？已采集的文章、收藏和同步进度会保留。</p>
+          </template>
+        </template>
         <template v-else>
-          <label v-if="!current"
-            >主页链接
-            <input
-              v-model.trim="url"
-              type="url"
-              required
-              placeholder="https://x.com/账号 或 https://www.youtube.com/@频道"
-            />
-            <span v-if="preview" class="active"
-              >{{ labels[preview.platform] }} · @{{ preview.handle }}</span
+          <p v-if="current?.platform === 'youtube'">YouTube · @{{ current.handle }}</p>
+          <p v-else-if="current">
+            {{ labels[current.platform] }} · {{ current.name }} @{{ current.handle }}
+          </p>
+          <template v-else>
+            <label class="field"
+              >主页链接<input
+                id="profile"
+                v-model.trim="url"
+                name="url"
+                type="url"
+                required
+                :placeholder="
+                  platform === 'youtube'
+                    ? 'https://www.youtube.com/@频道'
+                    : 'https://x.com/账号 或 https://www.youtube.com/@频道'
+                "
+              />
+            </label>
+            <small v-if="preview" id="preview" role="status"
+              >{{ labels[preview.platform] }} · @{{ preview.handle }}</small
             >
-            <span v-else-if="parseError" class="warn">{{ parseError }}</span>
-          </label>
-          <label
+            <small v-else-if="parseError" class="danger" role="alert">{{ parseError }}</small>
+          </template>
+          <label class="field"
             >昵称<input
               v-model="name"
+              name="name"
               maxlength="80"
-              :required="!!current"
+              :required="current?.platform === 'x'"
               placeholder="留空使用账号名"
           /></label>
-          <label>备注<textarea v-model="notes" maxlength="500" rows="3" /></label>
+          <label class="field"
+            >备注<textarea
+              v-model="notes"
+              name="notes"
+              maxlength="500"
+              :rows="current?.platform === 'x' ? 3 : 2"
+            />
+          </label>
+          <p v-if="!current && preview?.platform === 'youtube'">
+            <label
+              ><input v-model="youtubeEnabled" name="on" type="checkbox" />参与 YouTube
+              定时采集</label
+            >
+          </p>
         </template>
-        <p v-if="formError" role="alert" class="warn">{{ formError }}</p>
-        <div class="bar actions">
+        <div class="error" role="alert">{{ formError }}</div>
+        <div class="row end">
           <button type="button" :disabled="busy" @click="editor?.close()">取消</button>
-          <button :class="action === 'remove' ? 'danger' : 'primary'" :disabled="busy">
-            {{ action === 'remove' ? '确认取消关注' : '保存' }}
+          <button
+            type="submit"
+            :class="action === 'remove' ? 'danger' : 'primary'"
+            :disabled="busy || (!current && !preview)"
+          >
+            {{
+              refreshing != null
+                ? '正在获取频道资料…'
+                : action === 'remove'
+                  ? '确认取消关注'
+                  : '保存'
+            }}
           </button>
         </div>
       </form>
     </dialog>
   </main>
 </template>
-
-<style scoped>
-dialog {
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0;
-  box-shadow: 0 16px 52px #172c4520;
-}
-dialog::backdrop {
-  background: #172c4538;
-}
-.bar {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 10px var(--page-gutter);
-}
-h2 {
-  font-size: 16px;
-  margin: 0 auto 0 0;
-  color: var(--text);
-  font-weight: 600;
-}
-.tools {
-  border-bottom: 1px solid var(--line);
-}
-.tools > button {
-  height: 30px;
-}
-.tools > button:not(.primary) {
-  border-color: transparent;
-}
-.tools > button[aria-pressed='true'] {
-  background: var(--selected);
-  color: var(--accent);
-  font-weight: 600;
-}
-input,
-textarea {
-  padding: 6px 9px;
-  font: inherit;
-  color: inherit;
-  border: 1px solid #cfd8e3;
-  border-radius: 4px;
-}
-.tools input {
-  margin-left: auto;
-  width: 230px;
-  height: 30px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-.roster {
-  overflow: auto;
-  flex: 1;
-}
-table {
-  min-width: 768px;
-}
-th:first-child {
-  width: 86px;
-}
-th:nth-child(2) {
-  width: 24%;
-}
-th:nth-child(3) {
-  width: auto;
-}
-th:nth-child(4) {
-  width: 78px;
-}
-th:last-child {
-  width: 325px;
-}
-tbody tr {
-  cursor: auto;
-}
-td button {
-  margin-left: 4px;
-  padding: 4px 7px;
-}
-.link {
-  display: block;
-  text-align: left;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  color: var(--accent);
-  background: transparent;
-  border: none;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-}
-.link:hover {
-  text-decoration: underline;
-}
-.link span {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.active {
-  color: #147450;
-}
-.error-bar,
-.roster p {
-  padding: 10px var(--page-gutter);
-  font-size: 12px;
-}
-.roster p {
-  color: var(--muted);
-}
-.editor {
-  width: 440px;
-  padding: 20px;
-}
-.editor label {
-  display: grid;
-  gap: 4px;
-  margin-top: 14px;
-}
-.editor p {
-  overflow-wrap: anywhere;
-}
-textarea {
-  resize: vertical;
-}
-.actions {
-  justify-content: end;
-  padding: 18px 0 0;
-}
-.danger {
-  color: #ad3526;
-  border-color: #dba89d;
-}
-</style>

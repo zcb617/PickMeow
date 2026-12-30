@@ -22,7 +22,7 @@ class InstalledWindow(AppTest):
             return Object.fromEntries([...document.querySelectorAll('.about-info .row')]
                 .map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]))
         ''')
-        self.assertEqual(fields['产品版本'], os.environ['E2E_PACKAGE_VERSION'])
+        self.assertEqual(fields['当前版本'], os.environ['E2E_PACKAGE_VERSION'])
         self.assertRegex(fields['构建编号'], r'^(?:[0-9a-f]{7,64}|未记录)$')
         self.assertRegex(fields['运行平台'], r'^Linux \([^)]+\)$')
 

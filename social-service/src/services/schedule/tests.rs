@@ -694,3 +694,146 @@ fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> Imp
     drop(scheduled);
     Ok(())
 }
+
+#[test]
+fn youtube_plan_is_independent_of_x_and_legacy_saves_preserve_it() -> ImportResult<()> {
+    use crate::models::schedule::YoutubePlan;
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00"]);
+    draft.youtube = YoutubePlan {
+        enabled: true,
+        times: vec!["20:00".into(), "08:00".into()],
+        po_token: false,
+        use_gpu: false,
+    };
+    set_plan(data, draft.clone(), at(19, 7, 0))?;
+    let (settings, saved) = browser::configuration(data)?;
+    assert_eq!(saved.plan.youtube.times, ["08:00", "20:00"]);
+    assert!(!saved.plan.youtube.po_token);
+    assert_eq!(saved.youtube_through, Some(at(19, 7, 0)));
+
+    let mut changed = plan(&["09:00"]);
+    changed.youtube = YoutubePlan {
+        enabled: true,
+        times: vec!["08:00".into(), "08:00".into()],
+        po_token: false,
+        use_gpu: false,
+    };
+    let old_file = fs::read(data.join("browser.json"))?;
+    assert!(set_plan(data, changed.clone(), at(19, 7, 5)).is_err());
+    assert_eq!(fs::read(data.join("browser.json"))?, old_file);
+
+    save_legacy(data, settings, changed)?;
+    let (_, saved) = browser::configuration(data)?;
+    assert_eq!(saved.plan.times, ["09:00"]);
+    assert_eq!(saved.plan.youtube.times, ["08:00", "20:00"]);
+    assert_eq!(saved.youtube_through, Some(at(19, 7, 0)));
+    draft.times = saved.plan.times;
+    draft.youtube.po_token = true;
+    draft.youtube.use_gpu = true;
+    set_plan(data, draft, at(19, 7, 10))?;
+    let (_, saved_again) = browser::configuration(data)?;
+    assert!(saved_again.plan.youtube.po_token);
+    assert!(saved_again.plan.youtube.use_gpu);
+    assert_eq!(saved_again.youtube_through, Some(at(19, 7, 0)));
+    assert_eq!(saved_again.through, saved.through);
+    Ok(())
+}
+
+#[test]
+fn youtube_busy_does_not_claim_and_empty_roster_only_consumes_latest_slot() -> ImportResult<()> {
+    use crate::models::schedule::YoutubePlan;
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let mut draft = plan(&["08:00"]);
+    draft.youtube = YoutubePlan {
+        enabled: true,
+        times: vec!["08:00".into(), "20:00".into()],
+        po_token: false,
+        use_gpu: false,
+    };
+    set_plan(data, draft, at(19, 7, 0))?;
+    let lease = youtube::try_lease(data)?.unwrap();
+    let clock = || local(at(22, 21, 0));
+    assert!(claim_youtube(data, clock)?.is_none());
+    assert_eq!(
+        browser::configuration(data)?.1.youtube_through,
+        Some(at(19, 7, 0))
+    );
+    drop(lease);
+
+    assert!(claim_youtube(data, clock)?.is_none());
+    let (_, saved) = browser::configuration(data)?;
+    assert_eq!(saved.youtube_through, Some(at(22, 20, 0)));
+    assert_eq!(saved.through, Some(at(19, 7, 0)));
+    assert!(youtube::history(data)?.is_empty());
+    assert!(claim_youtube(data, clock)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn youtube_restart_marks_claimed_slot_interrupted_without_reclaiming_it() -> ImportResult<()> {
+    use crate::models::{schedule::YoutubePlan, youtube::TaskStatus};
+
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    account::follow_with_youtube(data, "https://youtube.com/@Demo", "", "", Some(true))?;
+    let future = Local::now().date_naive() + chrono::Days::new(2);
+    let at = |hour| future.and_hms_opt(hour, 30, 0).unwrap();
+    let mut draft = plan(&[]);
+    draft.enabled = false;
+    draft.youtube = YoutubePlan {
+        enabled: true,
+        times: vec!["08:00".into(), "20:00".into()],
+        po_token: false,
+        use_gpu: false,
+    };
+    set_plan(data, draft, at(7))?;
+    let task = claim_youtube(data, || local(at(8)))?.unwrap();
+    let first = youtube::history(data)?.remove(0);
+    assert_eq!(first.status, TaskStatus::Running);
+    drop(task);
+    youtube::recover(data)?;
+    assert!(claim_youtube(data, || local(at(8)))?.is_none());
+    let interrupted = youtube::history(data)?.remove(0);
+    assert_eq!(interrupted.id, first.id);
+    assert_eq!(interrupted.status, TaskStatus::Interrupted);
+    assert_eq!(interrupted.ended_ms, None);
+    assert_eq!(
+        browser::configuration(data)?.1.youtube_through,
+        Some(future.and_hms_opt(8, 0, 0).unwrap())
+    );
+    let next = claim_youtube(data, || local(at(20)))?.unwrap();
+    let history = youtube::history(data)?;
+    assert_eq!(history.len(), 2);
+    assert_ne!(history[0].id, interrupted.id);
+    assert_eq!(history[1], interrupted);
+    next.abandon(data)?;
+    Ok(())
+}
+
+#[test]
+fn youtube_progress_notification_does_not_replace_x_replay() {
+    let batch = archive::Batch::default();
+    batch.schedule_error("X 长文计划错误".into());
+    let (tx, rx) = mpsc::channel();
+    batch.watch(move |event| tx.send(event).unwrap());
+    assert!(matches!(rx.try_recv(), Ok(Event::ScheduleError { .. })));
+    batch.youtube_changed(Some("YouTube 计划错误".into()));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::YoutubeChanged { error: Some(_) })
+    ));
+    batch.youtube_changed(None);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Event::YoutubeChanged { error: None })
+    ));
+    let (tx, rx) = mpsc::channel();
+    batch.watch(move |event| tx.send(event).unwrap());
+    assert!(matches!(rx.try_recv(), Ok(Event::ScheduleError { .. })));
+    assert!(rx.try_recv().is_err());
+}

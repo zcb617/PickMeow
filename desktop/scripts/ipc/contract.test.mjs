@@ -277,6 +277,7 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
     times: [],
     scope: ['post'],
     post: { enabled: true, interval: 10, unit: 'minutes' },
+    youtube: { enabled: true, times: ['08:00'], poToken: false, useGpu: false },
   }
   const profile = { platform: 'x', handle: 'sample', url: 'https://x.com/sample' }
   const follow = { ...profile, id: 7, name: '示例', notes: '', enabled: true }
@@ -287,6 +288,7 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
     list_follows: [follow],
     parse_profile: profile,
     follow: 7,
+    youtube_avatars: { channel: 'data:image/png;base64,AA==' },
     collection_accounts: [{ handle: 'sample', name: '示例', syllables: ['shi', 'li'] }],
   }
   const calls = []
@@ -303,6 +305,8 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
   assert.deepEqual(await accounts.listFollows(), [follow])
   assert.deepEqual(await accounts.parseProfile(profile.url), profile)
   assert.equal(await accounts.follow(profile.url, '示例', ''), 7)
+  await accounts.refreshYoutubeProfile(7)
+  assert.deepEqual(await accounts.youtubeAvatars(), responses.youtube_avatars)
   await accounts.editFollow(7, '示例', '备注')
   await accounts.setCollectionEnabled(7, false)
   await accounts.unfollow(7)
@@ -315,7 +319,9 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
     ['test_browser', { settings }],
     ['list_follows', {}],
     ['parse_profile', { url: profile.url }],
-    ['follow', { url: profile.url, name: '示例', notes: '' }],
+    ['follow', { url: profile.url, name: '示例', notes: '', youtubeEnabled: null }],
+    ['refresh_youtube_profile', { id: 7 }],
+    ['youtube_avatars', {}],
     ['edit_follow', { id: 7, name: '示例', notes: '备注' }],
     ['set_collection_enabled', { id: 7, enabled: false }],
     ['unfollow', { id: 7 }],
@@ -662,6 +668,99 @@ test('short post wrappers keep quote-slot addressing and validate binary data', 
   ])
 })
 
+test('YouTube wrappers preserve nullable channel IDs, task keys and raw covers', async t => {
+  const mockIPC = await mockFrontend(t)
+  const yt = await import('../../src/api/youtube.ts')
+  const calls = []
+  const bytes = Uint8Array.of(137, 80, 78, 71).buffer
+  const empty = new ArrayBuffer(0)
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args])
+    switch (cmd) {
+      case 'list_youtube_videos':
+      case 'youtube_history':
+        return success([])
+      case 'youtube_details':
+        return Promise.reject(failure('找不到原 YouTube 采集任务'))
+      case 'youtube_channel_id':
+        return success(args.accountId === 1 ? null : 'UC0000000000000000000000')
+      case 'get_youtube_cover':
+        if (args.id === 'empty') return empty
+        if (args.id === 'json') return []
+        if (args.id === 'error') return Promise.reject('封面不可用')
+        return bytes
+      default:
+        throw new Error(`unexpected command ${cmd}`)
+    }
+  })
+  assert.deepEqual(
+    await yt.listYoutubeVideos({
+      keyword: '测试',
+      fromDate: '2026-05-01',
+      toDate: '2026-05-02',
+      offset: 1,
+    }),
+    [],
+  )
+  assert.deepEqual(await yt.youtubeHistory(), [])
+  await assert.rejects(yt.youtubeDetails(7), { code: 500, message: '找不到原 YouTube 采集任务' })
+  assert.equal(await yt.youtubeChannelId(1), null)
+  assert.equal(await yt.youtubeChannelId(2), 'UC0000000000000000000000')
+  assert.equal(await yt.getYoutubeCover('asset'), bytes)
+  assert.equal(await yt.getYoutubeCover('empty'), empty)
+  await assert.rejects(yt.getYoutubeCover('json'), TypeError)
+  await assert.rejects(yt.getYoutubeCover('error'), error => error === '封面不可用')
+  assert.deepEqual(calls, [
+    [
+      'list_youtube_videos',
+      { query: { keyword: '测试', fromDate: '2026-05-01', toDate: '2026-05-02', offset: 1 } },
+    ],
+    ['youtube_history', {}],
+    ['youtube_details', { taskId: 7 }],
+    ['youtube_channel_id', { accountId: 1 }],
+    ['youtube_channel_id', { accountId: 2 }],
+    ...['asset', 'empty', 'json', 'error'].map(id => ['get_youtube_cover', { id }]),
+  ])
+})
+
+test('favorite wrappers send exact local commands and preserve zero and business rejection', async t => {
+  const mockIPC = await mockFrontend(t)
+  const { setShortPostFavorite } = await import('../../src/api/library.ts')
+  const { listYoutubeVideos, setYoutubeFavorite, youtubeFavoriteCount } =
+    await import('../../src/api/youtube.ts')
+  const calls = []
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args])
+    switch (cmd) {
+      case 'youtube_favorite_count':
+        return success(0)
+      case 'list_youtube_videos':
+        return success([])
+      case 'set_short_post_favorite':
+        return success(null)
+      case 'set_youtube_favorite':
+        return args.id === 'missing' ? Promise.reject(failure('未找到已归档视频')) : success(null)
+      default:
+        throw new Error(`unexpected command ${cmd}`)
+    }
+  })
+  assert.equal(await youtubeFavoriteCount(), 0)
+  assert.deepEqual(await listYoutubeVideos({ favoritesOnly: true, keyword: '关键词' }), [])
+  assert.equal(await setShortPostFavorite('7', true), undefined)
+  assert.equal(await setYoutubeFavorite('Example_V01', false), undefined)
+  await assert.rejects(setYoutubeFavorite('missing', true), {
+    code: 500,
+    message: '未找到已归档视频',
+  })
+  assert.deepEqual(calls, [
+    ['youtube_favorite_count', {}],
+    ['list_youtube_videos', { query: { favoritesOnly: true, keyword: '关键词' } }],
+    ['set_short_post_favorite', { id: '7', enabled: true }],
+    ['set_youtube_favorite', { id: 'Example_V01', enabled: false }],
+    ['set_youtube_favorite', { id: 'missing', enabled: true }],
+  ])
+})
+
 test('collectContent submits explicit authors or a raw link and preserves each result', async t => {
   const mockIPC = await mockFrontend(t)
   const { collectContent } = await import('../../src/api/collection.ts')
@@ -673,11 +772,13 @@ test('collectContent submits explicit authors or a raw link and preserves each r
     posts: { type: 'task', status: 'success' },
   }
   const link = { mode: 'link', content: 'post', id: '750', existing: false, warnings: [] }
+  const youtube = { mode: 'youtube', taskId: 7, status: 'success', videoId: null, existing: null }
   mockIPC((cmd, args) => {
     assert.equal(cmd, 'collect_content')
     assert.match(JSON.parse(JSON.stringify(args.progress)), /^__CHANNEL__:\d+$/)
     calls.push(args.request)
     if (args.request.mode === 'link') return success(link)
+    if (args.request.mode === 'youtubeChannels') return success(youtube)
     args.progress.onmessage({ type: 'authorFinished', ended: 1234 })
     return success(mixed)
   })
@@ -690,6 +791,8 @@ test('collectContent submits explicit authors or a raw link and preserves each r
   const pasted = { mode: 'link', url: 'https://x.com/sample/status/750' }
   assert.deepEqual(await collectContent(authors, event => events.push(event)), mixed)
   assert.deepEqual(await collectContent(pasted, event => events.push(event)), link)
-  assert.deepEqual(calls, [authors, pasted])
+  const channels = { mode: 'youtubeChannels', accountIds: [7], days: 1 }
+  assert.deepEqual(await collectContent(channels, event => events.push(event)), youtube)
+  assert.deepEqual(calls, [authors, pasted, channels])
   assert.deepEqual(events, [{ type: 'authorFinished', ended: 1234 }])
 })

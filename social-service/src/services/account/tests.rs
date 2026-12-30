@@ -52,7 +52,10 @@ fn manual_follows_keep_platforms_independent() -> ImportResult<()> {
         })
         .unwrap();
     assert_ne!(x.id, yt.id);
-    assert!(set_collection_enabled(data, yt.id, true).is_err());
+    assert!(!yt.enabled);
+    set_collection_enabled(data, yt.id, true)?;
+    assert!(Accounts::open(data)?.get(yt.id)?.enabled);
+    assert_eq!(accounts(data)?.len(), 1);
     assert!(follow(data, "https://x.com/EXAMPLEDOMAIN", "重复", "").is_err());
     edit(data, x.id, "  新名字 ", " 笔记 ")?;
     set_collection_enabled(data, x.id, false)?;
@@ -74,7 +77,12 @@ fn manual_follows_keep_platforms_independent() -> ImportResult<()> {
     assert_eq!(follow(data, "https://x.com/exampledomain", "", "")?, x.id);
     let id = follow(data, "https://www.youtube.com/@测试频道", "", "新频道")?;
     assert_eq!(Accounts::open(data)?.get(id)?.name, "测试频道");
+    assert!(!Accounts::open(data)?.get(id)?.enabled);
     assert_eq!(accounts(data)?.len(), 1);
+    let enabled = follow_with_youtube(data, "https://www.youtube.com/@Other", "", "", Some(true))?;
+    assert!(Accounts::open(data)?.get(enabled)?.enabled);
+    let x_default = follow_with_youtube(data, "https://x.com/other", "", "", Some(false))?;
+    assert!(Accounts::open(data)?.get(x_default)?.enabled);
     Ok(())
 }
 
@@ -130,5 +138,39 @@ fn reopening_never_adds_follows() -> ImportResult<()> {
     unfollow(data, id)?;
     assert!(list(data)?.is_empty());
     assert!(accounts(data)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn youtube_pause_excludes_only_the_schedule_and_previous_slots_stay_excluded() -> ImportResult<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let x = follow(data, "https://x.com/Same", "", "")?;
+    let id = follow(data, "https://youtube.com/@Same", "", "")?;
+    assert!(scheduled_youtube_channels(data, i64::MAX)?.is_empty());
+    assert_eq!(youtube_channels(data, Some(&[id, id]))?.len(), 1);
+    assert!(youtube_channels(data, Some(&[id, x])).is_err());
+    assert!(youtube_channels(data, Some(&[])).is_err());
+
+    set_collection_enabled(data, id, true)?;
+    assert_eq!(scheduled_youtube_channels(data, i64::MAX)?[0].id, id);
+    let slot = crate::db::open(data)?.query_row(
+        "SELECT youtube_enabled_ms FROM followed_accounts WHERE id=?1",
+        [id],
+        |row| row.get::<_, i64>(0),
+    )?;
+    assert!(scheduled_youtube_channels(data, slot)?.is_empty());
+    edit(data, id, "名称变动", "备注")?;
+    assert_eq!(scheduled_youtube_channels(data, slot + 1)?[0].id, id);
+    set_collection_enabled(data, id, false)?;
+    assert!(scheduled_youtube_channels(data, i64::MAX)?.is_empty());
+    assert_eq!(youtube_channels(data, None)?[0].id, id);
+
+    bind_youtube_channel(data, id, "UC0123456789012345678901")?;
+    let second = follow(data, "https://youtube.com/@Other", "", "")?;
+    assert!(bind_youtube_channel(data, second, "UC0123456789012345678901").is_err());
+    assert!(youtube_channel_id(data, x).is_err());
+    unfollow(data, id)?;
+    assert!(youtube_channels(data, Some(&[id])).is_err());
     Ok(())
 }

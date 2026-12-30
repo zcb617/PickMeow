@@ -77,6 +77,7 @@ fn ipc_follow_commands_flatten_profile_and_check_ids() {
     assert_eq!(row["enabled"], false);
     assert!(find(call("collection_accounts", json!({})).unwrap()).is_none());
     for (command, extra) in [
+        ("refresh_youtube_profile", json!({})),
         ("edit_follow", json!({"name":"不会应用","notes":""})),
         ("set_collection_enabled", json!({"enabled":true})),
         ("unfollow", json!({})),
@@ -118,6 +119,93 @@ fn ipc_follow_commands_flatten_profile_and_check_ids() {
 }
 
 #[test]
+fn ipc_follow_youtube_switch_is_independent_of_x_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = crate::mock_ipc()
+        .manage(DataRoot(dir.path().to_owned()))
+        .build(test::mock_context(test::noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let call = |command, args| invoke_json(&view, command, args).unwrap();
+    let x = call(
+        "follow",
+        json!({"url":"https://x.com/sample","name":"","notes":"","youtubeEnabled":false}),
+    );
+    let paused = call(
+        "follow",
+        json!({"url":"https://www.youtube.com/@sample","name":"","notes":""}),
+    );
+    let enabled = call(
+        "follow",
+        json!({"url":"https://www.youtube.com/@enabled","name":"","notes":"","youtubeEnabled":true}),
+    );
+    assert_business_error(
+        invoke_json(
+            &view,
+            "follow",
+            json!({"url":"https://www.youtube.com/@Sample","name":"新昵称","notes":"","youtubeEnabled":true}),
+        )
+        .unwrap_err(),
+        "已关注该频道，请直接编辑。",
+    );
+    let is_enabled = |id| {
+        call("list_follows", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap()["enabled"]
+            .as_bool()
+            .unwrap()
+    };
+    // Independent of the schedule switch; never launch ytd for X or invalid IDs.
+    assert_business_error(
+        invoke_json(&view, "refresh_youtube_profile", json!({"id":x})).unwrap_err(),
+        "只能刷新已关注的 YouTube 频道",
+    );
+    assert_eq!(call("youtube_avatars", json!({})), json!({}));
+    assert!(is_enabled(x.clone()));
+    assert!(!is_enabled(paused.clone()));
+    assert!(is_enabled(enabled));
+    assert!(call("youtube_channel_id", json!({"accountId":paused})).is_null());
+    let channel_id = "UC0000000000000000000000";
+    social_dao::repositories::account::Accounts::open(dir.path())
+        .unwrap()
+        .bind_youtube_channel(paused.as_i64().unwrap(), channel_id)
+        .unwrap();
+    let follows = call("list_follows", json!({}));
+    let linked = follows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == paused)
+        .unwrap();
+    assert_eq!(linked["youtubeArchiveId"], channel_id);
+    assert_eq!(
+        call("youtube_channel_id", json!({"accountId":paused})),
+        channel_id
+    );
+    assert!(invoke_json(&view, "youtube_channel_id", json!({"accountId":x})).is_err());
+    assert!(invoke_json(
+        &view,
+        "youtube_channel_id",
+        json!({"accountId":9_007_199_254_740_992_i64})
+    )
+    .is_err());
+    assert!(call(
+        "set_collection_enabled",
+        json!({"id":paused,"enabled":true})
+    )
+    .is_null());
+    assert!(is_enabled(paused));
+    let accounts = call("collection_accounts", json!({}));
+    assert_eq!(accounts.as_array().unwrap().len(), 1);
+    assert_eq!(accounts[0]["handle"], "sample");
+}
+
+#[test]
 fn ipc_collection_settings_keep_payload_keys_and_validation() {
     let dir = tempfile::tempdir().unwrap();
     let app = crate::mock_ipc()
@@ -134,7 +222,8 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         call("collection_settings", json!({})).unwrap(),
         json!({"settings":default,"plan":{
             "enabled":false,"times":[],"scope":["Articles","post"],
-            "post":{"enabled":false,"interval":1,"unit":"hours"}
+            "post":{"enabled":false,"interval":1,"unit":"hours"},
+            "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
         }})
     );
     let settings = json!({"active":"docker","localUrl":"http://127.0.0.1:9222","dockerUrl":"http://127.0.0.1:9223"});
@@ -147,7 +236,8 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         .is_null());
     let saved = json!({"settings":settings,"plan":{
         "enabled":true,"times":["05:00","17:00"],"scope":["post"],
-        "post":{"enabled":true,"interval":15,"unit":"minutes"}
+        "post":{"enabled":true,"interval":15,"unit":"minutes"},
+        "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
     }});
     assert_eq!(call("collection_settings", json!({})).unwrap(), saved);
     assert_eq!(call("browser_settings", json!({})).unwrap(), settings);
@@ -177,6 +267,39 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
     )
     .is_err());
     assert_eq!(call("collection_settings", json!({})).unwrap(), saved);
+
+    let mut both = saved;
+    both["plan"]["youtube"] =
+        json!({"enabled":true,"times":["17:00"],"poToken":true,"useGpu":true});
+    assert!(call("save_collection_settings", both.clone())
+        .unwrap()
+        .is_null());
+    let mut old_client = both.clone();
+    old_client["plan"]
+        .as_object_mut()
+        .unwrap()
+        .remove("youtube");
+    assert!(call("save_collection_settings", old_client)
+        .unwrap()
+        .is_null());
+    let mut duplicate = both.clone();
+    duplicate["plan"]["youtube"]["times"] = json!(["17:00", "17:00"]);
+    assert_eq!(
+        call("save_collection_settings", duplicate).unwrap_err()["code"],
+        500
+    );
+    assert_eq!(call("collection_settings", json!({})).unwrap(), both);
+
+    // Older settings omit both options, which default to false.
+    let mut without_po_token = both.clone();
+    without_po_token["plan"]["youtube"] = json!({"enabled":true,"times":["17:00"]});
+    assert!(call("save_collection_settings", without_po_token)
+        .unwrap()
+        .is_null());
+    both["plan"]["youtube"]["poToken"] = json!(false);
+    both["plan"]["youtube"]["useGpu"] = json!(false);
+    assert_eq!(call("collection_settings", json!({})).unwrap(), both);
+
     let err = call(
         "test_browser",
         json!({"settings":{"active":"docker","localUrl":"","dockerUrl":"not a URL"}}),
