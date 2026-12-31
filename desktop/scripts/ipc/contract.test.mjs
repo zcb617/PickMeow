@@ -306,6 +306,9 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
   assert.deepEqual(await browser.browserSettings(), settings)
   assert.deepEqual(await browser.collectionSettings(), { settings, plan })
   await browser.saveCollectionSettings({ settings, plan })
+  assert.equal(await browser.selectYoutubeCookies(), null)
+  await browser.saveCollectionSettings({ settings, plan }, 'replace')
+  await browser.saveCollectionSettings({ settings, plan }, 'clear')
   assert.equal(await browser.testBrowser(settings), '已连接')
   assert.deepEqual(await accounts.listFollows(), [follow])
   assert.deepEqual(await accounts.parseProfile(profile.url), profile)
@@ -321,6 +324,9 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
     ['browser_settings', {}],
     ['collection_settings', {}],
     ['save_collection_settings', { settings, plan }],
+    ['select_youtube_cookies', {}],
+    ['save_collection_settings', { settings, plan: { ...plan, cookieAction: 'replace' } }],
+    ['save_collection_settings', { settings, plan: { ...plan, cookieAction: 'clear' } }],
     ['test_browser', { settings }],
     ['list_follows', {}],
     ['parse_profile', { url: profile.url }],

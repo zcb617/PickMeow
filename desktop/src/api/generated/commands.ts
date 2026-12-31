@@ -37,6 +37,7 @@ export const commands = {
 	watchBatch: (progress: Channel<BatchEvent_Serialize>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("watch_batch", { progress }, options),
 	browserSettings: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Settings>>("browser_settings", undefined, options),
 	collectionSettings: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<CollectionSettings_Serialize>>("collection_settings", undefined, options),
+	selectYoutubeCookies: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("select_youtube_cookies", undefined, options),
 	testBrowser: (settings: Settings, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string>>("test_browser", { settings }, options),
 	collectContent: (request: CollectRequest_Deserialize, progress: Channel<CollectionProgress>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<CollectResult_Serialize>>("collect_content", { request, progress }, options),
 	repairMedia: (id: string, progress: Channel<RepairProgressDto>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<MediaRepairDto>>("repair_media", { id, progress }, options),
@@ -607,16 +608,20 @@ export type CollectionProgress = { type: "author"; progress: AuthorProgressDto }
 export type CollectionSettings = CollectionSettings_Serialize | CollectionSettings_Deserialize;
 
 export type CollectionSettings_Deserialize = {
+	cookieName?: string | null,
 	settings: Settings,
 	plan: Plan_Deserialize,
 };
 
 export type CollectionSettings_Serialize = {
+	cookieName?: string,
 	settings: Settings,
 	plan: Plan_Serialize,
 };
 
 export type Control = "continue" | "pause" | "stop";
+
+export type CookieAction = "replace" | "clear";
 
 export type FollowDto = FollowDto_Serialize | FollowDto_Deserialize;
 
@@ -909,6 +914,7 @@ export type SaveCollectionPlan_Deserialize = {
 	scope?: CollectionKind[],
 	post?: PostPlan_Deserialize,
 	youtube?: YoutubePlan_Deserialize | null,
+	cookieAction?: CookieAction | null,
 };
 
 export type SaveCollectionPlan_Serialize = {
@@ -917,6 +923,7 @@ export type SaveCollectionPlan_Serialize = {
 	scope: CollectionKind[],
 	post: PostPlan_Serialize,
 	youtube: YoutubePlan_Serialize | null,
+	cookieAction: CookieAction | null,
 };
 
 export type SearchHitDto = SearchHitDto_Serialize | SearchHitDto_Deserialize;
@@ -1070,6 +1077,7 @@ export type WindowSettingsDto = {
 export type YoutubeAttemptDto = YoutubeAttemptDto_Serialize | YoutubeAttemptDto_Deserialize;
 
 export type YoutubeAttemptDto_Deserialize = {
+	restrictions: YoutubeRestrictionEventDto[],
 	sequence: JsInteger,
 	target: YoutubeAttemptTargetDto_Deserialize,
 	result: YoutubeAttemptResultDto_Deserialize,
@@ -1077,6 +1085,7 @@ export type YoutubeAttemptDto_Deserialize = {
 };
 
 export type YoutubeAttemptDto_Serialize = {
+	restrictions: YoutubeRestrictionEventDto[],
 	sequence: JsInteger,
 	target: YoutubeAttemptTargetDto_Serialize,
 	result: YoutubeAttemptResultDto_Serialize,
@@ -1196,6 +1205,14 @@ export type YoutubePlan_Serialize = {
 	useGpu: boolean,
 };
 
+export type YoutubeRestriction = "http429" | "rateLimit" | "humanVerification" | "loginRequired" | "unknown";
+
+export type YoutubeRestrictionEventDto = {
+	atMs: JsInteger,
+	reason: YoutubeRestriction,
+	paused: boolean,
+};
+
 export type YoutubeRunPhase = "running" | "cooldown" | "pausing" | "paused" | "stopping";
 
 export type YoutubeRunState = YoutubeRunState_Serialize | YoutubeRunState_Deserialize;
@@ -1203,12 +1220,14 @@ export type YoutubeRunState = YoutubeRunState_Serialize | YoutubeRunState_Deseri
 export type YoutubeRunState_Deserialize = {
 	phase: YoutubeRunPhase,
 	restricted: boolean,
+	restriction?: YoutubeRestriction | null,
 	videos?: YoutubeVideoProgress | null,
 };
 
 export type YoutubeRunState_Serialize = {
 	phase: YoutubeRunPhase,
 	restricted: boolean,
+	restriction: YoutubeRestriction | null,
 	videos: YoutubeVideoProgress | null,
 };
 

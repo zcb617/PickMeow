@@ -276,9 +276,9 @@ fn unresolved(attempt: &Attempt) -> bool {
 }
 
 pub(super) async fn run(data: &Path, job: Job, changed: impl Fn()) -> ImportResult<ManualResult> {
-    let plan = super::collection_plan(data)?;
+    let (plan, cookies) = super::collection_plan(data)?;
     if let Job::Scheduled(Prepared { id, _lease, roster }) = job {
-        let po_token = match platform::PoTokenSession::acquire(plan.po_token).await {
+        let po_token = match platform::PoTokenSession::acquire(plan.po_token, cookies).await {
             Ok(session) => session,
             Err(reason) => {
                 fail_unstarted_task(data, id, &reason)?;
@@ -303,12 +303,12 @@ pub(super) async fn run(data: &Path, job: Job, changed: impl Fn()) -> ImportResu
                 .iter()
                 .map(|followed| channel_target(data, followed, window))
                 .collect::<ImportResult<Vec<_>>>()?;
-            let po_token = platform::PoTokenSession::acquire(plan.po_token).await?;
+            let po_token = platform::PoTokenSession::acquire(plan.po_token, cookies).await?;
             let id = new_task(data, TaskKind::Channels, None, started_ms, &targets)?;
             run_channels(data, id, roster, po_token, plan.use_gpu, &changed).await
         }
         Job::Link(_) => {
-            let po_token = platform::PoTokenSession::acquire(plan.po_token).await?;
+            let po_token = platform::PoTokenSession::acquire(plan.po_token, cookies).await?;
             run_link(
                 data,
                 linked_id.ok_or(YoutubeError::InvalidLink)?,
@@ -329,7 +329,8 @@ pub(super) async fn run(data: &Path, job: Job, changed: impl Fn()) -> ImportResu
                         .find(|attempt| unresolved(attempt))
                         .and_then(|attempt| attempt.target.video_id.clone())
                         .ok_or("该任务没有待补采视频")?;
-                    let po_token = platform::PoTokenSession::acquire(plan.po_token).await?;
+                    let po_token =
+                        platform::PoTokenSession::acquire(plan.po_token, cookies).await?;
                     run_link(
                         data,
                         video_id,
@@ -362,7 +363,8 @@ pub(super) async fn run(data: &Path, job: Job, changed: impl Fn()) -> ImportResu
                         }
                         target.window = Some(window);
                     }
-                    let po_token = platform::PoTokenSession::acquire(plan.po_token).await?;
+                    let po_token =
+                        platform::PoTokenSession::acquire(plan.po_token, cookies).await?;
                     let id = new_task(
                         data,
                         TaskKind::Channels,
@@ -495,7 +497,7 @@ async fn run_channels(
     let work = Work {
         run: &run,
         changed,
-        po_token: po_token.policy(),
+        policy: po_token.policy(),
         use_gpu,
         pacing: pacing::Pacing::new(pacing::PacingConfig::for_run()),
     };

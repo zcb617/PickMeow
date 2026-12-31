@@ -38,6 +38,7 @@ impl<'a> Run<'a> {
         let (signal, _) = watch::channel(RunState {
             phase: RunPhase::Running,
             restricted: false,
+            restriction: None,
             videos: None,
         });
         RUNS.lock()
@@ -118,7 +119,7 @@ pub fn control(data: &Path, id: i64, action: Control) -> ImportResult<()> {
 pub(in crate::services::youtube) struct Work<'a, F> {
     pub(super) run: &'a Run<'a>,
     pub(super) changed: &'a F,
-    pub(in crate::services::youtube) po_token: &'a platform::PoTokenPolicy,
+    pub(in crate::services::youtube) policy: &'a platform::YtdPolicy,
     pub(in crate::services::youtube) use_gpu: bool,
     pub(super) pacing: Pacing,
 }
@@ -138,10 +139,25 @@ impl<F: Fn()> Work<'_, F> {
 
     async fn request_finished(&self, end: RequestEnd) -> Result<bool, YoutubeError> {
         self.pacing.finished(end.at, end.error.is_none());
-        if end.error != Some(YoutubeError::AccessRestricted) {
+        let Some(YoutubeError::AccessRestricted(reason)) = end.error else {
             return Ok(false);
+        };
+        self.run
+            .signal
+            .send_modify(|state| state.restriction = Some(reason));
+        let delay = self.pacing.next_cooling();
+        let event = crate::models::youtube::RestrictionEvent {
+            at_ms: super::now_ms(),
+            reason,
+            paused: delay.is_none(),
+        };
+        if super::Youtube::open(self.run.data)
+            .and_then(|store| store.record_restriction(self.run.id, &event))
+            .is_err()
+        {
+            eprintln!("YouTube 任务 #{} 未能保存访问限制记录", self.run.id);
         }
-        let retry = if let Some(delay) = self.pacing.next_cooling() {
+        let retry = if let Some(delay) = delay {
             self.wait(Some(end.at + delay), true).await
         } else {
             if self.run.signal.send_if_modified(|state| {
@@ -160,6 +176,9 @@ impl<F: Fn()> Work<'_, F> {
             self.pacing.resumed();
             true
         };
+        self.run
+            .signal
+            .send_modify(|state| state.restriction = None);
         retry.then_some(true).ok_or(YoutubeError::Cancelled)
     }
 
@@ -290,12 +309,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let run = Run::start(root, 1);
-        let po_token = crate::platforms::youtube::PoTokenPolicy::Disabled;
+        let policy = crate::platforms::youtube::YtdPolicy::default();
         let work = Work {
             run: &run,
             changed: &|| {},
             use_gpu: false,
-            po_token: &po_token,
+            policy: &policy,
             pacing: Pacing::new(PacingConfig::for_run()),
         };
         for (action, ready) in [(Control::Continue, true), (Control::Stop, false)] {
@@ -322,7 +341,7 @@ mod tests {
             run: &run,
             changed: &|| {},
             use_gpu: false,
-            po_token: &platform::PoTokenPolicy::Disabled,
+            policy: &platform::YtdPolicy::default(),
             pacing: Pacing::new(PacingConfig {
                 request: LONG_DELAY,
                 ..PacingConfig::for_run()
@@ -362,7 +381,7 @@ mod tests {
             run: &run,
             changed: &|| {},
             use_gpu: false,
-            po_token: &platform::PoTokenPolicy::Disabled,
+            policy: &platform::YtdPolicy::default(),
             pacing: Pacing::new(PacingConfig {
                 channel: LONG_DELAY,
                 ..PacingConfig::for_run()
@@ -392,7 +411,7 @@ mod tests {
             run: &run,
             changed: &|| {},
             use_gpu: false,
-            po_token: &platform::PoTokenPolicy::Disabled,
+            policy: &platform::YtdPolicy::default(),
             pacing: Pacing::new(PacingConfig {
                 cooling: LONG_COOLDOWNS,
                 ..PacingConfig::for_run()
@@ -403,7 +422,9 @@ mod tests {
         let mut request = std::pin::pin!(hooks.request(
             async || {
                 calls.set(calls.get() + 1);
-                Err::<(), _>(YoutubeError::AccessRestricted)
+                Err::<(), _>(YoutubeError::AccessRestricted(
+                    crate::models::youtube::Restriction::Http429,
+                ))
             },
             |_| None
         ));
@@ -417,6 +438,10 @@ mod tests {
         let paused = state(dir.path(), 1).unwrap();
         assert_eq!(paused.phase, RunPhase::Paused);
         assert!(!paused.restricted);
+        assert_eq!(
+            paused.restriction,
+            Some(crate::models::youtube::Restriction::Http429)
+        );
         control(dir.path(), 1, Control::Continue)?;
         assert!(is_pending(request.as_mut()).await);
         assert_eq!(state(dir.path(), 1).unwrap().phase, RunPhase::Cooldown);
@@ -440,6 +465,10 @@ mod tests {
                 let state = state(root, 1).unwrap();
                 if state.phase == RunPhase::Paused {
                     assert!(state.restricted);
+                    assert_eq!(
+                        state.restriction,
+                        Some(crate::models::youtube::Restriction::LoginRequired)
+                    );
                     let mut seen = paused_after.take();
                     seen.push(calls.get());
                     paused_after.set(seen);
@@ -447,7 +476,7 @@ mod tests {
                 }
             },
             use_gpu: false,
-            po_token: &platform::PoTokenPolicy::Disabled,
+            policy: &platform::YtdPolicy::default(),
             pacing: Pacing::new(PacingConfig::for_run()),
         };
         let hooks = work.requests();
@@ -455,7 +484,9 @@ mod tests {
             calls.set(calls.get() + 1);
             match calls.get() {
                 2 | 11 => Ok(()),
-                _ => Err(YoutubeError::AccessRestricted),
+                _ => Err(YoutubeError::AccessRestricted(
+                    crate::models::youtube::Restriction::LoginRequired,
+                )),
             }
         };
         // Call 1 recovers automatically. Calls 3–6 exhaust the budget, followed by another
@@ -466,6 +497,7 @@ mod tests {
         hooks.request(invoke, |_| None).await?;
         assert_eq!(paused_after.take(), [6, 10]);
         assert_eq!(calls.get(), 11);
+        assert_eq!(state(root, 1).unwrap().restriction, None);
         assert_eq!(
             hooks
                 .request(async || Err::<(), _>(YoutubeError::TimedOut), |_| None)

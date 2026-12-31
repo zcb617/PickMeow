@@ -304,6 +304,7 @@ pub struct YoutubeTaskDetailsDto {
 #[derive(Serialize)]
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
 struct YoutubeAttemptDto {
+    restrictions: Vec<YoutubeRestrictionEventDto>,
     sequence: JsInteger,
     target: YoutubeAttemptTargetDto,
     result: YoutubeAttemptResultDto,
@@ -359,6 +360,15 @@ struct YoutubeVideoFailureDto {
     reason: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
+struct YoutubeRestrictionEventDto {
+    at_ms: JsInteger,
+    reason: youtube::Restriction,
+    paused: bool,
+}
+
 impl TryFrom<youtube::Attempt> for YoutubeAttemptDto {
     type Error = &'static str;
 
@@ -367,6 +377,17 @@ impl TryFrom<youtube::Attempt> for YoutubeAttemptDto {
         let result = value.result;
         Ok(Self {
             sequence: value.sequence.try_into()?,
+            restrictions: value
+                .restrictions
+                .into_iter()
+                .map(|event| {
+                    Ok(YoutubeRestrictionEventDto {
+                        at_ms: event.at_ms.try_into()?,
+                        reason: event.reason,
+                        paused: event.paused,
+                    })
+                })
+                .collect::<Result<_, &'static str>>()?,
             target: YoutubeAttemptTargetDto {
                 stage: target.stage,
                 account_id: target.account_id.map(JsInteger::try_from).transpose()?,
@@ -445,25 +466,28 @@ mod tests {
                 Some(youtube::RunState {
                     phase: youtube::RunPhase::Running,
                     restricted: false,
+                    restriction: None,
                     videos: Some(youtube::VideoProgress::Scan { found: 0 }),
                 }),
-                json!({"phase": "running", "restricted": false, "videos": {"phase": "scan", "found": 0}}),
+                json!({"phase": "running", "restricted": false, "restriction": null, "videos": {"phase": "scan", "found": 0}}),
             ),
             (
                 Some(youtube::RunState {
                     phase: youtube::RunPhase::Cooldown,
                     restricted: false,
+                    restriction: Some(youtube::Restriction::Http429),
                     videos: Some(youtube::VideoProgress::Process { done: 1, total: 2 }),
                 }),
-                json!({"phase": "cooldown", "restricted": false, "videos": {"phase": "process", "done": 1, "total": 2}}),
+                json!({"phase": "cooldown", "restricted": false, "restriction": "http429", "videos": {"phase": "process", "done": 1, "total": 2}}),
             ),
             (
                 Some(youtube::RunState {
                     phase: youtube::RunPhase::Paused,
                     restricted: true,
+                    restriction: Some(youtube::Restriction::HumanVerification),
                     videos: None,
                 }),
-                json!({"phase": "paused", "restricted": true, "videos": null}),
+                json!({"phase": "paused", "restricted": true, "restriction": "humanVerification", "videos": null}),
             ),
             (None, json!(null)),
         ] {

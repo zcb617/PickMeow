@@ -7,7 +7,12 @@ import type {
   YoutubeTaskDetails,
 } from '../api/youtube';
 import { date, triggerName } from './batchView';
-import { youtubeAttemptFinished, youtubeChannelAttempts, youtubeRunTitle } from './youtubeView';
+import {
+  youtubeAttemptFinished,
+  youtubeChannelAttempts,
+  youtubeRestrictionMessage,
+  youtubeRunTitle,
+} from './youtubeView';
 
 const props = defineProps<{
   task?: YoutubeTask;
@@ -43,6 +48,9 @@ const percent = computed(() => {
 });
 const paused = computed(() => phase.value === 'paused');
 const cooling = computed(() => phase.value === 'cooldown');
+const restriction = computed(() =>
+  youtubeRestrictionMessage(active.value?.target, props.details?.run?.restriction ?? 'unknown'),
+);
 const stopping = computed(() => phase.value === 'stopping' || props.action === 'stop');
 const pausing = computed(
   () => phase.value === 'pausing' || (phase.value !== 'paused' && props.action === 'pause'),
@@ -100,11 +108,14 @@ const attemptLabel: Partial<Record<YoutubeAttempt['result']['status'], string>> 
       <small v-if="stopping || pausing">
         正在{{ stopping ? '终止' : '暂停' }}，已开始的单项会先处理完。
       </small>
-      <small v-else-if="paused && details?.run?.restricted"
-        >YouTube 限制了访问，已入库的视频保留，请稍后继续采集。</small
-      >
+      <small v-else-if="cooling || (paused && details?.run?.restricted)">
+        {{ restriction }}。{{
+          cooling
+            ? '稍后将自动重试。'
+            : '自动重试次数已用完，已入库的视频保留。请稍后点击「继续采集」。'
+        }}
+      </small>
       <small v-else-if="paused">已暂停，点击「继续采集」将从当前位置继续。</small>
-      <small v-else-if="cooling">YouTube 限制了访问，等待一段时间后将自动重试。</small>
       <small v-else-if="isLink"
         >{{ submitted?.url ?? active?.target.videoId ?? ''
         }}<template v-if="submitted?.url || active?.target.videoId"> · </template

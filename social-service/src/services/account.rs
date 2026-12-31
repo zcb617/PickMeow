@@ -108,7 +108,8 @@ pub async fn refresh_youtube_profile(data: &Path, id: i64) -> ImportResult<()> {
         return Err("只能刷新已关注的 YouTube 频道".into());
     }
     let (_, url) = youtube::profile(&format!("@{}", account.profile.handle))?;
-    let (channel_id, name, avatar) = youtube::channel_profile(&url).await?;
+    let (channel_id, name, avatar) =
+        youtube::channel_profile(&url, super::browser::youtube_configuration(data)?.1).await?;
     validate(&name, "")?;
     Accounts::open(data)?.save_youtube_profile(id, &channel_id, &name, avatar.as_deref())
 }

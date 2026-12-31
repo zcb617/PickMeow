@@ -43,6 +43,7 @@
     "watch_batch",
     "browser_settings",
     "collection_settings",
+    "select_youtube_cookies",
     "test_browser",
     "collect_content",
     "repair_media",

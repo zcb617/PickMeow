@@ -308,8 +308,9 @@ fn ipc_collect_content_link_and_repair_channels_keep_results_and_order() {
         call("collect_content", link(url)).unwrap()["existing"],
         true
     );
-    let crate::models::schedule::CollectionSettings { settings, mut plan } =
-        crate::services::schedule::configuration(data).unwrap();
+    let crate::models::schedule::CollectionSettings {
+        settings, mut plan, ..
+    } = crate::services::schedule::configuration(data).unwrap();
     plan.post.collector = social_model::models::schedule::PostCollector::XBrowser;
     crate::services::schedule::save(data, settings, plan).unwrap();
     let short = call("collect_content", link("https://x.com/ipcsample/status/24")).unwrap();

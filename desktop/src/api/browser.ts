@@ -1,5 +1,6 @@
 import {
   commands,
+  type CookieAction,
   type CollectionSettings_Serialize as CollectionSettings,
   type Settings as BrowserSettings,
 } from './generated/commands'
@@ -7,6 +8,7 @@ import { unwrapResponse } from './response'
 
 export type {
   Account,
+  CookieAction,
   CollectionSettings_Serialize as CollectionSettings,
   Plan_Serialize as SchedulePlan,
   Settings as BrowserSettings,
@@ -14,8 +16,14 @@ export type {
 
 export const browserSettings = () => unwrapResponse(commands.browserSettings())
 export const collectionSettings = () => unwrapResponse(commands.collectionSettings())
-export async function saveCollectionSettings({ settings, plan }: CollectionSettings) {
-  await unwrapResponse(commands.saveCollectionSettings(settings, plan), 'empty')
+export const selectYoutubeCookies = () =>
+  unwrapResponse(commands.selectYoutubeCookies(), 'nullable')
+export async function saveCollectionSettings(
+  { settings, plan }: CollectionSettings,
+  cookieAction?: CookieAction,
+) {
+  const input = cookieAction ? { ...plan, cookieAction } : plan
+  await unwrapResponse(commands.saveCollectionSettings(settings, input), 'empty')
 }
 export const testBrowser = (settings: BrowserSettings) =>
   unwrapResponse(commands.testBrowser(settings))

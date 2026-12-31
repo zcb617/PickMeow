@@ -1,3 +1,4 @@
+use crate::models::youtube::Restriction;
 use std::fmt;
 use tokio::time::Instant;
 
@@ -15,7 +16,7 @@ pub(crate) use channel::channel_profile;
 pub use cli::shutdown_ytd_invocations;
 pub(crate) use cli::ytd_exit_signal;
 pub use cover::{cover, valid_cover};
-pub use po_token::{PoTokenPolicy, PoTokenSession};
+pub use po_token::{PoTokenSession, YtdPolicy};
 pub(crate) use scan::{scan_with_policy, ArchivedPublication, ScanContext};
 pub use wire::{info, info_with_policy, transcript, transcript_with_policy};
 
@@ -32,9 +33,10 @@ pub enum YoutubeError {
     IncompleteList,
     InvalidResponse,
     DependencyUnavailable,
+    CookiesUnavailable,
     ModelUnavailable,
     PrivateOrMembersOnly,
-    AccessRestricted,
+    AccessRestricted(Restriction),
     TimedOut,
     Cancelled,
     RequestFailed,
@@ -57,10 +59,11 @@ impl fmt::Display for YoutubeError {
             Self::PublicationTimeMissing => "YouTube 未返回可判断采集范围的发布日期",
             Self::IncompleteList => "无法确认 YouTube 频道的视频列表已完整覆盖采集范围",
             Self::InvalidResponse => "ytd 返回的结果有误或不完整",
+            Self::CookiesUnavailable => "Cookies 文件不存在或不可读，请在采集配置中重新选择",
             Self::DependencyUnavailable => "无法运行 ytd 或缺少所需组件",
             Self::ModelUnavailable => "ytd 缺少本地语音识别模型",
             Self::PrivateOrMembersOnly => "该视频为私人视频或会员专属视频",
-            Self::AccessRestricted => "YouTube 限制了访问",
+            Self::AccessRestricted(reason) => return reason.fmt(f),
             Self::TimedOut => "ytd 操作超时",
             Self::Cancelled => "ytd 操作已取消",
             Self::RequestFailed => "无法从 YouTube 取得视频资料",

@@ -125,6 +125,23 @@ pub(super) fn configuration(dir: &Path) -> ImportResult<(Settings, Schedule)> {
     settings::configuration(dir)
 }
 
+pub(super) fn youtube_configuration(
+    data: &Path,
+) -> ImportResult<(
+    crate::models::schedule::YoutubePlan,
+    Option<std::path::PathBuf>,
+)> {
+    let (_, schedule) = configuration(data)?;
+    Ok((schedule.plan.youtube, schedule.youtube_cookies))
+}
+
+pub(super) fn validate_youtube_cookies(path: &Path) -> ImportResult<()> {
+    if !settings::readable_file(path) {
+        return Err("Cookies 文件不存在或不可读，请重新选择".into());
+    }
+    Ok(())
+}
+
 pub(super) fn normalize_collection_scope(scope: &mut Vec<CollectionKind>) -> ImportResult<()> {
     if scope.is_empty() {
         return Err("请至少选择一种采集范围".into());

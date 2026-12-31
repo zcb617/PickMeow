@@ -1,6 +1,25 @@
 import type { YoutubeAttempt, YoutubeTask } from '../api/youtube'
 import type { SchedulePlan } from '../api/browser'
 
+const restrictionLabels = {
+  http429: 'YouTube 请求过于频繁（HTTP 429）',
+  rateLimit: 'YouTube 请求频率受限',
+  humanVerification: 'YouTube 要求人机验证',
+  loginRequired: 'YouTube 要求登录',
+  unknown: 'YouTube 访问受限，具体原因未知',
+}
+
+export function youtubeRestrictionMessage(
+  target: YoutubeAttempt['target'] | undefined,
+  reason: YoutubeAttempt['restrictions'][number]['reason'],
+) {
+  const message = restrictionLabels[reason]
+  if (!target) return message
+  const stage = { channel: '频道采集', metrics: '互动更新', transcript: '逐字稿采集' }[target.stage]
+  const id = target.videoId && target.videoId !== target.name ? `（${target.videoId}）` : ''
+  return `${stage} · ${target.name}${id}：${message}`
+}
+
 export const youtubeTaskStatus = {
   running: '采集中',
   success: '全部成功',

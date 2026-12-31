@@ -16,6 +16,16 @@ pub struct SaveCollectionPlan {
     #[serde(default)]
     post: PostPlan,
     youtube: Option<YoutubePlan>,
+    #[serde(rename = "cookieAction")]
+    pub cookie_action: Option<CookieAction>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
+#[serde(rename_all = "lowercase")]
+pub enum CookieAction {
+    Replace,
+    Clear,
 }
 
 fn default_scope() -> Vec<CollectionKind> {

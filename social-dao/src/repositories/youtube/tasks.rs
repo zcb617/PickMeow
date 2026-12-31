@@ -1,8 +1,8 @@
 use super::{json_column, read_date, Youtube};
 use crate::models::{
     youtube::{
-        Attempt, AttemptResult, AttemptStage, AttemptStatus, AttemptTarget, NewTask, Task,
-        TaskDetails, TaskStatus, Window,
+        Attempt, AttemptResult, AttemptStage, AttemptStatus, AttemptTarget, NewTask,
+        RestrictionEvent, Task, TaskDetails, TaskStatus, Window,
     },
     ImportResult,
 };
@@ -106,6 +106,7 @@ fn read_attempt(r: &Row<'_>) -> rusqlite::Result<Attempt> {
             reason: r.get(13)?,
         },
         resolved: needs_repair && !r.get::<_, bool>(14)?,
+        restrictions: json_column(r, 15)?,
     })
 }
 
@@ -261,13 +262,26 @@ impl Youtube {
             let mut stmt = tx.prepare(&format!(
                 "SELECT a.sequence,a.stage,a.account_id,a.channel_id,a.video_id,a.target_name,
                     a.from_date,a.to_date,a.automatic_retry,a.status,a.added,a.complete_scan,a.failures,a.reason,
-                    ({UNRESOLVED}) FROM youtube_attempts a WHERE a.task_id=?1 ORDER BY a.sequence"
+                    ({UNRESOLVED}),a.restrictions FROM youtube_attempts a WHERE a.task_id=?1 ORDER BY a.sequence"
             ))?;
             let rows = stmt.query_map([id], read_attempt)?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         tx.commit()?;
         Ok(Some(TaskDetails { task, attempts }))
+    }
+
+    pub fn record_restriction(&self, task_id: i64, event: &RestrictionEvent) -> ImportResult<()> {
+        // Channel tasks execute one attempt at a time, including metrics updates.
+        let changed = self.0.execute(
+            "UPDATE youtube_attempts SET restrictions=json_insert(restrictions,'$[#]',json(?2))
+             WHERE task_id=?1 AND status='running'",
+            params![task_id, serde_json::to_string(event)?],
+        )?;
+        if changed != 1 {
+            return Err("无法定位当前 YouTube 采集项".into());
+        }
+        Ok(())
     }
 
     pub fn add_attempt(&self, task_id: i64, target: &AttemptTarget) -> ImportResult<i64> {

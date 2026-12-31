@@ -14,10 +14,9 @@ use tokio::time::sleep;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub enum PoTokenPolicy {
-    #[default]
-    Disabled,
-    Enabled(String),
+pub struct YtdPolicy {
+    pub(super) provider_url: Option<String>,
+    pub(super) cookies: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -85,33 +84,36 @@ impl PoTokenManager {
 }
 
 pub struct PoTokenSession {
-    policy: PoTokenPolicy,
+    policy: YtdPolicy,
     manager: Option<Arc<PoTokenManager>>,
 }
 
 impl PoTokenSession {
     pub fn disabled() -> Self {
         Self {
-            policy: PoTokenPolicy::Disabled,
+            policy: YtdPolicy::default(),
             manager: None,
         }
     }
 
-    pub fn policy(&self) -> &PoTokenPolicy {
+    pub fn policy(&self) -> &YtdPolicy {
         &self.policy
     }
 
-    pub async fn acquire(enabled: bool) -> Result<Self, String> {
-        if !enabled {
-            return Ok(Self::disabled());
-        }
-        Self::acquire_with(
-            PO_TOKEN.clone(),
-            Path::new("ytd"),
-            &std::env::temp_dir(),
-            STARTUP_TIMEOUT,
-        )
-        .await
+    pub async fn acquire(enabled: bool, cookies: Option<PathBuf>) -> Result<Self, String> {
+        let mut session = if enabled {
+            Self::acquire_with(
+                PO_TOKEN.clone(),
+                Path::new("ytd"),
+                &std::env::temp_dir(),
+                STARTUP_TIMEOUT,
+            )
+            .await?
+        } else {
+            Self::disabled()
+        };
+        session.policy.cookies = cookies;
+        Ok(session)
     }
 
     pub(super) async fn acquire_with(
@@ -131,7 +133,10 @@ impl PoTokenSession {
                     let url = server.url.clone();
                     state.active += 1;
                     return Ok(Self {
-                        policy: PoTokenPolicy::Enabled(url),
+                        policy: YtdPolicy {
+                            provider_url: Some(url),
+                            cookies: None,
+                        },
                         manager: Some(manager.clone()),
                     });
                 }
@@ -153,7 +158,10 @@ impl PoTokenSession {
         }
         drop(_guard);
         Ok(Self {
-            policy: PoTokenPolicy::Enabled(url),
+            policy: YtdPolicy {
+                provider_url: Some(url),
+                cookies: None,
+            },
             manager: Some(manager),
         })
     }

@@ -1652,6 +1652,9 @@ dialog.yt-collect {
   .scope {
     margin-top: 15px;
   }
+  .cookie-name {
+    overflow-wrap: anywhere;
+  }
   .scope label {
     display: flex;
     align-items: center;

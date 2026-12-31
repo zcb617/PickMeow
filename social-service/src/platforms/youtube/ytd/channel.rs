@@ -42,10 +42,17 @@ async fn download_avatar(input: &str) -> ImportResult<String> {
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
-pub(crate) async fn channel_profile(url: &str) -> ImportResult<(String, String, Option<String>)> {
+pub(crate) async fn channel_profile(
+    url: &str,
+    cookies: Option<std::path::PathBuf>,
+) -> ImportResult<(String, String, Option<String>)> {
     let channel: Channel = tokio::time::timeout(
         Duration::from_secs(60),
-        Cli::default().invoke(Operation::Channel(url)),
+        Cli::with_policy(super::YtdPolicy {
+            cookies,
+            ..Default::default()
+        })
+        .invoke(Operation::Channel(url)),
     )
     .await
     .map_err(|_| "获取频道资料超时")?

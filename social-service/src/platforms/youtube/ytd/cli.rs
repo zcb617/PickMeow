@@ -1,4 +1,4 @@
-use super::po_token::{self, PoTokenPolicy};
+use super::po_token::{self, YtdPolicy};
 use super::YoutubeError;
 use super::YoutubeError::{Cancelled, InvalidResponse, TemporaryFiles, TimedOut};
 use serde::{de::DeserializeOwned, Deserialize};
@@ -88,22 +88,22 @@ pub(super) struct Cli {
     pub executable: PathBuf,
     pub temp_root: PathBuf,
     pub invocations: Arc<Invocations>,
-    pub po_token: PoTokenPolicy,
+    pub policy: YtdPolicy,
 }
 
 impl Default for Cli {
     fn default() -> Self {
-        Self::with_policy(PoTokenPolicy::Disabled)
+        Self::with_policy(YtdPolicy::default())
     }
 }
 
 impl Cli {
-    pub(super) fn with_policy(po_token: PoTokenPolicy) -> Self {
+    pub(super) fn with_policy(policy: YtdPolicy) -> Self {
         Self {
             executable: "ytd".into(),
             temp_root: std::env::temp_dir(),
             invocations: INVOCATIONS.clone(),
-            po_token,
+            policy,
         }
     }
 }
@@ -198,12 +198,43 @@ pub(super) struct CliError {
     pub(super) message: Option<String>,
 }
 
+fn restriction(message: &str) -> Option<super::Restriction> {
+    use super::Restriction;
+    let has = |markers: &[&str]| markers.iter().any(|s| message.contains(s));
+    if has(&["http error 429", "http 429"]) {
+        Some(Restriction::Http429)
+    } else if has(&["too many requests", "rate limit"]) {
+        Some(Restriction::RateLimit)
+    } else if has(&[
+        "verify you are human",
+        "confirm you're not a bot",
+        "confirm you’re not a bot",
+        "人机验证",
+    ]) {
+        Some(Restriction::HumanVerification)
+    } else if has(&["sign in", "login required", "需要登录"]) {
+        Some(Restriction::LoginRequired)
+    } else if message.contains("平台限制了访问") {
+        Some(Restriction::Unknown)
+    } else {
+        None
+    }
+}
+
 impl CliError {
     fn reason(&self, fallback: YoutubeError) -> YoutubeError {
         use super::YoutubeError::{
             AccessRestricted, Cancelled, DependencyUnavailable, IdentityMismatch, ModelUnavailable,
             NotPublished, UnconfirmedVideo, UnsupportedVideo,
         };
+        let message = self
+            .message
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if message.contains("cookies 文件不存在或不可读") {
+            return YoutubeError::CookiesUnavailable;
+        }
         match self.detail.as_deref() {
             Some("unsupported_video") => UnsupportedVideo,
             Some("not_published") => NotPublished,
@@ -220,17 +251,12 @@ impl CliError {
                 | "transcription_timeout",
             ) => TimedOut,
             Some("metadata_restricted" | "subtitle_restricted" | "audio_restricted") => {
-                AccessRestricted
+                AccessRestricted(restriction(&message).unwrap_or(super::Restriction::Unknown))
             }
             _ if self.code == "MISSING_DEPENDENCY" => DependencyUnavailable,
             _ if self.code == "CANCELLED" => Cancelled,
             // list/info report the remote diagnostic in message, not in detail.
             _ if self.code == "EXECUTION_FAILED" && self.detail.is_none() => {
-                let message = self
-                    .message
-                    .as_deref()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
                 if [
                     "private video",
                     "members-only",
@@ -243,22 +269,8 @@ impl CliError {
                 .any(|s| message.contains(s))
                 {
                     YoutubeError::PrivateOrMembersOnly
-                } else if [
-                    "平台限制了访问",
-                    "http error 429",
-                    "too many requests",
-                    "rate limit",
-                    "sign in",
-                    "login required",
-                    "verify you are human",
-                    "confirm you're not a bot",
-                    "需要登录",
-                    "人机验证",
-                ]
-                .iter()
-                .any(|s| message.contains(s))
-                {
-                    AccessRestricted
+                } else if let Some(reason) = restriction(&message) {
+                    AccessRestricted(reason)
                 } else {
                     fallback
                 }
@@ -353,6 +365,9 @@ impl Cli {
                 YoutubeError::TranscriptFailed
             }
         };
+        if let Some(path) = &self.policy.cookies {
+            command.arg("--cookies").arg(path);
+        }
         command
             .arg("--json")
             .env("TMPDIR", &dir.0)
@@ -361,13 +376,13 @@ impl Cli {
             .stdin(Stdio::null())
             .stdout(output.try_clone().map_err(|_| TemporaryFiles)?)
             .stderr(Stdio::null());
-        match &self.po_token {
-            PoTokenPolicy::Disabled => {
+        match &self.policy.provider_url {
+            None => {
                 command
                     .env("PO_TOKEN_ENABLED", "false")
                     .env_remove("PO_TOKEN_PROVIDER_URL");
             }
-            PoTokenPolicy::Enabled(url) => {
+            Some(url) => {
                 command
                     .env("PO_TOKEN_ENABLED", "true")
                     .env("PO_TOKEN_PROVIDER_URL", url);
@@ -422,6 +437,39 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_cookies_do_not_expose_the_path() {
+        let error = CliError {
+            code: "INVALID_ARGUMENT".into(),
+            detail: None,
+            message: Some("Cookies 文件不存在或不可读：/private/example.txt".into()),
+        }
+        .reason(YoutubeError::RequestFailed);
+        assert_eq!(error, YoutubeError::CookiesUnavailable);
+        assert!(!error.to_string().contains("private"));
+    }
+
+    #[test]
+    fn access_diagnostics_keep_only_the_classified_cause() {
+        use crate::models::youtube::Restriction::*;
+        for (message, expected) in [
+            ("HTTP Error 429: Too Many Requests", Http429),
+            ("rate limit exceeded", RateLimit),
+            ("Sign in to confirm you’re not a bot", HumanVerification),
+            ("Login required", LoginRequired),
+            ("平台限制了访问", Unknown),
+        ] {
+            let error = CliError {
+                code: "EXECUTION_FAILED".into(),
+                detail: None,
+                message: Some(format!("{message} secret")),
+            }
+            .reason(YoutubeError::RequestFailed);
+            assert_eq!(error, YoutubeError::AccessRestricted(expected));
+            assert!(!error.to_string().contains("secret"));
+        }
+    }
 
     #[test]
     fn only_final_audio_in_the_ytd_task_directory_marks_remote_completion() -> io::Result<()> {

@@ -151,7 +151,7 @@ macro_rules! ipc_registry {
 
         #[cfg(test)]
         fn mock_ipc() -> tauri::Builder<tauri::test::MockRuntime> {
-            tauri::test::mock_builder().invoke_handler(tauri::generate_handler![$(commands::$typed),+])
+            tauri::test::mock_builder().manage(commands::PendingCookies::default()).invoke_handler(tauri::generate_handler![$(commands::$typed),+])
         }
     };
 }
@@ -192,6 +192,7 @@ ipc_registry! {
         watch_batch::<tauri::Wry>,
         browser_settings::<tauri::Wry>,
         collection_settings::<tauri::Wry>,
+        select_youtube_cookies::<tauri::Wry>,
         test_browser::<tauri::Wry>,
         collect_content::<tauri::Wry>,
         repair_media::<tauri::Wry>,
@@ -1288,6 +1289,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 services::archive::set_article_video_project(project)?;
             }
             app.manage(commands::DataRoot(data.clone()));
+            app.manage(commands::PendingCookies::default());
             let release = RuntimeConfig::is_release();
             let cache = if release { app.path().app_cache_dir()? } else { data.join("cache") };
             let updater = services::updates::Updater::new(data.clone(), cache.join("updates"), env!("CARGO_PKG_VERSION"), release);

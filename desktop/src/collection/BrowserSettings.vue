@@ -9,6 +9,8 @@ import type { Platform } from '../api/accounts';
 import {
   collectionSettings,
   saveCollectionSettings,
+  selectYoutubeCookies,
+  type CookieAction,
   testBrowser,
   type CollectionSettings,
 } from '../api/browser';
@@ -22,7 +24,8 @@ const emit = defineEmits<{ saved: [] }>();
 const scopeLabels = { Articles: '长文', post: '短文' } as const;
 const saved = ref<CollectionSettings>();
 const draft = ref<CollectionSettings>();
-const pending = ref<'load' | 'test' | 'save' | null>(null);
+const cookieAction = ref<CookieAction>();
+const pending = ref<'load' | 'test' | 'save' | 'pick' | null>(null);
 const editor = ref<ScheduleEditor>();
 const scroll = ref<HTMLDivElement>();
 const browserSection = ref<HTMLElement>();
@@ -40,6 +43,7 @@ const feedbackText = {
 
 function cloneSettings(data: CollectionSettings): CollectionSettings {
   return {
+    ...data,
     settings: { ...data.settings },
     plan: {
       ...data.plan,
@@ -81,8 +85,32 @@ async function locate(section: keyof typeof sections = props.platform) {
   }
 }
 
+async function chooseCookies() {
+  if (!draft.value || pending.value) return;
+  pending.value = 'pick';
+  try {
+    const name = await selectYoutubeCookies();
+    if (name === null) return;
+    draft.value.cookieName = name;
+    cookieAction.value = 'replace';
+    modified();
+  } catch (e) {
+    error.value = { text: String(e) };
+  } finally {
+    pending.value = null;
+  }
+}
+
+function clearCookies() {
+  if (!draft.value || pending.value) return;
+  delete draft.value.cookieName;
+  cookieAction.value = 'clear';
+  modified();
+}
+
 function discard() {
   if (!saved.value || pending.value === 'save') return;
+  cookieAction.value = undefined;
   draft.value = cloneSettings(saved.value);
   editor.value = undefined;
   clearResult();
@@ -116,6 +144,7 @@ async function load() {
   try {
     const data = await collectionSettings();
     if (token !== loadVersion) return;
+    cookieAction.value = undefined;
     saved.value = cloneSettings(data);
     draft.value = cloneSettings(data);
     void locate();
@@ -177,7 +206,8 @@ async function save(event: SubmitEvent) {
   pending.value = 'save';
   clearResult();
   try {
-    await saveCollectionSettings(draft.value);
+    await saveCollectionSettings(draft.value, cookieAction.value);
+    cookieAction.value = undefined;
     saved.value = cloneSettings(draft.value);
     feedback.value = 'saved';
     emit('saved');
@@ -324,6 +354,22 @@ async function test() {
             <p v-if="channels">参与定时采集的频道：{{ channels.enabled }} / {{ channels.total }}</p>
             <p>仅采集普通视频。每个频道首次回溯 90 天，之后从各自上次成功的位置继续。</p>
           </DailyScheduleSettings>
+          <div class="setting-part">
+            <div class="row scope">
+              <h3>Cookies 登录凭证</h3>
+              <button type="button" :disabled="!!pending" @click="chooseCookies">选择文件</button>
+              <span class="cookie-name">{{ draft.cookieName ?? '未选择文件' }}</span>
+              <button
+                v-if="draft.cookieName"
+                type="button"
+                :disabled="!!pending"
+                @click="clearCookies"
+              >
+                清除
+              </button>
+            </div>
+            <p>仅保存文件路径。原文件更新后，下次采集自动使用新内容。清除配置不会删除原文件。</p>
+          </div>
           <div class="setting-part">
             <div class="row scope">
               <h3>PO Token 验证</h3>

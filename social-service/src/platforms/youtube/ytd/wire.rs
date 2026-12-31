@@ -1,6 +1,6 @@
 use super::super::{parse_video_link, profile, profile_host, valid_channel_id, video_url, web_url};
 use super::cli::{Cli, Operation};
-use super::po_token::PoTokenPolicy;
+use super::po_token::YtdPolicy;
 use super::YoutubeError::{
     IdentityMismatch, InvalidChannel, InvalidResponse, NotPublished, UnconfirmedVideo,
 };
@@ -142,14 +142,14 @@ pub(super) async fn query_info(cli: &Cli, video_id: &str) -> Result<VideoInfo, Y
 
 /// ytd 0.2.0 `info` does not expose ordinary-video classification for every watch URL.
 pub async fn info(video_id: &str) -> Result<VideoInfo, YoutubeError> {
-    info_with_policy(video_id, &PoTokenPolicy::Disabled).await
+    info_with_policy(video_id, &YtdPolicy::default()).await
 }
 
 pub async fn info_with_policy(
     video_id: &str,
-    po_token: &PoTokenPolicy,
+    policy: &YtdPolicy,
 ) -> Result<VideoInfo, YoutubeError> {
-    let cli = Cli::with_policy(po_token.clone());
+    let cli = Cli::with_policy(policy.clone());
     query_info(&cli, video_id).await
 }
 
@@ -301,23 +301,17 @@ pub async fn transcript(
     video_id: &str,
     expected_channel_id: Option<&str>,
 ) -> Result<Transcript, YoutubeError> {
-    transcript_with_policy(
-        video_id,
-        expected_channel_id,
-        &PoTokenPolicy::Disabled,
-        false,
-    )
-    .await
+    transcript_with_policy(video_id, expected_channel_id, &YtdPolicy::default(), false).await
 }
 
 pub async fn transcript_with_policy(
     video_id: &str,
     expected_channel_id: Option<&str>,
-    po_token: &PoTokenPolicy,
+    policy: &YtdPolicy,
     use_gpu: bool,
 ) -> Result<Transcript, YoutubeError> {
     query_transcript(
-        &Cli::with_policy(po_token.clone()),
+        &Cli::with_policy(policy.clone()),
         video_id,
         expected_channel_id,
         use_gpu,

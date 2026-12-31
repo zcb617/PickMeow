@@ -100,6 +100,8 @@ impl Default for Plan {
 #[derive(Serialize)]
 #[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
 pub struct CollectionSettings {
+    #[serde(rename = "cookieName", skip_serializing_if = "Option::is_none")]
+    pub cookie_name: Option<String>,
     pub settings: super::browser::Settings,
     pub plan: Plan,
 }
@@ -113,6 +115,9 @@ pub struct Schedule {
     // Activation time or last claimed interval boundary, in UTC rather than local wall time.
     pub post_through: Option<DateTime<Utc>>,
     pub youtube_through: Option<NaiveDateTime>,
+    // Selected by the native picker only, never part of a client-submitted Plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub youtube_cookies: Option<std::path::PathBuf>,
 }
 
 #[cfg(test)]

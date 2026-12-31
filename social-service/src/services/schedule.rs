@@ -53,10 +53,32 @@ fn active(plan: &Plan, kind: CollectionKind) -> bool {
         }
 }
 
+fn cookie_name(path: Option<&Path>) -> Option<String> {
+    path?
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+pub enum CookieChange {
+    Keep,
+    Clear,
+    Replace(std::path::PathBuf),
+}
+
+pub fn save_with_cookies(
+    data: &Path,
+    settings: Settings,
+    plan: Plan,
+    change: CookieChange,
+) -> ImportResult<()> {
+    save_configuration_at(data, settings, plan, true, change, Local::now)
+}
+
 pub fn configuration(data: &Path) -> ImportResult<CollectionSettings> {
     let (settings, schedule) = browser::configuration(data)?;
     Ok(CollectionSettings {
         settings,
+        cookie_name: cookie_name(schedule.youtube_cookies.as_deref()),
         plan: schedule.plan,
     })
 }
@@ -67,7 +89,7 @@ pub fn save(data: &Path, settings: Settings, plan: Plan) -> ImportResult<()> {
 
 /// Older clients omit the YouTube segment; preserve the plan read under the lock.
 pub fn save_legacy(data: &Path, settings: Settings, plan: Plan) -> ImportResult<()> {
-    save_configuration_at(data, settings, plan, false, Local::now)
+    save_configuration_at(data, settings, plan, false, CookieChange::Keep, Local::now)
 }
 
 fn save_at(
@@ -76,7 +98,7 @@ fn save_at(
     plan: Plan,
     now: impl FnOnce() -> DateTime<Local>,
 ) -> ImportResult<()> {
-    save_configuration_at(data, settings, plan, true, now)
+    save_configuration_at(data, settings, plan, true, CookieChange::Keep, now)
 }
 
 fn save_configuration_at(
@@ -84,6 +106,7 @@ fn save_configuration_at(
     settings: Settings,
     mut plan: Plan,
     includes_youtube: bool,
+    cookies: CookieChange,
     now: impl FnOnce() -> DateTime<Local>,
 ) -> ImportResult<()> {
     validate_times(plan.enabled, &mut plan.times)?;
@@ -94,7 +117,15 @@ fn save_configuration_at(
     post_interval_seconds(&plan.post)?;
     post_batch_size(&plan.post)?;
     browser::normalize_collection_scope(&mut plan.scope)?;
+    if let CookieChange::Replace(path) = &cookies {
+        browser::validate_youtube_cookies(path)?;
+    }
     browser::save_configuration(data, settings, |current| {
+        match cookies {
+            CookieChange::Keep => (),
+            CookieChange::Clear => current.youtube_cookies = None,
+            CookieChange::Replace(path) => current.youtube_cookies = Some(path),
+        }
         let now = now();
         let articles_active = active(&plan, CollectionKind::Articles);
         let post_active = active(&plan, CollectionKind::Post);

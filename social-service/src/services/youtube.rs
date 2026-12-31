@@ -35,9 +35,4 @@ fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn collection_plan(data: &Path) -> ImportResult<crate::models::schedule::YoutubePlan> {
-    Ok(crate::services::browser::configuration(data)?
-        .1
-        .plan
-        .youtube)
-}
+use super::browser::youtube_configuration as collection_plan;

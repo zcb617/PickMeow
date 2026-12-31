@@ -106,7 +106,7 @@ impl Fake {
                 executable,
                 temp_root,
                 invocations: Default::default(),
-                po_token: Default::default(),
+                policy: Default::default(),
             },
         }
     }
@@ -412,9 +412,18 @@ async fn ytd_structured_errors_are_safe_and_clean_up_temporary_files() {
         ("unsupported_video", YoutubeError::UnsupportedVideo),
         ("not_published", YoutubeError::NotPublished),
         ("video_unconfirmed", YoutubeError::UnconfirmedVideo),
-        ("metadata_restricted", YoutubeError::AccessRestricted),
-        ("subtitle_restricted", YoutubeError::AccessRestricted),
-        ("audio_restricted", YoutubeError::AccessRestricted),
+        (
+            "metadata_restricted",
+            YoutubeError::AccessRestricted(super::Restriction::Unknown),
+        ),
+        (
+            "subtitle_restricted",
+            YoutubeError::AccessRestricted(super::Restriction::Unknown),
+        ),
+        (
+            "audio_restricted",
+            YoutubeError::AccessRestricted(super::Restriction::Unknown),
+        ),
         ("identity_mismatch", YoutubeError::IdentityMismatch),
         ("model_unavailable", YoutubeError::ModelUnavailable),
         ("audio_timeout", YoutubeError::TimedOut),
@@ -864,7 +873,7 @@ async fn scan_rejects_failed_or_malformed_empty_list() {
 
 #[tokio::test]
 async fn po_token_session_starts_reuses_and_stops_on_last_drop() {
-    use super::po_token::{PoTokenManager, PoTokenPolicy, PoTokenSession};
+    use super::po_token::{PoTokenManager, PoTokenSession, YtdPolicy};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -925,7 +934,7 @@ sys.exit(2)
         executable: executable.clone(),
         temp_root: temp_root.clone(),
         invocations: Default::default(),
-        po_token: PoTokenPolicy::Disabled,
+        policy: YtdPolicy::default(),
     };
     query_info(&disabled_cli, VIDEO).await.unwrap();
 
@@ -940,7 +949,10 @@ sys.exit(2)
     .unwrap();
     assert_eq!(
         s1.policy(),
-        &PoTokenPolicy::Enabled("http://127.0.0.1:45999".into())
+        &YtdPolicy {
+            provider_url: Some("http://127.0.0.1:45999".into()),
+            cookies: None
+        }
     );
     let s2 = PoTokenSession::acquire_with(
         manager.clone(),
@@ -956,7 +968,7 @@ sys.exit(2)
         executable: executable.clone(),
         temp_root: temp_root.clone(),
         invocations: Default::default(),
-        po_token: s1.policy().clone(),
+        policy: s1.policy().clone(),
     };
     query_info(&enabled_cli, VIDEO).await.unwrap();
 

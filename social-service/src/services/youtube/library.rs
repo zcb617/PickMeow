@@ -99,8 +99,8 @@ pub async fn sync_metrics(
         crate::repositories::youtube::metrics_lease(data)?.ok_or("正在同步 YouTube 互动数据")?;
     Youtube::open(data)?.recover(true)?;
     let video = detail(data, id)?.summary.video;
-    let po_token =
-        platform::PoTokenSession::acquire(super::collection_plan(data)?.po_token).await?;
+    let (plan, cookies) = super::collection_plan(data)?;
+    let po_token = platform::PoTokenSession::acquire(plan.po_token, cookies).await?;
     let task = tasks::begin_metrics(data, &video, now_ms())?;
     changed();
     let result = async {

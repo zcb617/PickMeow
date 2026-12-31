@@ -13,7 +13,14 @@ use crate::{
 use parse::{parse_page, target_post, Page};
 use shutdown::{Jobs, EXITING, JOBS};
 use social_common::browser::cdp::Tab;
-use std::{collections::HashSet, future::Future, path::PathBuf, pin::Pin, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    path::PathBuf,
+    pin::Pin,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 use tokio::time::{sleep, timeout, timeout_at, Instant};
 use url::Url;
 
@@ -29,7 +36,13 @@ const PAGE_STATE: &str = r#"(() => {
         blocked: gate || /^\/(login|account\/access|i\/flow)(?:\/|$)/.test(location.pathname) || /rate limit|too many requests|请求过多|次数限制|超过频率|利用制限|verify you are human|验证你是人类|log in to continue|登录后继续/i.test(alerts)};
 })()"#;
 
+fn author_delay() -> Duration {
+    Duration::from_millis(2000 + getrandom::u64().unwrap_or_default() % 3001)
+}
+
 pub(crate) struct XBrowserSource {
+    // Each batch owns one source and visits authors sequentially.
+    previous_window: AtomicBool,
     settings: Settings,
     port_file: Option<PathBuf>,
 }
@@ -39,6 +52,7 @@ impl XBrowserSource {
         Self {
             settings,
             port_file,
+            previous_window: AtomicBool::new(false),
         }
     }
 
@@ -54,9 +68,15 @@ impl XBrowserSource {
             return scan.finish(None);
         }
         let url = profile(&request.handle)?;
-        let author_deadline = Instant::now() + AUTHOR_LIMIT;
         let job = jobs.begin()?;
         let mut exiting = job.exiting();
+        if self.previous_window.swap(false, Ordering::Relaxed) {
+            tokio::select! {
+                _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
+                _ = sleep(author_delay()) => {},
+            }
+        }
+        let author_deadline = Instant::now() + AUTHOR_LIMIT;
         let mut tab = tokio::select! {
             biased;
             _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
@@ -76,9 +96,14 @@ impl XBrowserSource {
                 capture = tab.screenshot() => *image = capture,
             }
         }
+        tokio::select! {
+            _ = exiting.wait_for(|value| *value) => {},
+            _ = sleep(author_delay()) => {},
+        }
         if !matches!(timeout(CLOSE_LIMIT, tab.close()).await, Ok(Ok(()))) {
             eprintln!("[XBrowser] 无法确认本次自建窗口已关闭");
         }
+        self.previous_window.store(true, Ordering::Relaxed);
         scan.finish(result.err().map(|error| error.to_string()))
     }
 }

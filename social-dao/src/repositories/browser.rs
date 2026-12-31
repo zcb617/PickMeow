@@ -32,6 +32,10 @@ fn read<S: serde::de::DeserializeOwned>(dir: &Path) -> ImportResult<Stored<S>> {
     Ok(stored)
 }
 
+pub fn readable_file(path: &Path) -> bool {
+    path.is_absolute() && path.is_file() && fs::File::open(path).is_ok()
+}
+
 pub fn load(dir: &Path) -> ImportResult<Settings> {
     Ok(read::<serde::de::IgnoredAny>(dir)?.settings)
 }

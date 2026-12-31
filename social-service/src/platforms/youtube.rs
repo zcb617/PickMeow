@@ -8,8 +8,8 @@ pub(crate) use ytd::{
 };
 pub use ytd::{
     cover, info, info_with_policy, shutdown_ytd_invocations, transcript, transcript_with_policy,
-    valid_cover, ChannelScan, Eligibility, Metrics, PoTokenPolicy, PoTokenSession, ScanIssue,
-    Segment, Transcript, VideoInfo, WordOffset, YoutubeError,
+    valid_cover, ChannelScan, Eligibility, Metrics, PoTokenSession, ScanIssue, Segment, Transcript,
+    VideoInfo, WordOffset, YoutubeError, YtdPolicy,
 };
 
 use percent_encoding::percent_decode_str;

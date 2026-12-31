@@ -324,6 +324,8 @@ pub(crate) struct BrowserCalls {
     pub(crate) bodies: usize,
     pub(crate) scrolls: usize,
     pub(crate) closed: bool,
+    opened_at: Option<Instant>,
+    close_idle: Duration,
 }
 
 pub(crate) enum Scenario {
@@ -437,11 +439,13 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
         }
     };
     let url = format!("https://x.com/{handle}");
+    let mut last_command = Instant::now();
     loop {
         let msg: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         let params = &msg["params"];
         let value = match msg["method"].as_str().unwrap() {
             "Target.createTarget" => {
+                calls.opened_at = Some(Instant::now());
                 assert_eq!(
                     *params,
                     json!({"url":"about:blank","newWindow":true,"width":1080,"height":900})
@@ -521,11 +525,13 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
             "Target.closeTarget" => {
                 assert_eq!(params["targetId"], "owned");
                 assert!(msg.get("sessionId").is_none());
+                calls.close_idle = last_command.elapsed();
                 calls.closed = true;
                 json!({"success":true})
             }
             method => panic!("unexpected browser command {method}"),
         };
+        last_command = Instant::now();
         ws.send(Message::text(
             json!({"id":msg["id"],"result":value}).to_string(),
         ))
@@ -544,7 +550,7 @@ async fn browser_scrolls_waits_and_closes_only_the_new_window() {
         page(vec![post("102", "Target", 9)], false),
     ];
     let (settings, server) = serve("Target", Scenario::Pages(pages));
-    let source = XBrowserSource::new(settings, None);
+    let mut source = XBrowserSource::new(settings, None);
     assert!(source
         .fetch(request(FetchScope::Count(0)))
         .await
@@ -556,6 +562,26 @@ async fn browser_scrolls_waits_and_closes_only_the_new_window() {
     assert!(result.warning.is_none());
     let calls = server.join().unwrap();
     assert_eq!((calls.bodies, calls.scrolls, calls.closed), (2, 1, true));
+    assert!(calls.close_idle >= Duration::from_secs(2));
+
+    let (settings, server) = serve("Next", Scenario::Pages(vec![page(vec![], true)]));
+    source.settings = settings;
+    let mut next = request(range());
+    next.handle = "Next".into();
+    let start = Instant::now();
+    source.fetch(next).await.unwrap();
+    let calls = server.join().unwrap();
+    assert!(calls.opened_at.unwrap() - start >= Duration::from_secs(2));
+    assert!(calls.close_idle >= Duration::from_secs(2));
+}
+
+#[test]
+fn author_delays_are_whole_milliseconds_in_range() {
+    for _ in 0..100 {
+        let delay = author_delay();
+        assert!((2000..=5000).contains(&delay.as_millis()));
+        assert_eq!(delay.subsec_nanos() % 1_000_000, 0);
+    }
 }
 
 #[tokio::test]

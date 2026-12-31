@@ -205,6 +205,53 @@ fn ipc_follow_youtube_switch_is_independent_of_x_collection() {
     assert_eq!(accounts[0]["handle"], "sample");
 }
 
+// BrowserSettings → schedule, no events: picker returns only a basename or null on
+// cancel. No client paths. replace/clear commit with the plan; absent/null keeps it.
+#[test]
+fn ipc_youtube_cookie_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("登录 cookies.txt");
+    std::fs::write(&file, "synthetic-only").unwrap();
+    let app = crate::mock_ipc()
+        .manage(DataRoot(dir.path().to_owned()))
+        .manage(crate::commands::CookieSelection(Some(file.clone())))
+        .build(test::mock_context(test::noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let call = |command, args| invoke_json(&view, command, args);
+    let read = || call("collection_settings", json!({})).unwrap();
+    let mut args = read();
+    args["plan"]["cookieAction"] = json!("replace");
+    assert!(call("save_collection_settings", args.clone()).is_err());
+    assert_eq!(
+        call("select_youtube_cookies", json!({})).unwrap(),
+        "登录 cookies.txt"
+    );
+    assert!(read()["cookieName"].is_null());
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(
+        call("save_collection_settings", args.clone()).unwrap_err()["code"],
+        500
+    );
+    assert!(read()["cookieName"].is_null());
+    std::fs::write(&file, "replacement").unwrap();
+    call("save_collection_settings", args.clone()).unwrap();
+    assert_eq!(read()["cookieName"], "登录 cookies.txt");
+    assert!(!read().to_string().contains(dir.path().to_str().unwrap()));
+    call("save_collection_settings", read()).unwrap();
+    assert_eq!(read()["cookieName"], "登录 cookies.txt");
+    args["plan"]["cookieAction"] = json!("clear");
+    args["plan"]["youtube"]["enabled"] = json!(true);
+    assert!(call("save_collection_settings", args.clone()).is_err());
+    assert_eq!(read()["cookieName"], "登录 cookies.txt");
+    args["plan"]["youtube"]["enabled"] = json!(false);
+    call("save_collection_settings", args).unwrap();
+    assert!(read()["cookieName"].is_null());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "replacement");
+}
+
 #[test]
 fn ipc_collection_settings_keep_payload_keys_and_validation() {
     let dir = tempfile::tempdir().unwrap();

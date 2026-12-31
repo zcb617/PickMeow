@@ -210,12 +210,36 @@ pub enum VideoProgress {
     Process { done: u32, total: u32 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
+#[serde(rename = "YoutubeRestriction", rename_all = "camelCase")]
+pub enum Restriction {
+    Http429,
+    RateLimit,
+    HumanVerification,
+    LoginRequired,
+    Unknown,
+}
+
+impl std::fmt::Display for Restriction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Http429 => "YouTube 请求过于频繁（HTTP 429）",
+            Self::RateLimit => "YouTube 请求频率受限",
+            Self::HumanVerification => "YouTube 要求人机验证",
+            Self::LoginRequired => "YouTube 要求登录",
+            Self::Unknown => "YouTube 访问受限，具体原因未知",
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(any(test, feature = "specta"), derive(specta::Type))]
 #[serde(rename = "YoutubeRunState")]
 pub struct RunState {
     pub phase: RunPhase,
     pub restricted: bool,
+    pub restriction: Option<Restriction>,
     pub videos: Option<VideoProgress>,
 }
 
@@ -299,8 +323,16 @@ pub struct AttemptResult {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestrictionEvent {
+    pub at_ms: i64,
+    pub reason: Restriction,
+    pub paused: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
+    pub restrictions: Vec<RestrictionEvent>,
     pub sequence: i64,
     pub target: AttemptTarget,
     pub result: AttemptResult,

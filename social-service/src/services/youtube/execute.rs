@@ -194,14 +194,14 @@ pub(super) async fn collect_link(
     data: &Path,
     id: &str,
     key: (i64, i64),
-    po_token: &platform::PoTokenPolicy,
+    policy: &platform::YtdPolicy,
     use_gpu: bool,
 ) -> ImportResult<VideoOutcome> {
     if Youtube::open(data)?.contains(id)? {
         return Ok(VideoOutcome::Existing);
     }
     // The transcript command confirms eligibility and owns the subtitle/audio fallback.
-    let transcript = match platform::transcript_with_policy(id, None, po_token, use_gpu).await {
+    let transcript = match platform::transcript_with_policy(id, None, policy, use_gpu).await {
         Ok(transcript) => transcript,
         Err(err) if is_excluded(err) => return Ok(VideoOutcome::Excluded(err)),
         Err(err) => return Err(err.into()),
@@ -221,7 +221,7 @@ pub(super) async fn collect_link(
             _ = sleep_until(deadline) => (),
         }
     }
-    let info = platform::info_with_policy(id, po_token)
+    let info = platform::info_with_policy(id, policy)
         .await
         .ok()
         .filter(|i| {
@@ -266,7 +266,7 @@ async fn collect_video(
         .requests()
         .request(
             async || {
-                platform::transcript_with_policy(id, Some(channel_id), work.po_token, work.use_gpu)
+                platform::transcript_with_policy(id, Some(channel_id), work.policy, work.use_gpu)
                     .await
             },
             |transcript| transcript.remote_finished,
@@ -381,7 +381,7 @@ pub(super) async fn channel(
         },
         async || work.ready().await,
         &work.requests(),
-        work.po_token,
+        work.policy,
     )
     .await
     {
@@ -484,7 +484,7 @@ impl<F: Fn()> Work<'_, F> {
     async fn info(&self, id: &str) -> Result<VideoInfo, YoutubeError> {
         self.requests()
             .request(
-                async || platform::info_with_policy(id, self.po_token).await,
+                async || platform::info_with_policy(id, self.policy).await,
                 |_| None,
             )
             .await

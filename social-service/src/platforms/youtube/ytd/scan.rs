@@ -1,6 +1,6 @@
 use super::super::{channel_videos_url, valid_channel_id, valid_video_id};
 use super::cli::{Cli, Operation};
-use super::po_token::PoTokenPolicy;
+use super::po_token::YtdPolicy;
 use super::wire::{query_info, returned_video_type};
 use super::{
     ChannelScan, Eligibility, RequestEnd, RequestHooks, ScanIssue, VideoInfo, YoutubeError,
@@ -301,10 +301,10 @@ pub(crate) async fn scan_with_policy(
         impl AsyncFn() -> bool,
         impl AsyncFn(RequestEnd) -> Result<bool, YoutubeError>,
     >,
-    po_token: &PoTokenPolicy,
+    policy: &YtdPolicy,
 ) -> Result<ChannelScan, YoutubeError> {
     scan_with(
-        &Cli::with_policy(po_token.clone()),
+        &Cli::with_policy(policy.clone()),
         profile_url,
         context,
         ready,

@@ -19,6 +19,39 @@ fn snapshots(dir: &Path) -> DbResult<Vec<PathBuf>> {
 }
 
 #[test]
+fn v14_youtube_attempts_preserve_restrictions_across_interruption() -> DbResult<()> {
+    use crate::models::youtube::{Restriction, RestrictionEvent};
+    use crate::repositories::youtube::Youtube;
+    let dir = tempdir()?;
+    let data = dir.path();
+    let old = seed(data, 14)?;
+    old.execute_batch(
+        "INSERT INTO youtube_tasks(id,kind,trigger,started_ms,status) VALUES(1,'channels','manual',100,'running');
+         INSERT INTO youtube_attempts(task_id,sequence,stage,video_id,target_name,automatic_retry,status,reason)
+         VALUES(1,1,'metrics','old','旧视频',0,'failed','旧错误'),(1,2,'metrics','new','新视频',0,'running',NULL);",
+    )?;
+    drop(old);
+    drop(startup(data)?);
+    let event = RestrictionEvent {
+        at_ms: 101,
+        reason: Restriction::Http429,
+        paused: false,
+    };
+    Youtube::open(data)?.record_restriction(1, &event)?;
+    drop(startup(data)?);
+    assert_eq!(Youtube::open(data)?.recover(false)?, 1);
+    let attempts = Youtube::open(data)?.details(1)?.unwrap().attempts;
+    assert!(attempts[0].restrictions.is_empty());
+    assert_eq!(attempts[0].result.reason.as_deref(), Some("旧错误"));
+    assert_eq!(attempts[1].restrictions, [event]);
+    assert_eq!(
+        attempts[1].result.reason.as_deref(),
+        Some("上次退出时 YouTube 任务未完成")
+    );
+    Ok(())
+}
+
+#[test]
 fn v8_to_v9_preserves_archive_and_enforces_single_config() -> DbResult<()> {
     let dir = tempdir()?;
     let d = dir.path();

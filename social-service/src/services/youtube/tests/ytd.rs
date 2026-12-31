@@ -33,6 +33,11 @@ if a[:2] == ['po-token', 'serve']:
     print(json.dumps({'ok': True, 'data': {'stopped': True}}))
     sys.exit(0)
 action, url = a[:2]
+if mode == 'po-token':
+    cookies = root / '登录 cookies.txt'
+    assert a[-3:-1] == ['--cookies', str(cookies)], a
+    assert cookies.read_text() == ('updated' if os.environ['PO_TOKEN_ENABLED'] == 'true' else 'initial')
+    del a[-3:-1]
 video = url[-11:]
 log = root / 'calls.jsonl'
 previous = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
@@ -61,7 +66,10 @@ if history_progress:
     day = calendar_date.fromisoformat((root / 'published-date').read_text())
     stage = (root / 'stage').read_text()
     date = (day - timedelta(days=1) if video == first else day).isoformat()
-if action == 'list':
+if action == 'channel':
+    assert a[2:] == ['--json']
+    data = {'channelId': channel, 'channelName': '合成频道'}
+elif action == 'list':
     assert url == 'https://www.youtube.com/@Demo/videos'
     assert a[2:] == ['--limit', '10', '--json']
     lists = sum(p[0] == 'list' for p in previous)
@@ -907,6 +915,20 @@ async fn restricted_requests_pause_in_place_and_private_videos_are_skipped() -> 
     let finished = details(data, id)?;
     assert_eq!(finished.attempts.len(), 1);
     assert!(finished.attempts[0].result.failures.is_empty());
+    let events = &finished.attempts[0].restrictions;
+    if mode == "private" {
+        assert!(events.is_empty());
+    } else {
+        assert_eq!(events.len(), if stop { 4 } else { 5 });
+        assert!(events.last().unwrap().paused);
+        assert!(events[..events.len() - 1].iter().all(|e| !e.paused));
+        if !stop {
+            assert_eq!(
+                events[0].reason,
+                crate::models::youtube::Restriction::Http429
+            );
+        }
+    }
     let second = "aBcDeFgHiJ2";
     let mut expected = vec![
         json!(["list", "Demo/videos"]),
@@ -1065,6 +1087,15 @@ async fn po_token_setting_starts_service_for_collection_and_stops_when_finished(
         );
     };
     let data = &root.join("data");
+    let cookies = root.join("登录 cookies.txt");
+    fs::write(&cookies, "initial")?;
+    let cfg = crate::services::schedule::configuration(data)?;
+    crate::services::schedule::save_with_cookies(
+        data,
+        cfg.settings,
+        cfg.plan,
+        crate::services::schedule::CookieChange::Replace(cookies.clone()),
+    )?;
     // Collect a different video so the scheduled task also needs a transcript.
     assert!(matches!(
         run(
@@ -1088,13 +1119,15 @@ async fn po_token_setting_starts_service_for_collection_and_stops_when_finished(
         .iter()
         .all(|entry| entry[1] == "false" && entry[2].is_null()));
 
+    let account =
+        account::follow_with_youtube(data, "https://youtube.com/@Demo", "", "", Some(true))?;
+    account::refresh_youtube_profile(data, account).await?;
+    fs::write(&cookies, "updated")?;
     // Scheduled collection must use the saved GPU switch without a device number.
     let mut cfg = crate::services::schedule::configuration(data)?;
     cfg.plan.youtube.po_token = true;
     cfg.plan.youtube.use_gpu = true;
     crate::services::schedule::save(data, cfg.settings, cfg.plan)?;
-    let account =
-        account::follow_with_youtube(data, "https://youtube.com/@Demo", "", "", Some(true))?;
     enable_before_fixture_slots(data, account)?;
     let started = chrono::NaiveDate::from_ymd_opt(2026, 1, 6)
         .unwrap()

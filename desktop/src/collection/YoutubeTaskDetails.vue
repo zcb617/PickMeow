@@ -5,6 +5,7 @@ import { triggerName } from './batchView';
 import { youtubeTaskHistoryTime } from './youtubeTaskHistoryView';
 import {
   youtubeCollectionDate,
+  youtubeRestrictionMessage,
   youtubeTaskName,
   youtubeTaskResult,
   youtubeTaskStatusLabel,
@@ -17,6 +18,14 @@ const error = ref('');
 const loading = ref(false);
 const closeButton = ref<HTMLButtonElement>();
 const attempts = computed(() => details.value?.attempts ?? []);
+const restrictions = computed(() =>
+  attempts.value.flatMap(({ target, restrictions }) =>
+    restrictions.map(event => ({
+      ...event,
+      message: youtubeRestrictionMessage(target, event.reason),
+    })),
+  ),
+);
 const resolved = computed(() => props.task.resolved);
 const retryLabel = computed(() =>
   props.task.kind === 'channels'
@@ -145,6 +154,13 @@ watch(
       </p>
       <div v-if="error" class="warn" role="alert">{{ error }}</div>
       <div v-if="loading && !details" role="status">正在读取频道和视频明细…</div>
+      <div v-if="restrictions.length" class="note">
+        <strong>访问受限记录</strong>
+        <div v-for="(event, index) in restrictions" :key="index">
+          {{ youtubeTaskHistoryTime(event.atMs) }} · {{ event.message }} ·
+          {{ event.paused ? '自动重试次数已用完，任务已暂停' : '等待自动重试' }}
+        </div>
+      </div>
       <div v-if="failureMessages.length || resolved || automaticRetryFailed" class="note">
         <template v-for="(message, index) in failureMessages" :key="message">
           <br v-if="index" />{{ message }}

@@ -54,6 +54,7 @@ function exportBindings(dir, check) {
       'ipc_follow_commands_flatten_profile_and_check_ids',
       'ipc_follow_youtube_switch_is_independent_of_x_collection',
       'ipc_collection_settings_keep_payload_keys_and_validation',
+      'ipc_youtube_cookie_selection',
       'ipc_youtube_library_keeps_search_metadata_detail_and_cover_distinct',
       'ipc_youtube_follow_opens_previously_archived_videos_without_binding_channel',
       'ipc_youtube_favorite_count_is_independent_of_search_and_pagination',

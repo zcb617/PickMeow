@@ -285,6 +285,49 @@ pub async fn collection_settings<R: tauri::Runtime>(
     ApiResponse::from_result(background(app, schedule::configuration).await)
 }
 
+#[derive(Default)]
+pub(crate) struct PendingCookies(std::sync::Mutex<Option<PathBuf>>);
+
+#[cfg(test)]
+pub(crate) struct CookieSelection(pub Option<PathBuf>);
+
+fn pick_cookie_file<R: tauri::Runtime>(
+    window: &tauri::WebviewWindow<R>,
+) -> Option<tauri_plugin_dialog::FilePath> {
+    #[cfg(test)]
+    if let Some(selection) = window.try_state::<CookieSelection>() {
+        return selection.0.clone().map(tauri_plugin_dialog::FilePath::Path);
+    }
+    window
+        .dialog()
+        .file()
+        .set_parent(window)
+        .set_title("选择 YouTube Cookies 文件")
+        .blocking_pick_file()
+}
+
+#[tauri::command]
+pub async fn select_youtube_cookies<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> CommandResult<Option<String>> {
+    ApiResponse::from_result(
+        background(window.app_handle().clone(), move |_| {
+            let Some(file) = pick_cookie_file(&window) else {
+                return Ok(None);
+            };
+            let path = file.into_path()?;
+            let name = path
+                .file_name()
+                .ok_or("请选择 Cookies 文件")?
+                .to_string_lossy()
+                .into_owned();
+            *window.state::<PendingCookies>().0.lock().unwrap() = Some(path);
+            Ok(Some(name))
+        })
+        .await,
+    )
+}
+
 async fn archive_job<T: Send + 'static>(
     app: AppHandle<impl tauri::Runtime>,
     task: impl FnOnce(&Path) -> ImportResult<T> + Send + 'static,
@@ -403,11 +446,21 @@ pub async fn save_collection_settings<R: tauri::Runtime>(
     settings: Settings,
     plan: SaveCollectionPlan,
 ) -> CommandResult<()> {
+    use self::contracts::collection::CookieAction;
+    let action = plan.cookie_action;
+    let pending = app.state::<PendingCookies>().0.lock().unwrap().clone();
     let (plan, supplied_youtube) = plan.into_plan();
     ApiResponse::from_result(
         background(app, move |dir| {
             if supplied_youtube {
-                schedule::save(dir, settings, plan)
+                let change = match action {
+                    None => schedule::CookieChange::Keep,
+                    Some(CookieAction::Clear) => schedule::CookieChange::Clear,
+                    Some(CookieAction::Replace) => {
+                        schedule::CookieChange::Replace(pending.ok_or("请重新选择 Cookies 文件")?)
+                    }
+                };
+                schedule::save_with_cookies(dir, settings, plan, change)
             } else {
                 schedule::save_legacy(dir, settings, plan)
             }
