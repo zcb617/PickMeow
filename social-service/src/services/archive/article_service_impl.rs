@@ -1,7 +1,7 @@
 #[cfg(target_os = "linux")]
 use super::external::{map_video_tool_error, round_seconds};
 use super::{
-    external::{boundary, open_validated_external_video, plan_video_timestamps, render},
+    external::{open_validated_external_video, plan_video_timestamps, render},
     online::{
         author::{sync_at, STOP_AUTHOR},
         batch::Targets,
@@ -40,7 +40,7 @@ use crate::{
         metrics::{self as metric_store, ResultEntry},
         Action, Library,
     },
-    services::{account::require_collectable, browser},
+    services::{account::require_collectable, browser, query::boundary},
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use std::{
@@ -657,7 +657,12 @@ impl ArticleService for ArticleServiceImpl {
     }
 
     fn authors(&self, data: &Path, q: api::AuthorQuery) -> QueryResult<Vec<api::AuthorSummary>> {
-        Ok(Library::open(data)?.authors(&q)?)
+        if q.only_with_articles.is_some() && q.only_with_content.is_some() {
+            return Err(QueryError::Invalid(
+                "onlyWithArticles 与 onlyWithContent 不可同时传入",
+            ));
+        }
+        Ok(Library::open_readonly(data)?.authors(&q)?)
     }
 
     fn query_articles(&self, data: &Path, q: api::ArticleQuery) -> QueryResult<api::ArticlePage> {

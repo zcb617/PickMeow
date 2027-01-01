@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use social_service::services::{api_config, archive::seed_api_fixture};
 use tempfile::TempDir;
 
+mod x_read;
+
 const BILI_SINGLE: &str = "BV0000000001";
 const BILI_MULTI: &str = "BV0000000002";
 const BILI_PLACEHOLDER: &str = "BV0000000003";
@@ -501,7 +503,7 @@ async fn filters_sort_and_pages() {
     assert_eq!(authors.as_array().unwrap().len(), 2);
     assert_eq!(
         authors[0],
-        json!({"platform":"x","handle":"@Alice","author":"小明","following":true,"articleCount":2,"latestPublishedMs":3000,"latestPublished":"1970-01-01T00:00:03Z"})
+        json!({"platform":"x","handle":"@Alice","author":"小明","following":true,"articleCount":2,"shortPostCount":0,"latestPublishedMs":3000,"latestPublished":"1970-01-01T00:00:03Z"})
     );
     assert_eq!(
         s.get("authors?onlyWithArticles=false", 200)
@@ -860,7 +862,7 @@ async fn mcp_protocol_and_tools() {
     assert_eq!(s.rpc("ping", json!({})).await, json!({}));
     let tools = s.rpc("tools/list", json!({})).await;
     let tools = tools["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     for name in [
         "list_youtube_videos",
         "get_youtube_video",

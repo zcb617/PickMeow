@@ -6,6 +6,7 @@ pub mod browser;
 pub mod collection;
 pub mod harness;
 mod interaction;
+mod query;
 pub mod replies;
 pub mod schedule;
 pub mod short_post;

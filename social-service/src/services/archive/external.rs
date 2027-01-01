@@ -1,8 +1,9 @@
+#[cfg(test)]
+use crate::services::query::boundary;
 use crate::{
     models::api::{self, QueryError, QueryResult},
     repositories::archive::{Library, VideoFile},
 };
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
 use std::{
     io,
     path::Path,
@@ -42,30 +43,6 @@ impl ExternalVideoStream {
         .await
         .map_err(|_| io::Error::other("读取视频失败"))?
     }
-}
-
-pub(super) fn boundary(raw: &str, end: bool) -> QueryResult<i64> {
-    let s = raw.trim();
-    if let Ok(ms) = s.parse() {
-        return Ok(ms);
-    }
-    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
-        return Ok(t.timestamp_millis());
-    }
-    let invalid = QueryError::Invalid("时间应为日期、ISO 8601 时间或毫秒时间戳");
-    let local = if let Ok(day) = s.parse::<NaiveDate>() {
-        if end {
-            day.and_hms_milli_opt(23, 59, 59, 999)
-        } else {
-            day.and_hms_opt(0, 0, 0)
-        }
-    } else {
-        s.parse::<NaiveDateTime>().ok()
-    };
-    local
-        .and_then(|t| Local.from_local_datetime(&t).single())
-        .map(|t| t.timestamp_millis())
-        .ok_or(invalid)
 }
 
 pub(super) fn render(lib: &mut Library, id: &str) -> QueryResult<api::ArticleContent> {

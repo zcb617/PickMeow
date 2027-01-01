@@ -99,25 +99,42 @@ impl Library {
                        author_name, count(*) OVER author AS n, published_ms AS latest,
                        row_number() OVER (author ORDER BY published_ms DESC, article_id DESC) AS rank
                   FROM articles WINDOW author AS (PARTITION BY lower(ltrim(author_handle,'@')))
-             ), archived AS (SELECT * FROM ranked WHERE rank=1), combined AS (
-                SELECT 'x' platform, a.handle, a.author_name, coalesce(f.is_following,0), a.n, a.latest
-                  FROM archived a LEFT JOIN followed_accounts f
-                    ON f.platform='x' AND ltrim(f.handle_key,'@')=a.key
+             ), archived AS (SELECT * FROM ranked WHERE rank=1), short_ranked AS (
+                SELECT lower(ltrim(json_extract(payload,'$.author.handle'),'@')) AS key,
+                    ltrim(json_extract(payload,'$.author.handle'),'@') AS handle,
+                    json_extract(payload,'$.author.name') AS author_name,
+                    count(*) OVER author AS n,
+                    row_number() OVER (author ORDER BY json_extract(payload,'$.published_ms') DESC,post_id DESC) AS rank
+                FROM short_posts WINDOW author AS (PARTITION BY lower(ltrim(json_extract(payload,'$.author.handle'),'@')))
+             ), shorts AS (SELECT * FROM short_ranked WHERE rank=1), content AS (
+                SELECT a.key,a.handle,a.author_name,a.n,a.latest,coalesce(s.n,0) AS short_n
+                FROM archived a LEFT JOIN shorts s ON s.key=a.key
                 UNION ALL
-                SELECT platform,ltrim(handle,'@'),display_name,1,0,NULL FROM followed_accounts f
+                SELECT s.key,s.handle,s.author_name,0,NULL,s.n FROM shorts s
+                WHERE ?3 AND NOT EXISTS(SELECT 1 FROM archived a WHERE a.key=s.key)
+             ), combined AS (
+                SELECT 'x' platform, a.handle, a.author_name, coalesce(f.is_following,0), a.n, a.latest,a.short_n
+                  FROM content a LEFT JOIN followed_accounts f
+                    ON f.platform='x' AND ltrim(f.handle_key,'@')=a.key
+                  WHERE NOT ?1 OR a.n>0 OR (?3 AND a.short_n>0)
+                UNION ALL
+                SELECT platform,ltrim(handle,'@'),display_name,1,0,NULL,
+                    CASE WHEN platform='x' THEN coalesce((SELECT n FROM shorts WHERE key=ltrim(f.handle_key,'@')),0) ELSE 0 END
+                FROM followed_accounts f
                  WHERE NOT ?1 AND is_following AND (platform!='x' OR NOT EXISTS(
-                    SELECT 1 FROM archived WHERE key=ltrim(f.handle_key,'@')))
+                    SELECT 1 FROM content WHERE key=ltrim(f.handle_key,'@')))
              ) SELECT * FROM combined
                 WHERE instr(lower(handle),lower(?2)) OR instr(lower(author_name),lower(?2))
                 ORDER BY n DESC,latest DESC,platform,handle",
         )?;
         let rows = stmt.query_map(
             params![
-                q.only_with_articles.unwrap_or(true),
+                q.only_with_content.or(q.only_with_articles).unwrap_or(true),
                 q.q.as_deref()
                     .unwrap_or_default()
                     .trim()
-                    .trim_start_matches('@')
+                    .trim_start_matches('@'),
+                q.only_with_content.is_some()
             ],
             |r| {
                 let latest_published_ms = r.get(5)?;
@@ -127,6 +144,7 @@ impl Library {
                     author: r.get(2)?,
                     following: r.get(3)?,
                     article_count: r.get(4)?,
+                    short_post_count: r.get(6)?,
                     latest_published_ms,
                     latest_published: timestamp(latest_published_ms),
                 })

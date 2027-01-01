@@ -1,8 +1,8 @@
 ---
 name: social-library
-description: 从本地「内容工作台」素材库检索并读取已归档文章、YouTube 与 B 站视频逐字稿和可用互动数据，用于写作、学习与分析。
+description: 从本地「内容工作台」素材库检索并读取已归档 X 长文、X 短文、X 评论、YouTube 与 B 站视频逐字稿和可用互动数据，用于写作、学习与分析。
 ---
-<!-- social-library-version: 4 -->
+<!-- social-library-version: 5 -->
 
 ## 读取边界
 
@@ -18,9 +18,21 @@ description: 从本地「内容工作台」素材库检索并读取已归档文�
 
 查找 B 站素材时，用 `list_bilibili_videos` 搜索已采集的单视频或分集，再将命中项的 `videoId` 传给 `get_bilibili_video` 的 `id`。多 P 每个已采分集单独返回，纯占位稿件和未采分集不会进入检索或正文结果。引用标题、UP 主、分集标题及 `sourceUrl`，不要将本地检索描述为全站搜索。
 
+## X 短文与评论工作流
+
+1. 摸底短文作者：`list_authors` 传 `onlyWithContent: true`，查看 `articleCount` 与 `shortPostCount`；不要同时传 `onlyWithArticles`。
+2. 筛选短文：`list_short_posts` 支持作者、时间、关键词、`hasQuote`、收藏、互动阈值与排序。默认仅匹配原作者；按作者查含转推的内容须传 `includeReposts: true`。列表正文最多 500 个 Unicode 字符，不附加省略号；`textTruncated: true` 或需要引用链全文、媒体清单时，调用 `get_short_post`。需要查看配图时，对外层 `media` 中 `kind: "image"` 且 `available: true` 的项按需调用 `get_short_post_image`。
+3. 挖评论痛点与作者补充：长文与短文共用 `list_comments`，传原帖字符串 `id`。找读者高频痛点、高共鸣追问优先传 `sort: "likes"`（默认倒序）；看原帖作者补充传 `authorOnly: true`；过滤楼中楼传 `directOnly: true`。
+
+严禁把平台 `metrics.replies` 当作本地已采评论数；本地数量看 `collectedRepliesCount` 或详情 `replies.collectedCount`。严禁将 `scanStatus: "not_collected"` 或 `"failed"` 表述为「原帖没有评论」；失败时仍可能有已保存的部分评论。所有短文与评论工具只读本地、不联网、不触发采集或在线媒体回退，不输出本地路径与内部文件名。
+
 ## 工具与参数
 
-- `list_authors`：可传 `q`、`onlyWithArticles`。
+- `list_authors`：可传 `q`、`onlyWithArticles` 或 `onlyWithContent`（两者互斥）。省略时沿用只列有长文作者的行为；`onlyWithContent: true` 包含有长文或短文的作者，`false` 包含尚无归档内容的关注账号。返回追加 `shortPostCount`（仅统计 X 原作者）；最近发布时间字段仍只代表长文。
+- `list_short_posts`：可组合 `author`（字符串或数组，多值取并集，支持 handle 或昵称）、`includeReposts`（默认 false）、`from`、`to`（本地日期、带时区时间或毫秒，含两端）、`q`（正文及引用链）、`hasQuote`、`favorite`；最新互动阈值 `minViews`、`minLikes`、`minBookmarks`、`minReplies`、`minReposts`、`minQuotes` 均非负，未知值不满足阈值。`sort` 为 `published`（默认）、`views`、`likes`、`bookmarks`、`replies`、`reposts`、`quotes`、`collectedReplies`，`order` 默认 desc，可传 asc；未知值始终排末尾。`limit` 默认 20，范围 1～100，`offset` 默认 0。
+- `get_short_post`：传纯数字字符串 `id`，读取完整正文、外到内的 `quotes`、转推人、外层媒体、最新互动观测时间及评论摘要；媒体清单不含文件路径。
+- `get_short_post_image`：传短文 `id` 和外层图片非负整数 `position`，返回元信息和 Base64 图像块，只读本地归档原图；并发满载时稍后重试。
+- `list_comments`：必传原帖纯数字字符串 `id`，可组合 `q`、`author`、`authorOnly`、`directOnly`、`minLikes`；`sort` 支持 `published`（默认 asc）和 `likes`（默认 desc），显式 `order` 可覆盖。`limit` 默认 50，范围 1～100，`offset` 默认 0；`total` 为筛选后数量。互动计数均为十进制字符串或 null，未知不是 0。
 - `list_articles`：可组合 `author`、`from`、`to`、`title`、`q`、`state`、`favorite`。发布时间支持 `YYYY-MM-DD`（服务端本地日期）、ISO 8601 或 UTC 毫秒，含两端。最新互动阈值为 `minViews`、`minLikes`、`minBookmarks`、`minReplies`、`minReposts`；`sort` 支持 `published`、`views`、`likes`、`bookmarks`、`replies`、`reposts`，`order` 为 `asc` 或 `desc`。`limit` 默认 20、最大 100，按 `offset` 翻页。
 - `get_article`：传字符串 `id`；需要结构化块时传 `format: "json"`。返回结果包含 `images` 与 `videos` 清单（`available: true` 表示本地归档原文件存在且格式头有效，不保证视频一定可解码）。
 - `get_articles_batch`：传 `ids` 或筛选条件，二选一，每批最多 20 篇。核对 `missingIds`。

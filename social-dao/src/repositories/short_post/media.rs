@@ -25,6 +25,12 @@ impl LocalMedia {
         serde_json::from_str(payload).unwrap_or_default()
     }
 
+    pub fn available(&self, data: &Path, id: &str, source: &PostMediaSource) -> bool {
+        self.local_media
+            .get(&source.url)
+            .is_some_and(|name| open_media(data, id, name, source).is_ok())
+    }
+
     pub fn read(&self, data: &Path, id: &str, source: &PostMediaSource) -> Option<Vec<u8>> {
         let name = self.local_media.get(&source.url)?;
         let (file, mut bytes) = open_media(data, id, name, source).ok()?;

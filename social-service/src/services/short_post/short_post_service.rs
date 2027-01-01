@@ -1,5 +1,6 @@
 use super::{Lease, LinkedPost, Prepared};
 use crate::models::{
+    api::{self, QueryResult},
     batch::TaskStatus,
     short_post::{ArchivedShortPost, AuthorRecord, FetchResult, FetchScope, ShortPost, Task},
     ImportResult,
@@ -12,6 +13,19 @@ use std::{
 };
 
 pub trait ShortPostService: Send + Sync {
+    /// Pure local read queries; invalid input is 400, missing post/image is 404.
+    fn query_short_posts(
+        &self,
+        data: &Path,
+        query: api::ShortPostQuery,
+    ) -> QueryResult<api::ShortPostPage>;
+    fn short_post_detail(&self, data: &Path, id: &str) -> QueryResult<api::ShortPostDetail>;
+    fn short_post_image(
+        &self,
+        data: &Path,
+        id: &str,
+        position: i64,
+    ) -> QueryResult<api::ShortPostImage>;
     fn collect(
         &self,
         handle: &str,

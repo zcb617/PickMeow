@@ -22,6 +22,12 @@ pub use video::{video_file_exists, VideoFile};
 
 pub struct Library(Connection);
 impl Library {
+    pub fn open_readonly(data: &Path) -> ImportResult<Self> {
+        Ok(Self(Connection::open_with_flags(
+            data.join("library.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?))
+    }
     pub fn open(data: &Path) -> ImportResult<Self> {
         Ok(Self(db::open(data)?))
     }

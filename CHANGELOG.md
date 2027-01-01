@@ -1,5 +1,17 @@
 # 拾喵桌面版更新日志
 
+## 0.3.6
+
+- 桌面端启动时自动检测已接入 AI 代理的 MCP 与 Skill 配置状态，左侧「接口服务」入口新增过期与异常状态徽标提醒。
+- 新增启动后代理配置更新引导弹窗，支持仅对已接入且过期的代理一键更新，不改动未配置客户端。
+- 左侧「系统设置」入口新增软件新版本状态徽标（可更新、下载中、待安装、安装中）。
+
+## 0.3.5
+
+- 对外数据接口与 MCP 服务新增 X 短文只读查询（`list_short_posts`、`get_short_post`、`get_short_post_image`）与 X 长短文共用评论只读查询（`list_comments`）。
+- 扩展 `list_authors` 返回 X 短文归档统计（`shortPostCount`）及 `onlyWithContent` 筛选参数。
+- 升级内嵌 `social-library` Agent Skill 至 v5。
+
 ## 0.3.4
 
 - 支持b站

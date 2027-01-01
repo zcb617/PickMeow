@@ -126,8 +126,42 @@ fn tools() -> Value {
     }));
     let mut youtube_video = schema(json!({"id":string}));
     youtube_video["required"] = json!(["id"]);
+    let mut short_list = schema(json!({
+        "author":{"oneOf":[string,{"type":"array","items":string}]},
+        "includeReposts":{"type":"boolean","default":false}, "from":date,"to":date,"q":string,
+        "hasQuote":{"type":"boolean"},"favorite":{"type":"boolean"},
+        "sort":{"type":"string","enum":["published","views","likes","bookmarks","replies","reposts","quotes","collectedReplies"],"default":"published"},
+        "order":{"type":"string","enum":["asc","desc"],"default":"desc"},
+        "limit":{"type":"integer","minimum":1,"maximum":100,"default":20},"offset":{"type":"integer","minimum":0,"default":0}
+    }));
+    for name in [
+        "minViews",
+        "minLikes",
+        "minBookmarks",
+        "minReplies",
+        "minReposts",
+        "minQuotes",
+    ] {
+        short_list["properties"][name] = json!({"type":"integer","minimum":0});
+    }
+    let mut short_detail = schema(json!({"id":string}));
+    short_detail["required"] = json!(["id"]);
+    let mut short_image = schema(json!({"id":string,"position":{"type":"integer","minimum":0}}));
+    short_image["required"] = json!(["id", "position"]);
+    let mut comments = schema(json!({
+        "id":string,"q":string,"author":{"oneOf":[string,{"type":"array","items":string}]},
+        "authorOnly":{"type":"boolean","default":false},"directOnly":{"type":"boolean","default":false},
+        "minLikes":{"type":"integer","minimum":0},"sort":{"type":"string","enum":["published","likes"],"default":"published"},
+        "order":{"type":"string","enum":["asc","desc"],"description":"省略时 published 升序、likes 降序"},
+        "limit":{"type":"integer","minimum":1,"maximum":100,"default":50},"offset":{"type":"integer","minimum":0,"default":0}
+    }));
+    comments["required"] = json!(["id"]);
     json!({"tools":[
-    {"name":"list_authors","description":"查询作者及归档统计","inputSchema":schema(json!({"q":string,"onlyWithArticles":{"type":"boolean"}}))},
+    {"name":"list_short_posts","description":"筛选本地已归档 X 短文，默认按原作者匹配，includeReposts 可包含转推；正文最多 500 字符，不联网","inputSchema":short_list},
+    {"name":"get_short_post","description":"读取本地 X 短文完整正文、引用链、媒体可用状态与评论采集摘要，不联网","inputSchema":short_detail},
+    {"name":"get_short_post_image","description":"读取 X 短文外层指定 position 的本地归档图片，返回多模态图像，不联网、不回退下载","inputSchema":short_image},
+    {"name":"list_comments","description":"分页筛选 X 长短文的本地已采评论，支持高赞排序、原作者与一级直回筛选，不联网","inputSchema":comments},
+    {"name":"list_authors","description":"查询作者及归档统计","inputSchema":schema(json!({"q":string,"onlyWithArticles":{"type":"boolean"},"onlyWithContent":{"type":"boolean","description":"与 onlyWithArticles 互斥；true 包含有长文或短文的作者，false 包含无内容的关注账号"}}))},
     {"name":"list_articles","description":"筛选文章元数据，互动条件基于最新快照","inputSchema":schema(list)},
     {"name":"get_article","description":"以文章 ID 获取最新正文与图片、视频索引","inputSchema":article},
     {"name":"get_articles_batch","description":"按 ids 或筛选条件取最多 20 篇正文，二选一","inputSchema":schema(batch)},
@@ -185,6 +219,27 @@ fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpCon
     match call.name.as_str() {
         "list_authors" => text_content(article_service().authors(&data, decode(args)?)?),
         "list_articles" => text_content(article_service().query_articles(&data, decode(args)?)?),
+        "list_short_posts" => text_content(super::short_post::list(&data, decode(args)?)?),
+        "get_short_post" => {
+            let r: social_dto::contracts::api::ShortPostRequest = decode(args)?;
+            text_content(super::short_post::detail(&data, &r.id)?)
+        }
+        "get_short_post_image" => {
+            let r: social_dto::contracts::api::ShortPostImageRequest = decode(args)?;
+            let image = super::short_post::image(&data, &r.id, r.position)?;
+            let mut content = text_content(social_dto::contracts::api::ShortPostImageMetaDto {
+                short_post_id: image.short_post_id,
+                position: image.position,
+                mime_type: image.mime_type,
+                bytes: image.bytes.len(),
+            })?;
+            content.push(McpContent::Image {
+                data: STANDARD.encode(image.bytes),
+                mime_type: image.mime_type,
+            });
+            Ok(content)
+        }
+        "list_comments" => text_content(super::comments::list(&data, decode(args)?)?),
         "get_article" => text_content(http::content(data, decode(args)?)?),
         "list_youtube_videos" => {
             if args.get("favoritesOnly").is_some() {
@@ -354,7 +409,7 @@ pub(super) async fn handle(State(state): State<ApiState>, body: Bytes) -> Respon
             };
             let media_permit = if matches!(
                 call.name.as_str(),
-                "get_article_image" | "get_article_video_frames"
+                "get_article_image" | "get_article_video_frames" | "get_short_post_image"
             ) {
                 match state.media.clone().try_acquire_owned() {
                     Ok(permit) => Some(permit),

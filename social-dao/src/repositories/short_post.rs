@@ -1,3 +1,5 @@
+mod external;
+pub use external::{read_external, ExternalPost};
 mod library;
 mod media;
 pub use library::{list_posts, read_post, set_favorite};

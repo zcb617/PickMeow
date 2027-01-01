@@ -145,6 +145,58 @@ pub fn list(data: &Path, root: &str) -> ImportResult<crate::models::short_post::
     Ok(crate::models::short_post::ReplyList { success, posts })
 }
 
+pub struct ExternalComment {
+    pub post: ShortPost,
+    pub parent_id: String,
+}
+
+pub struct ExternalComments {
+    pub root_type: String,
+    pub root_author: String,
+    pub scan: crate::models::api::ReplyScan,
+    pub comments: Vec<ExternalComment>,
+}
+
+pub fn read_external_comments(data: &Path, id: &str) -> ImportResult<Option<ExternalComments>> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+    let mut db = Connection::open_with_flags(
+        data.join("library.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let tx = db.transaction()?;
+    let root = tx.query_row("WITH root(kind,author) AS (
+        SELECT 'article',author_handle FROM articles WHERE article_id=?1
+        UNION ALL SELECT 'short_post',json_extract(payload,'$.author.handle') FROM short_posts WHERE post_id=?1 LIMIT 1
+        ) SELECT kind,author,CASE WHEN r.root_id IS NOT NULL THEN r.error IS NOT NULL END,coalesce(r.finished,0),r.last_attempt_ms,r.platform_count
+        FROM root LEFT JOIN x_reply_scans r ON r.root_id=?1", [id], |row| Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            crate::models::api::ReplyScan::from_observation(row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)
+        ))).optional()?;
+    let Some((root_type, root_author, scan)) = root else {
+        return Ok(None);
+    };
+    let mut comments = Vec::new();
+    if scan.scan_status != "not_collected" {
+        let mut query =
+            tx.prepare("SELECT post_id,parent_id,payload FROM x_replies WHERE root_id=?1")?;
+        let mut rows = query.query([id])?;
+        while let Some(row) = rows.next()? {
+            let mut post: ShortPost = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
+            post.id = row.get(0)?;
+            comments.push(ExternalComment {
+                post,
+                parent_id: row.get(1)?,
+            });
+        }
+    }
+    Ok(Some(ExternalComments {
+        root_type,
+        root_author,
+        scan,
+        comments,
+    }))
+}
+
 #[cfg(test)]
 mod tests;
 

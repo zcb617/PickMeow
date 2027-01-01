@@ -1,10 +1,12 @@
 use super::{
     batch::{execute, manual_lease, prepare_task, try_lease, Lease, Prepared},
+    external,
     library::read_media_with,
     LinkedPost, ShortPostService,
 };
 use crate::{
     models::{
+        api::{self, QueryError, QueryResult},
         batch::TaskStatus,
         browser::Settings,
         short_post::{
@@ -18,7 +20,7 @@ use crate::{
         media, xbrowser,
     },
     repositories::short_post as store,
-    services::{account, browser},
+    services::{account, browser, query},
 };
 use std::{
     collections::HashSet,
@@ -40,6 +42,149 @@ pub(super) struct ShortPostServiceImpl {
 }
 
 impl ShortPostService for ShortPostServiceImpl {
+    fn query_short_posts(
+        &self,
+        data: &Path,
+        q: api::ShortPostQuery,
+    ) -> QueryResult<api::ShortPostPage> {
+        let limit = q.limit.unwrap_or(20);
+        let offset = q.offset.unwrap_or(0);
+        query::pagination(limit, q.order.as_deref())?;
+        let sort = q.sort.as_deref().unwrap_or("published");
+        if !matches!(
+            sort,
+            "published"
+                | "views"
+                | "likes"
+                | "bookmarks"
+                | "replies"
+                | "reposts"
+                | "quotes"
+                | "collectedReplies"
+        ) {
+            return Err(QueryError::Invalid("排序字段无效"));
+        }
+        let from = q
+            .from
+            .as_deref()
+            .map(|s| query::boundary(s, false))
+            .transpose()?;
+        let to =
+            q.to.as_deref()
+                .map(|s| query::boundary(s, true))
+                .transpose()?;
+        if matches!((from,to),(Some(a),Some(b)) if a>b) {
+            return Err(QueryError::Invalid("起始时间不能晚于结束时间"));
+        }
+        let authors = query::terms(q.author.as_deref());
+        let keyword = q.q.as_deref().unwrap_or_default().trim().to_lowercase();
+        let thresholds = [
+            ("views", q.min_views),
+            ("likes", q.min_likes),
+            ("bookmarks", q.min_bookmarks),
+            ("replies", q.min_replies),
+            ("reposts", q.min_reposts),
+            ("quotes", q.min_quotes),
+        ];
+        let mut posts = store::read_external(data, None)?;
+        posts.retain(|entry| {
+            let p = &entry.archived.post;
+            (authors.is_empty()
+                || query::matches_author(&p.author, &authors)
+                || (q.include_reposts.unwrap_or(false)
+                    && entry
+                        .archived
+                        .reposters
+                        .iter()
+                        .any(|a| query::matches_author(a, &authors))))
+                && from.is_none_or(|t| p.published_ms >= t)
+                && to.is_none_or(|t| p.published_ms <= t)
+                && external::text_matches(p, &keyword)
+                && q.has_quote.is_none_or(|v| p.quote.is_some() == v)
+                && q.favorite.is_none_or(|v| entry.archived.favorite == v)
+                && thresholds.iter().all(|(field, min)| {
+                    min.is_none_or(|min| {
+                        external::metric(&p.metrics, field).is_some_and(|n| n >= min)
+                    })
+                })
+        });
+        let asc = q.order.as_deref() == Some("asc");
+        posts.sort_by(|a, b| {
+            let pa = &a.archived.post;
+            let pb = &b.archived.post;
+            let primary = match sort {
+                "published" => query::compare(Some(pa.published_ms), Some(pb.published_ms), asc),
+                "collectedReplies" => {
+                    query::compare(Some(a.collected_count), Some(b.collected_count), asc)
+                }
+                field => query::compare(
+                    external::metric(&pa.metrics, field),
+                    external::metric(&pb.metrics, field),
+                    asc,
+                ),
+            };
+            primary
+                .then_with(|| pb.published_ms.cmp(&pa.published_ms))
+                .then_with(|| pb.id.cmp(&pa.id))
+        });
+        Ok(api::ShortPostPage {
+            total: posts.len(),
+            limit,
+            offset,
+            items: posts
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(external::summary)
+                .collect(),
+        })
+    }
+
+    fn short_post_detail(&self, data: &Path, id: &str) -> QueryResult<api::ShortPostDetail> {
+        query::id(id)?;
+        let entry = store::read_external(data, Some(id))?
+            .pop()
+            .ok_or(QueryError::MediaNotFound("短文不存在"))?;
+        Ok(external::detail(data, entry))
+    }
+
+    fn short_post_image(
+        &self,
+        data: &Path,
+        id: &str,
+        position: i64,
+    ) -> QueryResult<api::ShortPostImage> {
+        query::id(id)?;
+        if position < 0 {
+            return Err(QueryError::Invalid("图片位置无效"));
+        }
+        let entry = store::read_external(data, Some(id))?
+            .pop()
+            .ok_or(QueryError::MediaNotFound("短文不存在"))?;
+        let missing = QueryError::MediaNotFound("图片不存在或未归档");
+        let record = usize::try_from(position)
+            .ok()
+            .and_then(|i| entry.archived.post.media.get(i))
+            .filter(|m| m.kind() == crate::models::short_post::PostMediaKind::Image)
+            .ok_or(missing)?;
+        let bytes = media::source(&media::archive_record(record), false)
+            .and_then(|source| entry.local.read(data, id, &source))
+            .ok_or(QueryError::MediaNotFound("图片不存在或未归档"))?;
+        let mime_type = match crate::models::short_post::PostMediaFormat::Image.extension(&bytes) {
+            Some("jpg") => "image/jpeg",
+            Some("png") => "image/png",
+            Some("gif") => "image/gif",
+            Some("webp") => "image/webp",
+            _ => return Err(QueryError::MediaNotFound("图片不存在或未归档")),
+        };
+        Ok(api::ShortPostImage {
+            short_post_id: id.into(),
+            position,
+            mime_type,
+            bytes,
+        })
+    }
+
     fn shutdown_x_post_jobs(&self) -> bool {
         platform::shutdown_x_post_jobs()
     }

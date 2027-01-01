@@ -37,8 +37,11 @@ import FollowManager from './collection/FollowManager.vue';
 import BatchTasks from './collection/BatchTasks.vue';
 import ApiServiceView from './ApiServiceView.vue';
 import SystemSettingsView from './SystemSettingsView.vue';
+import HarnessUpdateDialog from './HarnessUpdateDialog.vue';
+import { aboutInfo } from './api/about';
+import { useUpdates } from './useUpdates';
 import SelectBox from './SelectBox.vue';
-import type { ApiServiceStatus } from './api/service';
+import type { ApiServiceStatus, HarnessOverviewDto } from './api/service';
 import type { CollectionKind } from './api/collection';
 
 const runtime = new URLSearchParams(location.search).get('runtime');
@@ -65,6 +68,88 @@ const xTab = computed(() =>
 );
 const short = computed(() => xTab.value === 'posts');
 const apiStatus = ref<ApiServiceStatus>('stopped');
+const apiServiceView = ref<InstanceType<typeof ApiServiceView>>();
+const harnessUpdateDialog = ref<InstanceType<typeof HarnessUpdateDialog>>();
+const harnessOverview = ref<HarnessOverviewDto>();
+const outdatedItems = computed(
+  () => harnessOverview.value?.items.filter(i => i.status === 'outdated') ?? [],
+);
+const errorItems = computed(
+  () => harnessOverview.value?.items.filter(i => i.status === 'error') ?? [],
+);
+const harnessBadge = computed(() =>
+  outdatedItems.value.length ? '需更新' : errorItems.value.length ? '配置异常' : '',
+);
+const apiTitle = computed(() => {
+  const details: string[] = [];
+  if (outdatedItems.value.length)
+    details.push(
+      `${outdatedItems.value.length} 个代理需更新：${outdatedItems.value.map(i => i.name).join('、')}`,
+    );
+  if (errorItems.value.length)
+    details.push(
+      `${errorItems.value.length} 个代理检测异常：${errorItems.value.map(i => i.name).join('、')}`,
+    );
+  const status = {
+    running: '接口服务运行中',
+    stopped: '接口服务已关闭',
+    failed: '接口服务启动异常',
+  }[apiStatus.value];
+  return [status, ...details].join(' · ');
+});
+let startupHarnessPromptEvaluated = false;
+function harnessPromptBlocked() {
+  return view.value === 'api' || !!document.querySelector('dialog[open]');
+}
+async function receiveHarness(overview: HarnessOverviewDto | undefined) {
+  harnessOverview.value = overview;
+  if (!desktop || !overview || startupHarnessPromptEvaluated) return;
+  startupHarnessPromptEvaluated = true;
+  if (!overview.items.some(item => item.status === 'outdated') || harnessPromptBlocked()) return;
+  try {
+    const { version } = await aboutInfo();
+    if (localStorage.getItem('harness.updatePrompt.dismissedVersion') === version) return;
+    // Loading version metadata must not open a second modal or cover the API page entered meanwhile.
+    if (harnessPromptBlocked()) return;
+    harnessUpdateDialog.value?.open(overview, version);
+  } catch {
+    // The sidebar remains available when version metadata cannot be read.
+  }
+}
+async function refreshHarness() {
+  await apiServiceView.value?.refreshHarness();
+}
+const updates = useUpdates(desktop);
+watch(
+  () => view.value === 'settings',
+  active => {
+    if (active && desktop) void updates.refresh();
+  },
+);
+const updateBadge = computed(() => {
+  const labels: Record<string, string> = {
+    available: '可更新',
+    downloading: '下载中',
+    ready: '待安装',
+    installing: '安装中',
+  };
+  return labels[updates.phase.value] ?? '';
+});
+const updateTitle = computed(() => {
+  const latest = updates.update.value?.latest ?? '';
+  switch (updates.phase.value) {
+    case 'available':
+      return `发现新版本 ${latest}，点击前往更新`;
+    case 'downloading':
+      return `正在下载新版本 ${latest}（${updates.update.value?.percent ?? 0}%）`;
+    case 'ready':
+      return `新版本 ${latest} 已下载，点击前往重启安装`;
+    case 'installing':
+      return `正在安装新版本 ${latest}`;
+    default:
+      return undefined;
+  }
+});
 const tasks = ref<InstanceType<typeof BatchTasks>>();
 const followCount = ref('—');
 const taskBadge = ref('');
@@ -925,21 +1010,37 @@ onUnmounted(() => {
         >
           关注管理 <span>{{ followCount }}</span>
         </button>
-        <button v-if="desktop" class="node" :aria-pressed="view === 'api'" @click="view = 'api'">
+        <button
+          v-if="desktop"
+          class="node"
+          :aria-pressed="view === 'api'"
+          :title="apiTitle"
+          @click="view = 'api'"
+        >
           接口服务
-          <span
-            :class="{ warn: apiStatus === 'failed' }"
-            :style="apiStatus === 'running' ? { color: '#16744c' } : {}"
-            >{{ { stopped: '已关闭', running: '运行中', failed: '异常' }[apiStatus] }}</span
-          >
+          <span v-if="apiStatus === 'failed'" class="warn">异常</span>
+          <span v-else-if="harnessBadge" class="side-status">
+            <i v-if="apiStatus === 'running'" class="status-dot" aria-hidden="true"></i>
+            <span class="badge warn">{{ harnessBadge }}</span>
+          </span>
+          <span v-else :style="apiStatus === 'running' ? { color: '#16744c' } : {}">
+            {{ { stopped: '已关闭', running: '运行中' }[apiStatus] }}
+          </span>
         </button>
         <button
           v-if="desktop"
           class="node"
           :aria-pressed="view === 'settings'"
+          :title="updateTitle"
           @click="view = 'settings'"
         >
           系统设置
+          <span
+            v-if="updateBadge"
+            class="badge"
+            :class="updates.phase.value === 'ready' ? 'warn' : 'info'"
+            >{{ updateBadge }}</span
+          >
         </button>
       </div>
     </aside>
@@ -1008,11 +1109,20 @@ onUnmounted(() => {
     <ApiServiceView
       v-if="desktop"
       v-show="view === 'api'"
+      ref="apiServiceView"
       :active="view === 'api'"
       @status="apiStatus = $event"
+      @harness="receiveHarness"
+    />
+    <HarnessUpdateDialog
+      v-if="desktop"
+      ref="harnessUpdateDialog"
+      :refresh-harness="refreshHarness"
+      @api="view = 'api'"
     />
     <SystemSettingsView
       v-if="desktop && view === 'settings'"
+      :updates="updates"
       :window-preferences="windowPreferences"
       :window-busy="windowBusy"
       :window-error="windowError"

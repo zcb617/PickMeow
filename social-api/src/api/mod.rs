@@ -1,7 +1,9 @@
 mod bilibili;
+mod comments;
 mod connection;
 mod http;
 mod mcp;
+mod short_post;
 #[cfg(test)]
 mod tests;
 use social_model::models::api::{ApiServiceConfig, ApiServiceRuntime};

@@ -11,9 +11,14 @@ import {
 import type { WindowSettingsDto } from './api/window';
 import { syncSettings, updateSyncSettings, type SyncSettingsDto } from './api/sync';
 
-import { useUpdates } from './useUpdates';
+import type { UpdatesController } from './useUpdates';
 
-defineProps<{ windowPreferences: WindowSettingsDto; windowBusy: boolean; windowError: string }>();
+const props = defineProps<{
+  windowPreferences: WindowSettingsDto;
+  windowBusy: boolean;
+  windowError: string;
+  updates: UpdatesController;
+}>();
 const emit = defineEmits<{ windowToggle: [key: keyof WindowSettingsDto] }>();
 const floatYoutubeLabel = '切换页面时自动以小窗继续播放视频';
 
@@ -27,7 +32,7 @@ const {
   badge,
   toggle,
   act,
-} = useUpdates();
+} = props.updates;
 const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
 const aboutError = ref('');
 const projectError = ref('');

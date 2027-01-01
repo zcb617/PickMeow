@@ -7,10 +7,19 @@ import {
   saveApiService,
   type ApiServiceStatus,
   type ApiServiceStateDto,
+  type HarnessOverviewDto,
   type SaveApiServiceRequest,
 } from './api/service';
 const props = defineProps<{ active: boolean }>();
-const emit = defineEmits<{ status: [ApiServiceStatus] }>();
+const emit = defineEmits<{
+  status: [ApiServiceStatus];
+  harness: [HarnessOverviewDto | undefined];
+}>();
+const harness = ref<InstanceType<typeof HarnessSettings>>();
+async function refreshHarness() {
+  await harness.value?.refresh();
+}
+defineExpose({ refreshHarness });
 const state = ref<ApiServiceStateDto>();
 const draft = ref<SaveApiServiceRequest>();
 const syncing = ref(false);
@@ -230,9 +239,11 @@ function copyConfig() {
         </section>
         <section v-if="state">
           <HarnessSettings
+            ref="harness"
             :saved="state"
             :active="active"
             :dirty="dirty"
+            @overview="emit('harness', $event)"
             @syncing="syncing = $event"
           />
         </section>

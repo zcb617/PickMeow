@@ -275,6 +275,36 @@ dialog.yt-collect {
     background: #fff0d7;
     border-radius: 4px;
   }
+  .node .badge.info {
+    background: #e5f1ff;
+    color: #125991;
+  }
+  .node > span.warn,
+  .node .badge.warn {
+    color: var(--warn);
+  }
+  .side .node {
+    white-space: nowrap;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .node .side-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    overflow: visible;
+  }
+  .side-status .badge {
+    padding-inline: 5px;
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: #16744c;
+  }
   .live:before {
     content: '';
     display: inline-block;

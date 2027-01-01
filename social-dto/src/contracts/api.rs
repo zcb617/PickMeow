@@ -230,6 +230,32 @@ pub struct ArticleVideoFramesMetaDto {
     pub frames: Vec<ArticleVideoFrameMetaDto>,
 }
 
+pub type ShortPostQuery = api::ShortPostQuery;
+pub type ShortPostPageDto = api::ShortPostPage;
+pub type ShortPostDetailDto = api::ShortPostDetail;
+pub type CommentQuery = api::CommentQuery;
+pub type CommentPageDto = api::CommentPage;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortPostRequest {
+    pub id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortPostImageRequest {
+    pub id: String,
+    pub position: i64,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShortPostImageMetaDto {
+    pub short_post_id: String,
+    pub position: i64,
+    pub mime_type: &'static str,
+    pub bytes: usize,
+}
+
 // Only public metadata and path-free blocks can enter either transport.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

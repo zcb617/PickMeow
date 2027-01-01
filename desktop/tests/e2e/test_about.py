@@ -65,7 +65,13 @@ class TestAbout(AppTest):
             window.e2eUpdate = { settings: {autoCheck:true,autoDownload:false}, phase:'available',
               latest:'10.20.30', percent:0, error:null, releases:[{version:'10.20.30',notes:'新版说明'}] }
         ''')
-        self.click('系统设置')
+        def sidebar_badge():
+            return self._js('''return [...document.querySelectorAll('aside .side button')]
+                .find(button => button.textContent.trim().startsWith('系统设置'))
+                .querySelector('.badge')?.textContent.trim() || '' ''')
+
+        self._wait('未进入设置即显示可更新', lambda: sidebar_badge() == '可更新')
+        self.click_prefix('系统设置')
         self.wait_text('当前版本', '最新版本', '新版说明', '下载更新', '可更新')
         self.assertEqual(self._js('''return Array.from(document.querySelectorAll('section h2'),
             h => h.textContent).slice(-3)'''), ['同步参数', '更新设置', '关于拾喵'])
@@ -92,8 +98,20 @@ class TestAbout(AppTest):
         self.screenshot('update-available')
         self._js("window.e2eUpdate.phase='downloading';window.e2eUpdate.percent=45")
         self.wait_text('取消下载', '45%')
+        self._wait('侧边栏同步下载中', lambda: sidebar_badge() == '下载中')
+        self.assertIn('45%', self._js('''return [...document.querySelectorAll('aside .side button')]
+            .find(button => button.textContent.trim().startsWith('系统设置')).title'''))
+        self.screenshot('update-downloading')
         self._js("window.e2eUpdate.phase='ready'")
         self.wait_text('待安装', '重启并安装')
+        self._wait('侧边栏同步待安装', lambda: sidebar_badge() == '待安装')
+        self.screenshot('update-ready')
+        self._js("window.e2eUpdate.phase='installing'")
+        self._wait('侧边栏同步安装中', lambda: sidebar_badge() == '安装中')
+        for phase in ['unchecked', 'checking', 'current', 'failed']:
+            self._js('window.e2eUpdate.phase = arguments[0]', phase)
+            self._wait('无更新徽标 ' + phase, lambda: sidebar_badge() == '')
+            self.assertTrue(self._find('系统设置', 'button', True))
 
     def test_github_retry_clears_only_the_github_error(self):
         self._js('''

@@ -1,4 +1,10 @@
 use serde::{Deserialize, Serialize};
+mod x;
+pub use x::{
+    Comment, CommentPage, CommentQuery, MediaCount, QuotedPost, ReplyScan, ShortPostDetail,
+    ShortPostImage, ShortPostMedia, ShortPostPage, ShortPostQuery, ShortPostReplies,
+    ShortPostSummary, XAuthor, XMedia, XMetrics, XReplyTarget,
+};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiServiceConfig {
@@ -44,6 +50,7 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for QueryError {
 pub struct AuthorQuery {
     pub q: Option<String>,
     pub only_with_articles: Option<bool>,
+    pub only_with_content: Option<bool>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +60,7 @@ pub struct AuthorSummary {
     pub author: String,
     pub following: bool,
     pub article_count: i64,
+    pub short_post_count: i64,
     pub latest_published_ms: Option<i64>,
     pub latest_published: Option<String>,
 }

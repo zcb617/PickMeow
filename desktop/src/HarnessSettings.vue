@@ -11,7 +11,7 @@ import {
   type HarnessStatus,
 } from './api/service';
 const props = defineProps<{ active: boolean; dirty: boolean; saved: ApiServiceStateDto }>();
-const emit = defineEmits<{ syncing: [boolean] }>();
+const emit = defineEmits<{ syncing: [boolean]; overview: [HarnessOverviewDto | undefined] }>();
 const overview = ref<HarnessOverviewDto>();
 const busy = ref(false);
 const notice = ref('');
@@ -53,12 +53,12 @@ async function refresh() {
     if (scan === id) busy.value = false;
   }
 }
-// The parent reloads saved state on navigation and replaces it after every successful save.
+watch(overview, value => emit('overview', value), { deep: true });
+defineExpose({ refresh });
+// The parent loads saved state at startup, on navigation and after every successful save.
 watch(
   () => props.saved,
-  () => {
-    if (props.active) void refresh();
-  },
+  () => void refresh(),
   { immediate: true },
 );
 async function apply(item?: HarnessItemDto, remove = false) {

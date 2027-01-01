@@ -18,6 +18,8 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 pub(super) type Data = Arc<PathBuf>;
 const RESPONSE_CHUNK_BYTES: usize = 64 * 1024;
+#[cfg(test)]
+mod media_tests;
 #[derive(Clone)]
 pub(super) struct ApiState {
     pub(super) data: Data,
@@ -40,6 +42,13 @@ pub(super) fn router(data: Data, token: Token) -> Router {
         .route("/api/v1/bilibili/videos", get(bilibili_videos))
         .route("/api/v1/bilibili/videos/{id}", get(bilibili_video))
         .route("/api/v1/authors", get(authors))
+        .route("/api/v1/short-posts", get(short_posts))
+        .route("/api/v1/short-posts/{id}", get(short_post))
+        .route(
+            "/api/v1/short-posts/{id}/images/{position}",
+            get(short_post_image),
+        )
+        .route("/api/v1/comments", get(comments))
         .route("/api/v1/articles", get(articles))
         .route("/api/v1/articles/{id}", get(article))
         .route("/api/v1/articles/{id}/cover", get(article_cover))
@@ -127,7 +136,7 @@ pub(super) fn held_bytes_body(bytes: Vec<u8>, permit: Option<OwnedSemaphorePermi
 }
 async fn respond_image(
     media: Arc<Semaphore>,
-    f: impl FnOnce() -> QueryResult<social_model::models::api::ArticleImage> + Send + 'static,
+    f: impl FnOnce() -> QueryResult<(&'static str, Vec<u8>)> + Send + 'static,
 ) -> Response {
     let Ok(permit) = media.try_acquire_owned() else {
         return failure(
@@ -141,13 +150,13 @@ async fn respond_image(
         .await
         .map_err(|_| QueryError::Internal)
     {
-        Ok((Ok(image), permit)) => Response::builder()
+        Ok((Ok((mime_type, bytes)), permit)) => Response::builder()
             .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, image.mime_type)
-            .header(header::CONTENT_LENGTH, image.bytes.len())
+            .header(header::CONTENT_TYPE, mime_type)
+            .header(header::CONTENT_LENGTH, bytes.len())
             .header(header::CACHE_CONTROL, "no-store")
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-            .body(held_bytes_body(image.bytes, Some(permit)))
+            .body(held_bytes_body(bytes, Some(permit)))
             .unwrap(),
         Ok((Err(e), _)) | Err(e) => {
             let (code, message) = error(e);
@@ -167,6 +176,33 @@ async fn bilibili_video(State(s): State<ApiState>, path: ArticlePath) -> Respons
     respond(move || super::bilibili::detail(&s.data, &path.map_err(|_| INVALID)?.0)).await
 }
 
+async fn short_posts(State(s): State<ApiState>, uri: Uri) -> Response {
+    respond(move || super::short_post::list(&s.data, query(&uri)?)).await
+}
+async fn short_post(State(s): State<ApiState>, path: ArticlePath, uri: Uri) -> Response {
+    respond(move || {
+        query::<EmptyQuery>(&uri)?;
+        super::short_post::detail(&s.data, &path.map_err(|_| INVALID)?.0)
+    })
+    .await
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyQuery {}
+async fn short_post_image(State(s): State<ApiState>, path: ArticleMediaPath, uri: Uri) -> Response {
+    respond_image(s.media, move || {
+        query::<EmptyQuery>(&uri)?;
+        let (id, position) = path.map_err(|_| INVALID)?.0;
+        let position = position
+            .parse::<i64>()
+            .map_err(|_| QueryError::Invalid("图片位置无效"))?;
+        super::short_post::image(&s.data, &id, position).map(|image| (image.mime_type, image.bytes))
+    })
+    .await
+}
+async fn comments(State(s): State<ApiState>, uri: Uri) -> Response {
+    respond(move || super::comments::list(&s.data, query(&uri)?)).await
+}
 async fn authors(State(s): State<ApiState>, uri: Uri) -> Response {
     respond(move || article_service().authors(&s.data, query(&uri)?)).await
 }
@@ -189,7 +225,9 @@ async fn article(State(s): State<ApiState>, path: ArticlePath, uri: Uri) -> Resp
 }
 async fn article_cover(State(s): State<ApiState>, path: ArticlePath) -> Response {
     respond_image(s.media, move || {
-        article_service().article_cover(&s.data, &path.map_err(|_| INVALID)?.0)
+        article_service()
+            .article_cover(&s.data, &path.map_err(|_| INVALID)?.0)
+            .map(|image| (image.mime_type, image.bytes))
     })
     .await
 }
@@ -199,7 +237,9 @@ async fn article_image(State(s): State<ApiState>, path: ArticleMediaPath) -> Res
         let position = raw_position
             .parse::<i64>()
             .map_err(|_| QueryError::Invalid("图片位置无效"))?;
-        article_service().article_image(&s.data, &id, position)
+        article_service()
+            .article_image(&s.data, &id, position)
+            .map(|image| (image.mime_type, image.bytes))
     })
     .await
 }

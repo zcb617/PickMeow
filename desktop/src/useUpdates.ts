@@ -7,7 +7,7 @@ import {
   type UpdateAction,
 } from './api/updates'
 
-export function useUpdates() {
+export function useUpdates(enabled = true) {
   const update = ref<Awaited<ReturnType<typeof updateStatus>>>()
   const pending = ref(false)
   const error = ref('')
@@ -62,7 +62,7 @@ export function useUpdates() {
   let generation = 0
   let disposed = false
   async function refresh() {
-    if (disposed) return
+    if (!enabled || disposed) return
     clearTimeout(timer)
     const id = ++generation
     try {
@@ -109,5 +109,7 @@ export function useUpdates() {
     if (update.value && action === 'check') update.value.phase = 'checking'
     void execute(() => runUpdate(action))
   }
-  return { update, pending, updateError: error, phase, button, latest, badge, toggle, act }
+  return { update, pending, updateError: error, phase, button, latest, badge, toggle, act, refresh }
 }
+
+export type UpdatesController = ReturnType<typeof useUpdates>

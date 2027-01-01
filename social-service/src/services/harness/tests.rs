@@ -74,7 +74,22 @@ fn codex_comments_backups_drift_and_removal() {
         env.codex_home.join("skills/social-library/SKILL.md")
     );
     assert_eq!(contents(&item.skill_path), SKILL);
-    assert!(SKILL.contains("<!-- social-library-version: 4 -->"));
+    assert!(SKILL.contains("<!-- social-library-version: 5 -->"));
+    for required in [
+        "list_short_posts",
+        "get_short_post",
+        "get_short_post_image",
+        "list_comments",
+        "onlyWithContent",
+        "includeReposts",
+        "textTruncated",
+        "authorOnly",
+        "directOnly",
+        "not_collected",
+        "failed",
+    ] {
+        assert!(SKILL.contains(required), "{required}");
+    }
     assert!(SKILL.contains("`list_bilibili_videos`"));
     assert!(SKILL.contains("`get_bilibili_video`"));
     assert!(SKILL.contains("纯占位稿件和未采分集不会进入检索或正文结果"));
