@@ -3,6 +3,7 @@ use super::{
     WebviewWindowBuilder,
 };
 use crate::{commands::ImportFolderSelection, db, services::archive};
+use social_service::services::archive::{article_service, ArticleService};
 use std::{fs, path::PathBuf, sync::mpsc};
 
 #[test]
@@ -176,7 +177,11 @@ fn ipc_archive_video_grants_scoped_ranges_and_rejects_unavailable_media() {
     )
     .unwrap();
     assert_eq!(
-        archive::run(&data, &archive, |_| {}).unwrap().counts.added,
+        article_service()
+            .run(&data, &archive, |_| {})
+            .unwrap()
+            .counts
+            .added,
         1
     );
     db::open(&data)
@@ -387,7 +392,8 @@ fn ipc_library_preserves_large_metrics_and_blank_search_rank() {
     );
 
     // An empty query has no relevance score; all hits keep their original sentinel and order.
-    let expected_order = archive::search(data, "")
+    let expected_order = article_service()
+        .search(data, "")
         .unwrap()
         .into_iter()
         .map(|hit| hit.id)
@@ -488,7 +494,7 @@ fn ipc_import_requires_channel_and_preserves_report_root_and_null() {
         );
     }
     assert!(rx.try_recv().is_err());
-    let rows = archive::list(&data).unwrap();
+    let rows = article_service().list(&data).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].id, "42");
 }
@@ -549,7 +555,14 @@ fn ipc_article_versions_and_resync_preserve_wire_contract() {
         .to_string(),
     )
     .unwrap();
-    assert_eq!(archive::run(&data, &ext, |_| {}).unwrap().counts.added, 1);
+    assert_eq!(
+        article_service()
+            .run(&data, &ext, |_| {})
+            .unwrap()
+            .counts
+            .added,
+        1
+    );
 
     let initial = call("article_versions", json!({"id": "7"})).unwrap();
     let v1_id = initial[0]["versionId"].as_i64().unwrap();

@@ -8,7 +8,7 @@ use crate::{
     repositories::browser as settings,
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -18,7 +18,42 @@ use std::{
 };
 use tokio::time::{sleep_until, Instant};
 
-static IN_USE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+#[derive(Default)]
+struct Usage {
+    busy: HashSet<String>,
+    polling: HashSet<String>,
+    waiting: HashMap<String, usize>,
+}
+static USAGE: LazyLock<Mutex<Usage>> = LazyLock::new(Mutex::default);
+
+// 正常任务从申请到拿到浏览器（或取消）期间，空闲轮询不得插队。
+struct Waiting(String);
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let mut usage = USAGE.lock().unwrap();
+        let count = usage.waiting.get_mut(&self.0).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            usage.waiting.remove(&self.0);
+        }
+    }
+}
+
+pub(super) fn try_idle(settings: &Settings) -> ImportResult<Option<Use>> {
+    let key = browser::collection_key(settings)?;
+    let mut usage = USAGE.lock().unwrap();
+    if exiting() || usage.waiting.contains_key(&key) || !usage.busy.insert(key.clone()) {
+        return Ok(None);
+    }
+    usage.polling.insert(key.clone());
+    Ok(Some(Use(key)))
+}
+
+impl Use {
+    pub(super) fn should_yield(&self) -> bool {
+        exiting() || USAGE.lock().unwrap().waiting.contains_key(&self.0)
+    }
+}
 static EXITING: AtomicBool = AtomicBool::new(false);
 
 pub fn stop_collection_waits() {
@@ -45,7 +80,9 @@ pub(super) struct Use(String);
 
 impl Drop for Use {
     fn drop(&mut self) {
-        IN_USE.lock().unwrap().remove(&self.0);
+        let mut usage = USAGE.lock().unwrap();
+        usage.busy.remove(&self.0);
+        usage.polling.remove(&self.0);
     }
 }
 
@@ -86,14 +123,25 @@ async fn acquire_at(
     waiting: impl FnOnce() -> bool,
     delays: impl Iterator<Item = Duration>,
 ) -> Option<Use> {
+    *USAGE
+        .lock()
+        .unwrap()
+        .waiting
+        .entry(key.clone())
+        .or_default() += 1;
+    let _waiting = Waiting(key.clone());
     let mut waiting = Some(waiting);
     for delay in delays {
         if exiting() || !ready() {
             return None;
         }
-        if IN_USE.lock().unwrap().insert(key.clone()) {
-            return Some(Use(key));
-        }
+        let polling = {
+            let mut usage = USAGE.lock().unwrap();
+            if usage.busy.insert(key.clone()) {
+                return Some(Use(key));
+            }
+            usage.polling.contains(&key)
+        };
         if waiting.take().is_some_and(|notify| !notify()) {
             return None;
         }
@@ -102,7 +150,10 @@ async fn acquire_at(
             if exiting() || !ready() {
                 return None;
             }
-            // Check cancellation promptly, without checking browser availability early.
+            // 只有空闲回帖任务会主动让位，其余任务保留原重试间隔。
+            if polling && !USAGE.lock().unwrap().polling.contains(&key) {
+                break;
+            }
             sleep_until(retry_at.min(Instant::now() + Duration::from_millis(200))).await;
         }
     }
@@ -303,11 +354,11 @@ mod tests {
     fn browser_permission_releases_while_unwinding() {
         let key = "unwind-test".to_string();
         let result = std::panic::catch_unwind(|| {
-            IN_USE.lock().unwrap().insert(key.clone());
+            USAGE.lock().unwrap().busy.insert(key.clone());
             let _guard = Use(key.clone());
             panic!("execution panicked");
         });
         assert!(result.is_err());
-        assert!(!IN_USE.lock().unwrap().contains(&key));
+        assert!(!USAGE.lock().unwrap().busy.contains(&key));
     }
 }

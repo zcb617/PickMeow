@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     db,
-    services::archive::{detail, list, set_favorite, ScheduledRun},
+    services::archive::{article_service, ArticleService, ScheduledRun},
 };
 use serde_json::json;
 use std::fs;
@@ -52,10 +52,13 @@ fn both_entry_points_reject_unknown_authors_before_io() -> ImportResult<()> {
     fs::write(data.join("browser.json"), "{")?;
     let url = "https://x.com/unknown_404/status/123";
     let single = tauri::async_runtime::block_on(collect(data, None, url));
-    let author =
-        tauri::async_runtime::block_on(sync_author(data, None, "unknown_404", 0..=1, |_| {
-            panic!("rejected accounts must not start discovery")
-        }));
+    let author = tauri::async_runtime::block_on(article_service().sync_author(
+        data,
+        None,
+        "unknown_404",
+        0..=1,
+        |_| panic!("rejected accounts must not start discovery"),
+    ));
     for error in [single.err(), author.err()] {
         assert_eq!(error.unwrap().to_string(), "作者不在 X 关注名单中");
     }
@@ -63,7 +66,7 @@ fn both_entry_points_reject_unknown_authors_before_io() -> ImportResult<()> {
     let id = follow_author(data)?;
     crate::services::account::set_collection_enabled(data, id, false)?;
     let single = tauri::async_runtime::block_on(collect(data, None, URL));
-    let author = tauri::async_runtime::block_on(sync_author(
+    let author = tauri::async_runtime::block_on(article_service().sync_author(
         data,
         None,
         "example_user",
@@ -73,7 +76,7 @@ fn both_entry_points_reject_unknown_authors_before_io() -> ImportResult<()> {
     for error in [single.err(), author.err()] {
         assert_eq!(error.unwrap().to_string(), "该作者已暂停采集");
     }
-    let tasks = history::list(data)?;
+    let tasks = article_service().history_list(data)?;
     assert!(tasks.records.is_empty());
     assert_eq!(tasks.operations.len(), 4);
     for kind in ["article", "author"] {
@@ -139,16 +142,16 @@ fn url_to_inbox_and_duplicate_without_browser() -> ImportResult<()> {
     assert!(!result.existing);
     assert_eq!(result.missing.len(), 1);
     let db = db::open(data)?;
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     assert_eq!(article.blocks.len(), 3);
     assert!(article.blocks[1].missing.is_some());
     assert_eq!(article.relative, "示例名/2026-11-11_05-17-19-合成 _ 标题");
     let dir = Path::new(&article.root).join(&article.relative);
     assert!(dir.join("原始数据.json").is_file());
     assert!(fs::read_to_string(dir.join("原文.md"))?.contains("（图片未保存）"));
-    set_favorite(data, ID, true)?;
+    article_service().set_favorite(data, ID, true)?;
     assert!(tauri::async_runtime::block_on(collect(data, None, URL))?.existing);
-    let rows = list(data)?;
+    let rows = article_service().list(data)?;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].favorite);
     let counts: (i64, i64) = db.query_row(
@@ -170,7 +173,7 @@ fn failed_snapshot_rolls_back_article_and_published_files() -> ImportResult<()> 
     )?;
     let error = run_with_cdp(data, false).err().unwrap();
     assert!(error.to_string().contains("snapshot rejected"));
-    assert!(list(data)?.is_empty());
+    assert!(article_service().list(data)?.is_empty());
     assert_eq!(fs::read_dir(data.join("采集数据/X/示例名"))?.count(), 0);
     Ok(())
 }
@@ -185,7 +188,7 @@ fn login_failure_closes_only_our_tab_and_publishes_nothing() -> ImportResult<()>
     let shot = fs::read_dir(data.join("采集失败截图"))?.next().unwrap()?;
     assert!(shot.file_name().to_string_lossy().contains(ID));
     assert_eq!(fs::read(shot.path())?, [0xff, 0xd8, 0xff, 0xd9]);
-    assert!(list(data)?.is_empty());
+    assert!(article_service().list(data)?.is_empty());
     assert_eq!(fs::read_dir(data.join("采集数据/X/示例名"))?.count(), 0);
     Ok(())
 }

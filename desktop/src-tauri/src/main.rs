@@ -8,6 +8,8 @@ use social_dao::db;
 use social_model::models;
 use social_model::models::runtime::{Runtime, RuntimeConfig};
 use social_service::services;
+use social_service::services::archive::{article_service, ArticleService};
+use social_service::services::short_post::{short_post_service, ShortPostService};
 
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -214,6 +216,7 @@ ipc_registry! {
         import_archive::<tauri::Wry>,
         list_articles::<tauri::Wry>,
         list_short_posts::<tauri::Wry>,
+        list_x_replies::<tauri::Wry>,
         set_short_post_favorite::<tauri::Wry>,
         get_short_post_media::<tauri::Wry>,
         list_youtube_videos::<tauri::Wry>,
@@ -1297,8 +1300,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tauri::async_runtime::spawn(updater.clone().schedule());
             }
             app.manage(updater);
-            services::archive::history::recover(&data).map_err(std::io::Error::other)?;
-            services::short_post::recover(&data).map_err(std::io::Error::other)?;
+            article_service().recover(&data).map_err(std::io::Error::other)?;
+            short_post_service().recover(&data).map_err(std::io::Error::other)?;
             services::youtube::recover(&data).map_err(std::io::Error::other)?;
             let server = social_api::ApiServerHandle::startup(data.clone());
             app.manage(tauri::async_runtime::block_on(server));
@@ -1322,6 +1325,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         std::thread::sleep(std::time::Duration::from_secs(5));
                     }
                 })?;
+            tauri::async_runtime::spawn(services::replies::run(data.clone(), commands::port_file(app.handle())));
             let youtube_data = data.clone();
             let youtube_app = app.handle().clone();
             std::thread::Builder::new()
@@ -1365,7 +1369,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .on_page_load(|view, payload| {
             if view.label() == "main" && payload.event() == tauri::webview::PageLoadEvent::Started {
                 if let Some(server) = view.try_state::<social_api::ArticleVideoServer>() {
-                    server.playback().stop_all();
+                    article_service().stop_all(server.playback());
                 }
             }
         })
@@ -1373,7 +1377,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let tauri::WindowEvent::CloseRequested { api, .. } = event else { return };
             if window.label() != "main" { return; }
             if let Some(server) = window.try_state::<social_api::ArticleVideoServer>() {
-                server.playback().stop_all();
+                article_service().stop_all(server.playback());
             }
             let (Some(policy), Some(tray)) = (window.try_state::<commands::WindowClosePolicy>(),window.try_state::<TrayAvailability>()) else { return };
             if should_hide_on_close(policy.close_to_tray.load(Ordering::Acquire),tray.0.load(Ordering::Acquire)) {
@@ -1403,7 +1407,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     desktop.run(move |app, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             services::browser::stop_collection_waits();
-            if !services::short_post::shutdown_x_post_jobs() {
+            if !short_post_service().shutdown_x_post_jobs() {
                 eprintln!("[退出] 等待 X 短文浏览器清理超时");
             }
             if !services::youtube::shutdown_ytd_invocations() {
@@ -1413,7 +1417,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tauri::async_runtime::block_on(server.shutdown());
             }
         }
-        if matches!(event, tauri::RunEvent::Exit) && !services::archive::shutdown_x_article_jobs() {
+        if matches!(event, tauri::RunEvent::Exit) && !article_service().shutdown_x_article_jobs() {
             eprintln!("[退出] 等待 X 长文下载清理超时");
         }
         #[cfg(target_os = "linux")]

@@ -6,6 +6,7 @@ use crate::commands::contracts::{
     collection::CollectionProgress, AuthorProgressDto, RepairProgressDto,
 };
 use crate::models::archive::{AuthorProgress, RepairProgress};
+use social_service::services::archive::{article_service, ArticleService};
 use std::{
     io::{BufRead, BufReader, Write},
     net::TcpListener,
@@ -463,7 +464,11 @@ fn ipc_collect_content_separates_mixed_results_and_ignores_invalid_schedule() {
         .unwrap_err(),
         "采集时长必须为正整数",
     );
-    assert!(archive::history::list(data).unwrap().operations.is_empty());
+    assert!(article_service()
+        .history_list(data)
+        .unwrap()
+        .operations
+        .is_empty());
     assert_business_error(
         call(json!({"mode":"authors","platform":"x","content":["post","Articles"],"author":[]}))
             .unwrap_err(),

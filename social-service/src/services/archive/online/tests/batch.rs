@@ -1,4 +1,6 @@
+use super::{article_service, ArticleService};
 use super::{mock_browser, serve_tab, Batch};
+use crate::services::short_post::{short_post_service, ShortPostService};
 use crate::{
     db,
     models::{
@@ -6,7 +8,7 @@ use crate::{
         schedule::CollectionKind::{Articles, Post},
         ImportResult,
     },
-    services::{account, archive::history, schedule},
+    services::{account, schedule},
 };
 use serde_json::{json, Value};
 use std::{
@@ -45,18 +47,24 @@ fn manual_articles_and_retry_ignore_the_saved_schedule_scope() -> ImportResult<(
         );
     });
     let batch = Batch::default();
-    block_on(batch.execute_from(data, None, Trigger::Manual, None))?;
-    let history = || history::list(data);
+    block_on(article_service().execute_from(&batch, data, None, Trigger::Manual, None))?;
+    let history = || article_service().history_list(data);
     let original = history()?.records.pop().unwrap();
     assert_eq!(original.round.handles, ["one"]);
     assert_eq!(original.unresolved, ["one"]);
     write_scope(data, json!([]))?;
-    block_on(batch.execute_from(data, None, Trigger::Retry, Some(original.id)))?;
+    block_on(article_service().execute_from(
+        &batch,
+        data,
+        None,
+        Trigger::Retry,
+        Some(original.id),
+    ))?;
     server.join().unwrap();
     let retried = &history()?.records[0];
     assert_eq!(retried.round.source, Some(original.id));
     assert_eq!(retried.round.outcomes["one"], Outcome::Complete);
-    assert!(crate::services::short_post::history(data, false)?.is_empty());
+    assert!(short_post_service().history(data, false)?.is_empty());
     Ok(())
 }
 
@@ -83,7 +91,10 @@ fn rejected_article_start_is_recorded_without_opening_a_browser() -> ImportResul
     }));
     assert!(failed.is_err());
     assert!(aborted.get());
-    assert_eq!(history::list(data)?.records[0].state, RunState::Interrupted);
+    assert_eq!(
+        article_service().history_list(data)?.records[0].state,
+        RunState::Interrupted
+    );
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -167,7 +178,7 @@ fn batch_rechecks_eligibility_retries_last_and_resumes_in_place() -> ImportResul
             Event::Paused { reason } => {
                 assert_eq!(reason, "需要登录");
                 pauses.set(pauses.get() + 1);
-                batch.control(Control::Continue);
+                article_service().control(&batch, Control::Continue);
             }
             _ => (),
         }
@@ -200,32 +211,47 @@ fn batch_rechecks_eligibility_retries_last_and_resumes_in_place() -> ImportResul
     assert_eq!(counts, (2, 1, start.get(), 1));
     // Simulate a new client session: no live feed or in-memory failure list.
     drop(batch);
-    history::recover(data)?;
-    let before = history::list(data)?;
+    article_service().recover(data)?;
+    let before = article_service().history_list(data)?;
     assert_eq!(before.pending, ["one"]);
     let original = &before.records[0];
     assert_eq!(original.round.outcomes["one"], Outcome::Failed);
     assert_eq!(original.unresolved, ["one"]);
-    let attempts = history::details(data, original.id)?;
+    let attempts = article_service().details(data, original.id)?;
     assert_eq!(attempts.len(), 6);
     assert_eq!(attempts[0].outcome, Outcome::Retry);
     assert_eq!(attempts[5].outcome, Outcome::Failed);
     assert!(attempts[5].retry);
     assert_eq!(
-        history::screenshot(data, original.id, 6, 0)?,
+        article_service().screenshot(data, original.id, 6, 0)?,
         [255, 216, 255, 217]
     );
-    assert!(history::screenshot(data, original.id, 3, 0).is_err());
+    assert!(article_service()
+        .screenshot(data, original.id, 3, 0)
+        .is_err());
     let batch = Batch::default();
-    block_on(batch.execute_from(data, None, Trigger::Retry, Some(original.id)))?;
-    let after = history::list(data)?;
+    block_on(article_service().execute_from(
+        &batch,
+        data,
+        None,
+        Trigger::Retry,
+        Some(original.id),
+    ))?;
+    let after = article_service().history_list(data)?;
     assert!(after.pending.is_empty());
     assert_eq!(after.records.len(), 2);
     assert_eq!(after.records[0].round.handles, ["one"]);
     assert_eq!(after.records[0].round.source, Some(original.id));
     assert_eq!(after.records[1].round.outcomes["one"], Outcome::Failed);
     assert!(after.records[1].unresolved.is_empty());
-    assert!(block_on(batch.execute_from(data, None, Trigger::Retry, Some(original.id))).is_err());
+    assert!(block_on(article_service().execute_from(
+        &batch,
+        data,
+        None,
+        Trigger::Retry,
+        Some(original.id)
+    ))
+    .is_err());
     server.join().unwrap();
     assert_eq!(
         db.query_row("SELECT count(through_ms) FROM account_sync", [], |r| r
@@ -313,7 +339,12 @@ fn startup_collection_replays_results_to_late_subscribers() -> ImportResult<()> 
         );
     });
     let batch = Batch::default();
-    block_on(batch.scheduled(data, None, super::scheduled_articles(data, 123)?))?;
+    block_on(article_service().scheduled(
+        &batch,
+        data,
+        None,
+        super::scheduled_articles(data, 123)?,
+    ))?;
     server.join().unwrap();
     for _ in 0..2 {
         let (send, events) = std::sync::mpsc::channel();
@@ -362,7 +393,7 @@ fn browser_changes_only_affect_the_next_batch() -> ImportResult<()> {
         }
         true
     }))?;
-    let records = history::list(data)?.records;
+    let records = article_service().history_list(data)?.records;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].round.outcomes["one"], Outcome::Complete);
     server.join().unwrap();
@@ -373,9 +404,9 @@ fn browser_changes_only_affect_the_next_batch() -> ImportResult<()> {
             json!({"rows":[],"unverified":0,"empty":true,"loading":false,"y":0}),
         );
     });
-    block_on(batch.execute_from(data, None, Trigger::Manual, None))?;
+    block_on(article_service().execute_from(&batch, data, None, Trigger::Manual, None))?;
     server.join().unwrap();
-    let records = history::list(data)?.records;
+    let records = article_service().history_list(data)?.records;
     assert_eq!(records.len(), 2);
     assert_eq!(records[0].round.outcomes["one"], Outcome::Complete);
     Ok(())
@@ -388,8 +419,8 @@ fn stopping_while_paused_does_not_start_an_author() -> ImportResult<()> {
     let batch = Batch::default();
     let summary = block_on(batch.run(dir.path(), None, Trigger::Manual, |event| {
         match event {
-            Event::Start { .. } => batch.control(Control::Pause),
-            Event::Paused { .. } => batch.control(Control::Stop),
+            Event::Start { .. } => article_service().control(&batch, Control::Pause),
+            Event::Paused { .. } => article_service().control(&batch, Control::Stop),
             _ => panic!("author must not run"),
         }
         true
@@ -453,7 +484,7 @@ async fn browser_permission_is_held_across_authors_and_reacquired_after_pause() 
                     assert!(!available());
                     completed.set(completed.get() + 1);
                     if completed.get() == 2 {
-                        batch.control(Control::Pause);
+                        article_service().control(&batch, Control::Pause);
                     }
                 }
                 Event::Paused { .. } => {
@@ -461,7 +492,7 @@ async fn browser_permission_is_held_across_authors_and_reacquired_after_pause() 
                         available(),
                         "pause must release the browser before publishing"
                     );
-                    batch.control(Control::Continue);
+                    article_service().control(&batch, Control::Continue);
                 }
                 Event::BrowserWaiting { waiting: false } => {
                     assert!(
@@ -502,15 +533,17 @@ async fn stopping_while_waiting_never_opens_a_tab_or_records_a_failed_attempt() 
         .run(data, None, Trigger::Manual, |event| {
             match event {
                 Event::Start { .. } => (),
-                Event::BrowserWaiting { waiting: true } => batch.control(Control::Stop),
+                Event::BrowserWaiting { waiting: true } => {
+                    article_service().control(&batch, Control::Stop)
+                }
                 _ => panic!("no browser work may start"),
             }
             true
         })
         .await?;
     assert!(summary.stopped && summary.failed == 0);
-    let record = &history::list(data)?.records[0];
-    assert!(history::details(data, record.id)?.is_empty());
+    let record = &article_service().history_list(data)?.records[0];
+    assert!(article_service().details(data, record.id)?.is_empty());
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock

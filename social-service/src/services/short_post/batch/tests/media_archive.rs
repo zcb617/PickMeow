@@ -53,7 +53,7 @@ async fn scheduled_short_post_media_downloads_once_and_reads_only_top_level_offl
     });
 
     service.collect("First", FetchScope::Count(2)).await?;
-    assert!(library::list_posts(data)?.is_empty());
+    assert!(short_post_service().list_posts(data)?.is_empty());
     assert!(!data.join("采集数据").exists());
 
     let downloads = RefCell::new(vec![]);
@@ -92,9 +92,10 @@ async fn scheduled_short_post_media_downloads_once_and_reads_only_top_level_offl
         .all(|entry| entry.file_type().unwrap().is_file()));
     assert!(!archive_dir(data, "99").exists());
     assert!(!archive_dir(data, "98").exists());
-    let task = history(data, true)?.pop().unwrap();
+    let task = short_post_service().history(data, true)?.pop().unwrap();
     assert_eq!((task.success, task.added), (2, 0));
-    assert!(details(data, task.id)?
+    assert!(short_post_service()
+        .details(data, task.id)?
         .iter()
         .all(|row| row.error.is_none()));
     for (position, preview, expected) in [
@@ -193,12 +194,12 @@ async fn scheduled_short_post_missing_media_reports_detail_without_failing_succe
     )
     .await?;
     assert_eq!(downloads.into_inner(), [false, true, false, true]);
-    let task = history(data, true)?.pop().unwrap();
+    let task = short_post_service().history(data, true)?.pop().unwrap();
     assert_eq!(
         (task.status, task.success, task.failed, task.added),
         (TaskStatus::Partial, 1, 1, 2)
     );
-    let authors = details(data, task.id)?;
+    let authors = short_post_service().details(data, task.id)?;
     assert_eq!(authors[0].status, Some(TaskStatus::Success));
     let warning = "短文媒体缺件 1 项：模拟 CDN 读取失败（1 项）";
     assert_eq!(authors[0].error.as_deref(), Some(warning));
@@ -271,8 +272,8 @@ fn recovery_removes_only_uncommitted_files_and_preserves_completed_media() -> Im
     let other = archive_dir(data, "200").join("media-other.mp4");
     fs::write(&other, MP4)?;
     // Simulate startup before the dropped process could run any destructors.
-    recover(data)?;
-    recover(data)?;
+    short_post_service().recover(data)?;
+    short_post_service().recover(data)?;
     assert_eq!(fs::read_dir(pending)?.count(), 0);
     assert_eq!(fs::read(saved)?, MP4);
     assert!(!orphan.exists());
@@ -372,10 +373,12 @@ async fn short_post_repository_will_not_read_or_write_through_media_symlinks() -
     )
     .await?;
     assert_eq!(fs::read_dir(outside.path())?.count(), 1);
-    let task = history(data, true)?.pop().unwrap();
+    let task = short_post_service().history(data, true)?.pop().unwrap();
     assert_eq!(task.status, TaskStatus::Success);
     assert_eq!(
-        details(data, task.id)?[0].error.as_deref(),
+        short_post_service().details(data, task.id)?[0]
+            .error
+            .as_deref(),
         Some("短文媒体缺件 2 项：无法保存短文媒体文件（2 项）")
     );
     assert_eq!(checkpoint(data, "Example")?, (1_000, Some(2_000), None));

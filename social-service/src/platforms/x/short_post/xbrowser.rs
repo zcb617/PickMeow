@@ -1,7 +1,7 @@
 mod parse;
+pub(in crate::platforms::x) use parse::{count, parse_post, tweet};
 mod shutdown;
 
-use super::ShortPostSource;
 use crate::{
     models::{
         browser::Settings,
@@ -11,13 +11,12 @@ use crate::{
     platforms::x::profile,
 };
 use parse::{parse_page, target_post, Page};
-use shutdown::{Jobs, EXITING, JOBS};
+pub(crate) use shutdown::JOBS;
+use shutdown::{Jobs, EXITING};
 use social_common::browser::cdp::Tab;
 use std::{
     collections::HashSet,
-    future::Future,
-    path::PathBuf,
-    pin::Pin,
+    path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -25,10 +24,10 @@ use tokio::time::{sleep, timeout, timeout_at, Instant};
 use url::Url;
 
 const AUTHOR_LIMIT: Duration = Duration::from_secs(210);
-const PAGE_LIMIT: Duration = Duration::from_secs(30);
+pub(crate) const PAGE_LIMIT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(1200);
 const CLOSE_LIMIT: Duration = Duration::from_secs(3);
-const PAGE_STATE: &str = r#"(() => {
+pub(in crate::platforms::x) const PAGE_STATE: &str = r#"(() => {
     const visible = selector => [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
     const gate = visible('[data-testid=loginButton],[data-testid=LoginForm_Login_Button],[data-testid=OCF_CallToAction_Button],[data-testid=sheetDialog] input,iframe[src*="captcha" i],iframe[title*="challenge" i]').length > 0;
     const alerts = visible('[role=alert],[data-testid=error-detail],[data-testid=emptyState]').map(node => node.innerText).join(' ');
@@ -36,96 +35,183 @@ const PAGE_STATE: &str = r#"(() => {
         blocked: gate || /^\/(login|account\/access|i\/flow)(?:\/|$)/.test(location.pathname) || /rate limit|too many requests|请求过多|次数限制|超过频率|利用制限|verify you are human|验证你是人类|log in to continue|登录后继续/i.test(alerts)};
 })()"#;
 
-fn author_delay() -> Duration {
+pub(in crate::platforms::x) fn author_delay() -> Duration {
     Duration::from_millis(2000 + getrandom::u64().unwrap_or_default() % 3001)
 }
 
-pub(crate) struct XBrowserSource {
-    // Each batch owns one source and visits authors sequentially.
-    previous_window: AtomicBool,
-    settings: Settings,
-    port_file: Option<PathBuf>,
+/// 一轮短文任务共用同一窗口，切换作者或原帖前随机停顿，退出时打断等待。
+#[derive(Default)]
+pub(crate) struct BatchWindow {
+    tab: Option<Tab>,
+    job: Option<shutdown::Job<'static>>,
 }
-
-impl XBrowserSource {
-    pub(crate) fn new(settings: Settings, port_file: Option<PathBuf>) -> Self {
-        Self {
-            settings,
-            port_file,
-            previous_window: AtomicBool::new(false),
-        }
-    }
-
-    async fn fetch_author(
-        &self,
-        request: FetchRequest,
-        jobs: &Jobs,
-        page_limit: Duration,
-        image: &mut Option<Vec<u8>>,
-    ) -> ImportResult<FetchResult> {
-        let mut scan = Scan::default();
-        if request.scope == FetchScope::Count(0) {
-            return scan.finish(None);
-        }
-        let url = profile(&request.handle)?;
-        let job = jobs.begin()?;
+impl BatchWindow {
+    async fn page(
+        &mut self,
+        settings: &Settings,
+        port: Option<&Path>,
+    ) -> ImportResult<(&mut Tab, tokio::sync::watch::Receiver<bool>)> {
+        let job = match &self.job {
+            Some(job) => job,
+            None => self.job.insert(JOBS.begin()?),
+        };
         let mut exiting = job.exiting();
-        if self.previous_window.swap(false, Ordering::Relaxed) {
-            tokio::select! {
-                _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
-                _ = sleep(author_delay()) => {},
-            }
-        }
-        let author_deadline = Instant::now() + AUTHOR_LIMIT;
-        let mut tab = tokio::select! {
+        let tab = tokio::select! {
             biased;
             _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
-            tab = timeout_at(author_deadline, Tab::open_window(self.settings.clone(), self.port_file.as_deref())) => {
-                tab.map_err(|_| "XBrowser 连接浏览器超时")?
-                    .map_err(|error| format!("XBrowser 无法打开独立窗口：{error}"))?
+            result = self.open_or_wait(settings,port) => result?,
+        };
+        Ok((tab, exiting))
+    }
+
+    async fn open_or_wait(
+        &mut self,
+        settings: &Settings,
+        port: Option<&Path>,
+    ) -> ImportResult<&mut Tab> {
+        match &mut self.tab {
+            Some(tab) => {
+                sleep(author_delay()).await;
+                Ok(tab)
             }
-        };
-        let result = tokio::select! {
-            biased;
-            _ = exiting.wait_for(|value| *value) => Err(EXITING.into()),
-            result = read_timeline(&mut tab, &url, &request, &mut scan, author_deadline, page_limit) => result,
-        };
-        if (result.is_err() || scan.warning.is_some()) && !*exiting.borrow() {
-            tokio::select! {
-                _ = exiting.wait_for(|value| *value) => {},
-                capture = tab.screenshot() => *image = capture,
+            empty @ None => {
+                let tab = timeout(PAGE_LIMIT, Tab::open_window(settings.clone(), port))
+                    .await
+                    .map_err(|_| "XBrowser 连接浏览器超时")??;
+                Ok(empty.insert(tab))
             }
         }
+    }
+
+    pub(crate) async fn replies(
+        &mut self,
+        settings: &Settings,
+        port: Option<&Path>,
+        query: super::super::replies::Query<'_>,
+        yield_to_task: impl std::future::Future<Output = ()>,
+        on_page: impl FnMut(&[ShortPost]) -> ImportResult<()>,
+    ) -> ImportResult<Option<Option<u64>>> {
+        let (tab, mut exiting) = self.page(settings, port).await?;
         tokio::select! {
-            _ = exiting.wait_for(|value| *value) => {},
-            _ = sleep(author_delay()) => {},
+            _ = exiting.wait_for(|value| *value) => Err(EXITING.into()),
+            _ = yield_to_task => Ok(None),
+            result = super::super::replies::read(tab, query, on_page) => result.map(Some),
         }
-        if !matches!(timeout(CLOSE_LIMIT, tab.close()).await, Ok(Ok(()))) {
-            eprintln!("[XBrowser] 无法确认本次自建窗口已关闭");
+    }
+    pub(crate) async fn author(
+        &mut self,
+        settings: &Settings,
+        port: Option<&Path>,
+        request: FetchRequest,
+        image: &mut Option<Vec<u8>>,
+    ) -> ImportResult<FetchResult> {
+        let url = profile(&request.handle)?;
+        let (tab, mut exiting) = self.page(settings, port).await?;
+        scan_author(
+            tab,
+            &url,
+            &request,
+            Instant::now() + AUTHOR_LIMIT,
+            PAGE_LIMIT,
+            image,
+            &mut exiting,
+        )
+        .await
+    }
+    pub(crate) async fn close(self) {
+        self.close_inner(true).await;
+    }
+    pub(crate) async fn release(self) {
+        self.close_inner(false).await;
+    }
+    async fn close_inner(self, pause: bool) {
+        if let (Some(tab), Some(job)) = (self.tab, self.job) {
+            if pause {
+                let mut exiting = job.exiting();
+                tokio::select! {
+                    _ = exiting.wait_for(|value| *value) => {},
+                    _ = sleep(author_delay()) => {},
+                }
+            }
+            if !matches!(timeout(CLOSE_LIMIT, tab.close()).await, Ok(Ok(()))) {
+                eprintln!("[XBrowser] 无法确认本次自建窗口已关闭");
+            }
         }
-        self.previous_window.store(true, Ordering::Relaxed);
-        scan.finish(result.err().map(|error| error.to_string()))
     }
 }
 
-impl ShortPostSource for XBrowserSource {
-    fn fetch(
-        &self,
-        request: FetchRequest,
-    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>> {
-        Box::pin(async move {
-            self.fetch_author(request, &JOBS, PAGE_LIMIT, &mut None)
-                .await
-        })
+pub(crate) async fn fetch_author(
+    settings: &Settings,
+    port_file: Option<&Path>,
+    previous_window: &AtomicBool,
+    request: FetchRequest,
+    jobs: &Jobs,
+    page_limit: Duration,
+    image: &mut Option<Vec<u8>>,
+) -> ImportResult<FetchResult> {
+    if request.scope == FetchScope::Count(0) {
+        return Scan::default().finish(None);
     }
-
-    fn fetch_with_capture<'a>(
-        &'a self,
-        request: FetchRequest,
-        image: &'a mut Option<Vec<u8>>,
-    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + 'a>> {
-        Box::pin(self.fetch_author(request, &JOBS, PAGE_LIMIT, image))
+    let url = profile(&request.handle)?;
+    let job = jobs.begin()?;
+    let mut exiting = job.exiting();
+    if previous_window.swap(false, Ordering::Relaxed) {
+        tokio::select! {
+            _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
+            _ = sleep(author_delay()) => {},
+        }
     }
+    let author_deadline = Instant::now() + AUTHOR_LIMIT;
+    let mut tab = tokio::select! {
+        biased;
+        _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
+        tab = timeout_at(author_deadline, Tab::open_window(settings.clone(), port_file)) => {
+            tab.map_err(|_| "XBrowser 连接浏览器超时")?
+                .map_err(|error| format!("XBrowser 无法打开独立窗口：{error}"))?
+        }
+    };
+    let result = scan_author(
+        &mut tab,
+        &url,
+        &request,
+        author_deadline,
+        page_limit,
+        image,
+        &mut exiting,
+    )
+    .await;
+    tokio::select! {
+        _ = exiting.wait_for(|value| *value) => {},
+        _ = sleep(author_delay()) => {},
+    }
+    if !matches!(timeout(CLOSE_LIMIT, tab.close()).await, Ok(Ok(()))) {
+        eprintln!("[XBrowser] 无法确认本次自建窗口已关闭");
+    }
+    previous_window.store(true, Ordering::Relaxed);
+    result
+}
+async fn scan_author(
+    tab: &mut Tab,
+    url: &str,
+    request: &FetchRequest,
+    author_deadline: Instant,
+    page_limit: Duration,
+    image: &mut Option<Vec<u8>>,
+    exiting: &mut tokio::sync::watch::Receiver<bool>,
+) -> ImportResult<FetchResult> {
+    let mut scan = Scan::default();
+    let result = tokio::select! {
+        biased;
+        _ = exiting.wait_for(|value| *value) => Err(EXITING.into()),
+        result = read_timeline(tab,url,request,&mut scan,author_deadline,page_limit) => result,
+    };
+    if (result.is_err() || scan.warning.is_some()) && !*exiting.borrow() {
+        tokio::select! {
+            _ = exiting.wait_for(|value| *value) => {},
+            capture = tab.screenshot() => *image = capture,
+        }
+    }
+    scan.finish(result.err().map(|error| error.to_string()))
 }
 
 pub(crate) fn shutdown_x_post_jobs() -> bool {

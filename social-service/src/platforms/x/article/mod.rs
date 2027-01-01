@@ -1,6 +1,6 @@
 //! Direct CDP transport for the detail branch of claw_info's x_long and x_capture.
 mod metrics;
-pub use metrics::observe;
+pub(crate) use metrics::ReviewPage;
 mod repair;
 mod video;
 mod video_slots;
@@ -46,8 +46,9 @@ async fn read(tab: &mut Tab, handle: &str, url: &str) -> ImportResult<Capture> {
         // not disrupt Markdown, images, or existing CDP page verification.
         for (_, body) in tab.responses().await {
             let parsed = body
+                .as_ref()
                 .filter(|body| body.len() <= 8 * MIB)
-                .and_then(|body| serde_json::from_str::<Value>(&body).ok());
+                .and_then(|body| serde_json::from_str::<Value>(body).ok());
             if let Some(found) = parsed.as_ref().and_then(|v| video_slots::slots(v, id)) {
                 if found.len() >= slots.len() {
                     slots = found;
@@ -390,7 +391,7 @@ pub(crate) async fn capture(
         .map_err(|e| super::Interruption::Pause(e.to_string()))?;
     let end = article_end(Duration::from_secs(u64::from(timeout_seconds)));
     let mut exiting = workspace.exiting.clone();
-    let result = tokio::select! {
+    let result: ImportResult<_> = tokio::select! {
         biased;
         _ = wait_for_exit(&mut exiting) => Err(EXITING.into()),
         result = async {

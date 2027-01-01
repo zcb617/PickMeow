@@ -20,7 +20,10 @@ use social_model::models::{
     api::{QueryError, QueryResult},
     youtube::ListQuery,
 };
-use social_service::services::{archive, youtube};
+use social_service::services::{
+    archive::{article_service, ArticleService},
+    youtube,
+};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
@@ -178,8 +181,8 @@ fn list_youtube_videos(
 fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpContent>> {
     let mut args = call.arguments.unwrap_or_else(|| json!({}));
     match call.name.as_str() {
-        "list_authors" => text_content(archive::authors(&data, decode(args)?)?),
-        "list_articles" => text_content(archive::query_articles(&data, decode(args)?)?),
+        "list_authors" => text_content(article_service().authors(&data, decode(args)?)?),
+        "list_articles" => text_content(article_service().query_articles(&data, decode(args)?)?),
         "get_article" => text_content(http::content(data, decode(args)?)?),
         "list_youtube_videos" => {
             if args.get("favoritesOnly").is_some() {
@@ -216,7 +219,7 @@ fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpCon
         "get_article_metrics" => {
             let r: MetricToolRequest = decode(args)?;
             match (r.id, r.ids) {
-                (Some(id), None) => text_content(archive::latest_metrics(&data, &id)?),
+                (Some(id), None) => text_content(article_service().latest_metrics(&data, &id)?),
                 (None, Some(ids)) => text_content(http::metric_items(data, ids)?),
                 _ => Err(QueryError::Invalid("请提供 id 或 ids，二选一")),
             }
@@ -224,9 +227,9 @@ fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpCon
         "get_article_image" => {
             let r: ImageToolRequest = decode(args)?;
             let image = match (r.cover, r.position) {
-                (Some(true), None) => archive::article_cover(&data, &r.id)?,
+                (Some(true), None) => article_service().article_cover(&data, &r.id)?,
                 (None | Some(false), Some(position)) => {
-                    archive::article_image(&data, &r.id, position)?
+                    article_service().article_image(&data, &r.id, position)?
                 }
                 _ => {
                     return Err(QueryError::Invalid(
@@ -252,13 +255,11 @@ fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpCon
         }
         "get_article_video_info" => {
             let r: VideoInfoToolRequest = decode(args)?;
-            text_content(archive::article_video_info(
-                &data, &r.id, r.position, cancel,
-            )?)
+            text_content(article_service().article_video_info(&data, &r.id, r.position, cancel)?)
         }
         "get_article_video_frames" => {
             let r: VideoFramesToolRequest = decode(args)?;
-            let result = archive::article_video_frames(
+            let result = article_service().article_video_frames(
                 &data,
                 &r.id,
                 r.position,

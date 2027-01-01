@@ -322,6 +322,7 @@ const TEST_API: &str = "https://x.com/i/api/graphql/synthetic/UserOriginalsTimel
 #[derive(Default, Debug)]
 pub(crate) struct BrowserCalls {
     pub(crate) bodies: usize,
+    pub(crate) details: Vec<String>,
     pub(crate) scrolls: usize,
     pub(crate) closed: bool,
     opened_at: Option<Instant>,
@@ -415,7 +416,7 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
 ) -> BrowserCalls {
     let mut calls = BrowserCalls::default();
     let mut enabled = false;
-    let next = |ws: &mut tokio_tungstenite::tungstenite::WebSocket<S>, id: usize| {
+    let next = |ws: &mut tokio_tungstenite::tungstenite::WebSocket<S>, id: usize, api: &str| {
         for (session, rid) in [
             ("unrelated-session", format!("foreign-{id}")),
             ("own-session", id.to_string()),
@@ -423,11 +424,11 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
             for (method, params) in [
                 (
                     "Network.requestWillBeSent",
-                    json!({"requestId":rid,"request":{"url":TEST_API}}),
+                    json!({"requestId":rid,"request":{"url":api}}),
                 ),
                 (
                     "Network.responseReceived",
-                    json!({"requestId":rid,"response":{"url":TEST_API,"status":200}}),
+                    json!({"requestId":rid,"response":{"url":api,"status":200}}),
                 ),
                 ("Network.loadingFinished", json!({"requestId":rid})),
             ] {
@@ -438,13 +439,15 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
             }
         }
     };
-    let url = format!("https://x.com/{handle}");
+    let mut url = format!("https://x.com/{handle}");
+    let mut attached = false;
     let mut last_command = Instant::now();
     loop {
         let msg: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
         let params = &msg["params"];
         let value = match msg["method"].as_str().unwrap() {
             "Target.createTarget" => {
+                assert!(calls.opened_at.is_none());
                 calls.opened_at = Some(Instant::now());
                 assert_eq!(
                     *params,
@@ -453,6 +456,8 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
                 json!({"targetId":"owned"})
             }
             "Target.attachToTarget" => {
+                assert!(!attached);
+                attached = true;
                 assert_eq!(params["targetId"], "owned");
                 json!({"sessionId":"own-session"})
             }
@@ -460,14 +465,29 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
                 enabled = true;
                 json!({})
             }
+            "Page.navigate"
+                if params["url"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("https://x.com/i/status/") =>
+            {
+                assert!(attached && enabled);
+                url = params["url"].as_str().unwrap().to_owned();
+                let id = url.rsplit('/').next().unwrap();
+                assert!(!calls.details.iter().any(|seen| seen == id));
+                calls.details.push(id.to_owned());
+                let api=format!("https://x.com/i/api/graphql/key/TweetDetail?variables=%7B%22focalTweetId%22%3A%22{id}%22%7D");
+                next(&mut ws, 1000, &api);
+                json!({"frameId":"frame","loaderId":"loader"})
+            }
             "Page.navigate" => {
                 assert!(enabled);
                 assert_eq!(params["url"], url);
                 if matches!(scenario, Scenario::Pages(_) | Scenario::StallBody(_, _)) {
-                    next(&mut ws, 0);
+                    next(&mut ws, 0, TEST_API);
                 }
                 if matches!(scenario, Scenario::StallBody(_, _)) {
-                    next(&mut ws, 1);
+                    next(&mut ws, 1, TEST_API);
                 }
                 json!({"frameId":"frame","loaderId":"loader"})
             }
@@ -482,7 +502,7 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
                 {
                     calls.scrolls += 1;
                     assert_eq!(calls.bodies, calls.scrolls);
-                    next(&mut ws, calls.scrolls);
+                    next(&mut ws, calls.scrolls, TEST_API);
                     json!({"result":{}})
                 } else if matches!(scenario, Scenario::Closed) {
                     ws.send(Message::text(
@@ -493,6 +513,11 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
                 } else {
                     json!({"result":{"value":{"origin":"https://x.com","path":format!("/{handle}"),"visible":true,"blocked":matches!(scenario, Scenario::Blocked)}}})
                 }
+            }
+            "Network.getResponseBody" if params["requestId"] == "1000" => {
+                let id = calls.details.last().unwrap();
+                let body = json!({"data":{"threaded_conversation_with_injections_v2":{"instructions":[{"type":"TimelineAddEntries","entries":[{"content":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"rest_id":id}}}}}]},{"type":"TimelineTerminateTimeline","direction":"Bottom"}]}}});
+                json!({"base64Encoded":false,"body":body.to_string()})
             }
             "Network.getResponseBody" => {
                 let i = calls.bodies;
@@ -544,20 +569,86 @@ fn serve_socket<S: std::io::Read + std::io::Write>(
 }
 
 #[tokio::test]
+async fn batch_reuses_one_target_for_author_and_two_threads() -> ImportResult<()> {
+    let (settings, server) = serve(
+        "Target",
+        Scenario::Pages(vec![page(
+            vec![post("101", "Target", 20), post("102", "Target", 10)],
+            true,
+        )]),
+    );
+    let mut window = BatchWindow::default();
+    let request = FetchRequest {
+        handle: "Target".into(),
+        scope: FetchScope::Count(2),
+    };
+    let posts = window
+        .author(&settings, None, request, &mut None)
+        .await?
+        .posts;
+    assert_eq!(posts.len(), 2);
+    for post in posts {
+        let start = Instant::now();
+        let mut received = Vec::new();
+        assert!(window
+            .replies(
+                &settings,
+                None,
+                crate::platforms::x::replies::Query {
+                    id: &post.id,
+                    previous: None,
+                    latest_ms: None,
+                },
+                std::future::pending(),
+                |page| {
+                    received.extend_from_slice(page);
+                    Ok(())
+                },
+            )
+            .await?
+            .is_some());
+        assert!(received.is_empty());
+        assert!(start.elapsed() >= Duration::from_secs(2));
+    }
+    window.close().await;
+    let calls = server.join().unwrap();
+    assert!(calls.closed);
+    assert_eq!(calls.details.len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn browser_scrolls_waits_and_closes_only_the_new_window() {
     let pages = vec![
         page(vec![post("101", "Target", 20)], false),
         page(vec![post("102", "Target", 9)], false),
     ];
     let (settings, server) = serve("Target", Scenario::Pages(pages));
-    let mut source = XBrowserSource::new(settings, None);
-    assert!(source
-        .fetch(request(FetchScope::Count(0)))
-        .await
-        .unwrap()
-        .posts
-        .is_empty());
-    let result = source.fetch(request(range())).await.unwrap();
+    let previous_window = AtomicBool::new(false);
+    assert!(fetch_author(
+        &settings,
+        None,
+        &previous_window,
+        request(FetchScope::Count(0)),
+        &JOBS,
+        PAGE_LIMIT,
+        &mut None
+    )
+    .await
+    .unwrap()
+    .posts
+    .is_empty());
+    let result = fetch_author(
+        &settings,
+        None,
+        &previous_window,
+        request(range()),
+        &JOBS,
+        PAGE_LIMIT,
+        &mut None,
+    )
+    .await
+    .unwrap();
     assert_eq!(ids(&result), ["101"]);
     assert!(result.warning.is_none());
     let calls = server.join().unwrap();
@@ -565,11 +656,21 @@ async fn browser_scrolls_waits_and_closes_only_the_new_window() {
     assert!(calls.close_idle >= Duration::from_secs(2));
 
     let (settings, server) = serve("Next", Scenario::Pages(vec![page(vec![], true)]));
-    source.settings = settings;
+
     let mut next = request(range());
     next.handle = "Next".into();
     let start = Instant::now();
-    source.fetch(next).await.unwrap();
+    fetch_author(
+        &settings,
+        None,
+        &previous_window,
+        next,
+        &JOBS,
+        PAGE_LIMIT,
+        &mut None,
+    )
+    .await
+    .unwrap();
     let calls = server.join().unwrap();
     assert!(calls.opened_at.unwrap() - start >= Duration::from_secs(2));
     assert!(calls.close_idle >= Duration::from_secs(2));
@@ -588,15 +689,17 @@ fn author_delays_are_whole_milliseconds_in_range() {
 async fn first_page_timeout_captures_before_closing_without_losing_the_error() {
     let (settings, server) = serve("Target", Scenario::NoTimeline);
     let mut image = None;
-    let error = XBrowserSource::new(settings, None)
-        .fetch_author(
-            request(range()),
-            &Jobs::default(),
-            Duration::from_secs(2),
-            &mut image,
-        )
-        .await
-        .unwrap_err();
+    let error = fetch_author(
+        &settings,
+        None,
+        &AtomicBool::new(false),
+        request(range()),
+        &Jobs::default(),
+        Duration::from_secs(2),
+        &mut image,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(error.to_string(), "XBrowser 第 1 页等待超时");
     assert_eq!(image, Some(vec![0xff, 0xd8, 0xff]));
     assert!(server.join().unwrap().closed);
@@ -618,12 +721,19 @@ async fn timeout_or_exit_keeps_first_body_and_closes_the_owned_window() {
                 assert!(jobs.shutdown(Duration::from_secs(4)));
             })
         });
-        let source = XBrowserSource::new(settings, None);
+        let previous_window = AtomicBool::new(false);
         let mut image = None;
-        let result = source
-            .fetch_author(request(range()), &jobs, Duration::from_secs(2), &mut image)
-            .await
-            .unwrap();
+        let result = fetch_author(
+            &settings,
+            None,
+            &previous_window,
+            request(range()),
+            &jobs,
+            Duration::from_secs(2),
+            &mut image,
+        )
+        .await
+        .unwrap();
         assert_eq!(image, (!exit).then_some(vec![0xff, 0xd8, 0xff]));
         assert_eq!(ids(&result), ["101"]);
         assert!(result.warning.unwrap().contains(if exit {
@@ -635,12 +745,19 @@ async fn timeout_or_exit_keeps_first_body_and_closes_the_owned_window() {
         assert_eq!((calls.bodies, calls.scrolls, calls.closed), (2, 0, true));
         if let Some(shutdown) = shutdown {
             shutdown.join().unwrap();
-            assert!(source
-                .fetch_author(request(range()), &jobs, PAGE_LIMIT, &mut None)
-                .await
-                .unwrap_err()
-                .to_string()
-                .contains("退出"));
+            assert!(fetch_author(
+                &settings,
+                None,
+                &previous_window,
+                request(range()),
+                &jobs,
+                PAGE_LIMIT,
+                &mut None
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("退出"));
         }
     }
 }
@@ -652,11 +769,18 @@ async fn login_or_closed_page_cannot_look_like_empty_success() {
         (Scenario::Closed, "页面是否关闭"),
     ] {
         let (settings, server) = serve("Target", scenario);
-        let error = XBrowserSource::new(settings, None)
-            .fetch(request(range()))
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = fetch_author(
+            &settings,
+            None,
+            &AtomicBool::new(false),
+            request(range()),
+            &JOBS,
+            PAGE_LIMIT,
+            &mut None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(error.contains(expected));
         assert!(!error.contains("internal URL"));
         let calls = server.join().unwrap();

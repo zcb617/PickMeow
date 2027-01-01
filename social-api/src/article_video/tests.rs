@@ -1,7 +1,7 @@
 use super::*;
 use reqwest::Client;
 use serde_json::json;
-use social_service::services::archive;
+
 use std::{
     fs,
     io::{Seek, SeekFrom, Write},
@@ -32,7 +32,14 @@ fn sparse_archive() -> (tempfile::TempDir, PathBuf, PathBuf) {
     file.seek(SeekFrom::Start(LEN - TAIL.len() as u64)).unwrap();
     file.write_all(TAIL).unwrap();
     drop(file);
-    assert_eq!(archive::run(&data, &root, |_| {}).unwrap().counts.added, 1);
+    assert_eq!(
+        article_service()
+            .run(&data, &root, |_| {})
+            .unwrap()
+            .counts
+            .added,
+        1
+    );
     (isolated, data, movie)
 }
 
@@ -40,9 +47,8 @@ fn sparse_archive() -> (tempfile::TempDir, PathBuf, PathBuf) {
 async fn article_video_http_serves_single_ranges_and_cancels_pinned_reads() {
     let (_isolated, data, movie) = sparse_archive();
     let server = ArticleVideoServer::start().await.unwrap();
-    let token = server
-        .playback()
-        .start(data, "7".into(), None, 0)
+    let token = article_service()
+        .start(server.playback(), data, "7".into(), None, 0)
         .await
         .unwrap();
     let url = server.url(&token);
@@ -130,7 +136,7 @@ async fn article_video_http_serves_single_ranges_and_cancels_pinned_reads() {
     assert_eq!(reading.status(), 200);
     assert_eq!(reading.headers()["Content-Length"], LEN.to_string());
     assert!(reading.chunk().await.unwrap().is_some());
-    server.playback().stop(&token);
+    article_service().stop(server.playback(), &token);
     assert_eq!(client.head(&url).send().await.unwrap().status(), 404);
     assert!(
         tokio::time::timeout(Duration::from_secs(3), reading.bytes())
@@ -147,11 +153,14 @@ async fn article_video_revocation_reclaims_all_stalled_connections_without_peer_
     let (_isolated, data, _movie) = sparse_archive();
     let server = ArticleVideoServer::start().await.unwrap();
     let playback = server.playback();
-    let stalled = playback
-        .start(data.clone(), "7".into(), None, 0)
+    let stalled = article_service()
+        .start(playback, data.clone(), "7".into(), None, 0)
         .await
         .unwrap();
-    let fresh = playback.start(data, "7".into(), None, 0).await.unwrap();
+    let fresh = article_service()
+        .start(playback, data, "7".into(), None, 0)
+        .await
+        .unwrap();
     let address = server.state.address;
     let slots = server.state.streams.available_permits();
     let mut peers = Vec::new();
@@ -181,7 +190,7 @@ async fn article_video_revocation_reclaims_all_stalled_connections_without_peer_
     };
     assert_eq!(fetch().await.unwrap().status(), 503);
 
-    playback.stop(&stalled);
+    article_service().stop(playback, &stalled);
     let permits = tokio::time::timeout(
         Duration::from_secs(3),
         server.state.streams.acquire_many(slots as u32),

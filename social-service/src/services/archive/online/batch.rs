@@ -1,5 +1,6 @@
 mod review;
 use super::{author, browser, ImportResult};
+use crate::services::archive::{article_service, ArticleService};
 use crate::{
     models::{
         archive::{AuthorReport, Interruption},
@@ -11,7 +12,7 @@ use crate::{
 };
 use std::{collections::VecDeque, ops::RangeInclusive, path::Path, sync::Mutex, time::Duration};
 
-enum Targets<'a> {
+pub(in super::super) enum Targets<'a> {
     Roster,
     Manual(Option<&'a [String]>, RangeInclusive<i64>),
     Retry(Option<i64>),
@@ -74,7 +75,7 @@ impl Feed {
 // The archive job slot serializes runs. The UI can attach after startup catch-up.
 #[derive(Default)]
 pub struct Batch {
-    signal: Mutex<Control>,
+    pub(in super::super) signal: Mutex<Control>,
     feed: Mutex<Feed>,
 }
 
@@ -155,57 +156,12 @@ impl Batch {
         port: Option<&Path>,
         trigger: Trigger,
     ) -> ImportResult<()> {
-        self.execute_from(data, port, trigger, None).await
-    }
-
-    pub async fn execute_from(
-        &self,
-        data: &Path,
-        port: Option<&Path>,
-        trigger: Trigger,
-        source: Option<i64>,
-    ) -> ImportResult<()> {
-        if trigger == Trigger::Scheduled {
-            return Err("定时采集须先领取执行时点".into());
-        }
-        let targets = if trigger == Trigger::Retry {
-            Targets::Retry(source)
-        } else if source.is_some() {
-            return Err("只有重试可指定原任务".into());
-        } else {
-            Targets::Roster
-        };
-        self.dispatch(data, port, trigger, targets, None).await
-    }
-
-    pub(in crate::services) async fn execute_manual(
-        &self,
-        data: &Path,
-        port: Option<&Path>,
-        handles: Option<&[String]>,
-        window: RangeInclusive<i64>,
-    ) -> ImportResult<()> {
-        self.dispatch(
-            data,
-            port,
-            Trigger::Manual,
-            Targets::Manual(handles, window),
-            None,
-        )
-        .await
-    }
-
-    pub async fn scheduled(
-        &self,
-        data: &Path,
-        port: Option<&Path>,
-        run: ScheduledRun,
-    ) -> ImportResult<()> {
-        self.dispatch(data, port, Trigger::Scheduled, Targets::Roster, Some(run))
+        article_service()
+            .execute_from(self, data, port, trigger, None)
             .await
     }
 
-    async fn dispatch(
+    pub(in super::super) async fn dispatch(
         &self,
         data: &Path,
         port: Option<&Path>,
@@ -224,13 +180,6 @@ impl Batch {
         Ok(())
     }
 
-    pub fn control(&self, action: Control) {
-        let mut signal = self.signal.lock().unwrap();
-        if *signal != Control::Stop {
-            *signal = action;
-        }
-    }
-
     fn signal(&self) -> Control {
         *self.signal.lock().unwrap()
     }
@@ -242,12 +191,12 @@ impl Batch {
         notify: &impl Fn(Event) -> bool,
     ) -> ImportResult<bool> {
         if reason.is_some() {
-            self.control(Control::Pause);
+            article_service().control(self, Control::Pause);
         }
         let mut resume = false;
         loop {
             if browser::exiting() {
-                self.control(Control::Stop);
+                article_service().control(self, Control::Stop);
             }
             match self.signal() {
                 Control::Stop => return Ok(false),
@@ -259,7 +208,7 @@ impl Batch {
                             .take()
                             .unwrap_or_else(|| "已暂停，继续后从未完成的部分开始".into()),
                     }) {
-                        self.control(Control::Stop);
+                        article_service().control(self, Control::Stop);
                     }
                     while self.signal() == Control::Pause && !browser::exiting() {
                         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -277,7 +226,7 @@ impl Batch {
                             resume = true;
                             let sent = notify(Event::BrowserWaiting { waiting: true });
                             if !sent {
-                                self.control(Control::Stop);
+                                article_service().control(self, Control::Stop);
                             }
                             sent
                         },
@@ -285,7 +234,7 @@ impl Batch {
                     .await?;
                     if session.permit.is_some() && self.signal() == Control::Continue {
                         if resume && !notify(Event::BrowserWaiting { waiting: false }) {
-                            self.control(Control::Stop);
+                            article_service().control(self, Control::Stop);
                             return Ok(false);
                         }
                         return Ok(true);
@@ -425,7 +374,7 @@ impl Batch {
                         retry,
                         progress,
                     }) {
-                        self.control(Control::Stop);
+                        article_service().control(self, Control::Stop);
                     }
                     self.signal() == Control::Continue
                 };
@@ -478,7 +427,7 @@ impl Batch {
                     message,
                     report: report.map(Box::new),
                 }) {
-                    self.control(Control::Stop);
+                    article_service().control(self, Control::Stop);
                 }
                 match outcome {
                     Outcome::Interrupted => queue.push_front((handle, retry)),

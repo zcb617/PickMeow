@@ -25,6 +25,35 @@ fn ipc_short_post_library_projects_distinct_posts_and_bounds_media_selection() {
             "replying_to":null,"quote":null,"reposted_by":null,
         })
     };
+    // list_x_replies({id}): 本地只读，无事件。按发布时间升序，未采集与采集失败不冒充空评论。
+    let replies = |id: &str| invoke_json(&view, "list_x_replies", json!({"id":id}));
+    assert_business_error(replies("bad").unwrap_err(), "原帖 ID 无效");
+    assert_eq!(replies("11").unwrap(), json!({"success":null,"posts":[]}));
+    db.execute("INSERT INTO x_reply_scans(root_id) VALUES('11')", [])
+        .unwrap();
+    assert_eq!(replies("11").unwrap(), json!({"success":true,"posts":[]}));
+    for (id, ms) in [("13", 3000), ("12", 2000)] {
+        let mut reply = create(id, ms);
+        reply["replying_to"] = json!({"handle":"parent","post_id":"11"});
+        db.execute(
+            "INSERT INTO x_replies(root_id,post_id,parent_id,payload) VALUES('11',?1,'11',?2)",
+            [id, &reply.to_string()],
+        )
+        .unwrap();
+    }
+    db.execute(
+        "UPDATE x_reply_scans SET error='private' WHERE root_id='11'",
+        [],
+    )
+    .unwrap();
+    let saved = replies("11").unwrap();
+    assert_eq!(saved["success"], false);
+    assert_eq!(
+        saved["posts"][0],
+        json!({"id":"12","publishedMs":2000,"handle":"demo","name":"示例","text":"第一段\n\n第二段","replyingTo":"parent"})
+    );
+    assert_eq!(saved["posts"][1]["id"], "13");
+    assert_eq!(replies("22").unwrap()["posts"], json!([]));
     let mut post = create("1111111111111111111", 1740000000000_i64);
     post["media"] =
         json!([{ "kind":"video", "url":"https://evil.test/secret.mp4", "thumbnail_url":null }]);

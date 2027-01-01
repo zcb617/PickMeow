@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::archive::{article_service, ArticleService};
 use crate::{
     models::{
         batch::{Event, Trigger},
@@ -515,11 +516,14 @@ fn posts_can_start_during_article_work_and_articles_can_start_during_posts() -> 
     .unwrap_err();
     assert_eq!(error.to_string(), "长文启动失败");
     assert!(claim_posts(data, || local(now).to_utc())?.is_none());
-    let tasks = short_post::history(data, false)?;
+    let tasks = short_post_service().history(data, false)?;
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].from_ms, local(start).timestamp_millis());
     assert_eq!(tasks[0].to_ms, local(now).timestamp_millis());
-    assert_eq!(short_post::details(data, tasks[0].id)?[0].handle, "one");
+    assert_eq!(
+        short_post_service().details(data, tasks[0].id)?[0].handle,
+        "one"
+    );
     let started = Cell::new(false);
     tick_articles_at(data, at(19, 8, 10), |_| {
         started.set(true);
@@ -527,12 +531,12 @@ fn posts_can_start_during_article_work_and_articles_can_start_during_posts() -> 
     })?;
     assert!(started.get());
     // An interrupted first run still anchors the next request at activation.
-    short_post::recover(data)?;
+    short_post_service().recover(data)?;
     assert!(claim_posts(data, || local(at(19, 8, 37)).to_utc())?.is_some());
-    let latest = &short_post::history(data, false)?[0];
+    let latest = &short_post_service().history(data, false)?[0];
     assert_eq!(latest.to_ms, local(at(19, 8, 30)).timestamp_millis());
     assert_eq!(
-        short_post::details(data, latest.id)?[0].from_ms,
+        short_post_service().details(data, latest.id)?[0].from_ms,
         local(start).timestamp_millis()
     );
     Ok(())
@@ -558,14 +562,14 @@ fn failed_post_finalization_cannot_leave_an_old_task_running_after_next_tick() -
         db.execute_batch("DROP TRIGGER fail_finish;")?;
         if minute == 0 {
             assert_eq!(
-                short_post::history(data, true)?[0].status,
+                short_post_service().history(data, true)?[0].status,
                 crate::models::batch::TaskStatus::Interrupted
             );
         }
     }
     let task = claim_posts(data, || local(at(19, 8, 20)).to_utc())?.unwrap();
     run_claim(data, task)?;
-    let rows = short_post::history(data, false)?;
+    let rows = short_post_service().history(data, false)?;
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].status, crate::models::batch::TaskStatus::Success);
     assert!(rows[1..]
@@ -618,12 +622,12 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     );
     run_claim(data, claim)?;
     assert!(server.join().unwrap().closed);
-    let failed = &short_post::history(data, true)?[0];
+    let failed = &short_post_service().history(data, true)?[0];
     assert_eq!((failed.status, failed.added), (TaskStatus::Failed, 1));
-    let author = &short_post::details(data, failed.id)?[0];
+    let author = &short_post_service().details(data, failed.id)?[0];
     assert!(author.has_screenshot);
     assert_eq!(
-        short_post::screenshot(data, failed.id, &author.handle)?,
+        short_post_service().screenshot(data, failed.id, &author.handle)?,
         [0xff, 0xd8, 0xff]
     );
     let db = crate::db::open(data)?;
@@ -635,7 +639,7 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
         )
     };
     assert!(checkpoint()?.is_none());
-    assert_eq!(short_post::list_posts(data)?[0].post.text, "正文");
+    assert_eq!(short_post_service().list_posts(data)?[0].post.text, "正文");
 
     // A retry may hit the same post but must neither overwrite its good payload with missing author text
     // nor advance the success checkpoint when the selected collector warns about coverage.
@@ -649,11 +653,11 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     let claim = claim_posts(data, || second_tick)?.unwrap();
     run_claim(data, claim)?;
     assert!(server.join().unwrap().closed);
-    assert_eq!(short_post::list_posts(data)?[0].post.text, "正文");
+    assert_eq!(short_post_service().list_posts(data)?[0].post.text, "正文");
     assert!(checkpoint()?.is_none());
-    let retry = &short_post::history(data, true)?[0];
+    let retry = &short_post_service().history(data, true)?[0];
     assert_eq!(
-        short_post::details(data, retry.id)?[0].from_ms,
+        short_post_service().details(data, retry.id)?[0].from_ms,
         start.timestamp_millis()
     );
 
@@ -670,11 +674,13 @@ fn scheduled_xbrowser_keeps_the_claimed_settings_and_only_advances_after_full_co
     run_claim(data, claim)?;
     assert!(server.join().unwrap().closed);
     assert_eq!(checkpoint()?, Some(last_tick.timestamp_millis()));
-    let latest = &short_post::history(data, true)?[0];
+    let latest = &short_post_service().history(data, true)?[0];
     assert_eq!(latest.status, TaskStatus::Success);
-    assert!(short_post::details(data, latest.id)?[0].error.is_none());
-    assert!(!short_post::details(data, latest.id)?[0].has_screenshot);
-    let posts = short_post::list_posts(data)?;
+    assert!(short_post_service().details(data, latest.id)?[0]
+        .error
+        .is_none());
+    assert!(!short_post_service().details(data, latest.id)?[0].has_screenshot);
+    let posts = short_post_service().list_posts(data)?;
     assert_eq!(posts.len(), 1);
     let direct = posts[0].post.quote.as_ref().unwrap();
     assert_eq!(direct.id, "201");
@@ -709,7 +715,7 @@ async fn scheduled_xbrowser_passes_the_local_chrome_port_file() -> ImportResult<
     plan.post.collector = PostCollector::XBrowser;
     save_at(data, settings, plan, || now - TimeDelta::minutes(2))?;
     tick_posts(data, Some(&port_file), &archive::Batch::default()).await?;
-    let task = &short_post::history(data, true)?[0];
+    let task = &short_post_service().history(data, true)?[0];
     assert_eq!((task.status, task.added), (TaskStatus::Success, 1));
     assert!(browser.join().unwrap().closed);
     Ok(())
@@ -743,7 +749,7 @@ fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> Imp
     let control = Arc::downgrade(&batch);
     batch.watch(move |event| match event {
         Event::BrowserWaiting { waiting: true } => {
-            control.upgrade().unwrap().control(Control::Pause)
+            article_service().control(&control.upgrade().unwrap(), Control::Pause)
         }
         Event::Paused { .. } => {
             drop(
@@ -753,7 +759,7 @@ fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> Imp
                     .take()
                     .expect("the initial wait must occur"),
             );
-            control.upgrade().unwrap().control(Control::Continue);
+            article_service().control(&control.upgrade().unwrap(), Control::Continue);
         }
         _ => (),
     });
@@ -764,15 +770,15 @@ fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> Imp
             assert_eq!(run.slot, local(at(19, 17, 0)).timestamp_millis());
             run.latest_slot =
                 |data| Ok(claim_articles(data, || local(at(19, 17, 40)))?.map(|next| next.slot));
-            block_on(batch.scheduled(data, None, run))
+            block_on(article_service().scheduled(&batch, data, None, run))
         },
     )?;
     server.join().unwrap();
-    let records = archive::history::list(data)?.records;
+    let records = article_service().history_list(data)?.records;
     let cutoff = local(at(19, 17, 30)).timestamp_millis();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].round.started, cutoff);
-    let attempts = archive::history::details(data, records[0].id)?;
+    let attempts = article_service().details(data, records[0].id)?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].report.as_ref().unwrap().to, cutoff);
     tick_articles_at(data, at(19, 17, 40), |_| {
@@ -820,7 +826,10 @@ async fn waiting_scheduled_browser_posts_claim_one_latest_window_and_keep_its_lo
     let path = dir.path().to_owned();
     batch.watch(move |event| {
         if matches!(event, Event::PostsBrowserWaiting { waiting: true }) {
-            assert!(short_post::history(&path, false).unwrap().is_empty());
+            assert!(short_post_service()
+                .history(&path, false)
+                .unwrap()
+                .is_empty());
             assert_eq!(
                 browser::configuration(&path).unwrap().1.post_through,
                 Some(start)
@@ -848,7 +857,7 @@ async fn waiting_scheduled_browser_posts_claim_one_latest_window_and_keep_its_lo
         "release must not wake the waiter early"
     );
     assert!(server.join().unwrap().closed);
-    let history = short_post::history(data, false)?;
+    let history = short_post_service().history(data, false)?;
     assert_eq!(history.len(), 1);
     let task = &history[0];
     assert_eq!(
@@ -861,7 +870,7 @@ async fn waiting_scheduled_browser_posts_claim_one_latest_window_and_keep_its_lo
         )
     );
     assert_eq!(
-        short_post::details(data, task.id)?[0].from_ms,
+        short_post_service().details(data, task.id)?[0].from_ms,
         start.timestamp_millis()
     );
     assert_eq!(browser::configuration(data)?.1.post_through, Some(latest));
@@ -911,8 +920,11 @@ fn short_post_progress_never_replaces_article_events_or_history() -> ImportResul
             || local(now),
             |run| {
                 block_on(async {
-                    tokio::time::timeout(Duration::from_secs(5), batch.scheduled(data, None, run))
-                        .await?
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        article_service().scheduled(&batch, data, None, run),
+                    )
+                    .await?
                 })
             },
         )?;
@@ -936,7 +948,7 @@ fn short_post_progress_never_replaces_article_events_or_history() -> ImportResul
         Ok(starts)
     };
     assert!(dispatch(at(19, 8, 8))?.is_empty());
-    assert!(archive::history::list(data)?.records.is_empty());
+    assert!(article_service().history_list(data)?.records.is_empty());
 
     let server = std::thread::spawn(move || {
         for _ in 0..2 {
@@ -955,7 +967,7 @@ fn short_post_progress_never_replaces_article_events_or_history() -> ImportResul
         Ok(Event::PostsChanged { error: None })
     ));
     server.join().unwrap();
-    assert_eq!(archive::history::list(data)?.records.len(), 2);
+    assert_eq!(article_service().history_list(data)?.records.len(), 2);
     let (send, replay) = mpsc::channel();
     batch.watch(move |event| send.send(event).unwrap());
     let replay: Vec<_> = replay.try_iter().collect();
@@ -994,15 +1006,15 @@ fn scheduled_batch_size_applies_to_both_collectors_when_busy_slots_coalesce() ->
             Some(local(start).to_utc())
         );
         assert!(claim_posts(data, || at_later_slot)?.is_none());
-        assert!(short_post::history(data, false)?.is_empty());
+        assert!(short_post_service().history(data, false)?.is_empty());
         drop(lease);
 
         let (task, config) = claim_posts(data, || idle)?.unwrap();
         assert_eq!(config.collector, collector);
-        let tasks = short_post::history(data, false)?;
+        let tasks = short_post_service().history(data, false)?;
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].to_ms, at_later_slot.timestamp_millis());
-        let authors = short_post::details(data, tasks[0].id)?;
+        let authors = short_post_service().details(data, tasks[0].id)?;
         assert_eq!(
             authors
                 .iter()
@@ -1033,15 +1045,15 @@ fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> Imp
     let due = local(at(19, 8, 0)).to_utc();
     set_plan(data, plan, start)?;
     let due_ms = due.timestamp_millis();
-    let manual = short_post::prepare_authors(
+    let manual = short_post_service().prepare_authors(
         data,
         short_post::manual_lease(data)?,
         Some(&["one".into()]),
         due_ms..=due_ms + 60_000,
     )?;
     assert!(claim_posts(data, || due)?.is_none());
-    short_post::recover(data)?;
-    let tasks = short_post::history(data, false)?;
+    short_post_service().recover(data)?;
+    let tasks = short_post_service().history(data, false)?;
     assert_eq!(
         (tasks.len(), tasks[0].status, tasks[0].trigger),
         (1, TaskStatus::Running, TaskTrigger::Manual)
@@ -1053,7 +1065,7 @@ fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> Imp
     drop(manual);
     let scheduled = claim_posts(data, || due)?.unwrap();
     assert_eq!(browser::configuration(data)?.1.post_through, Some(due));
-    let tasks = short_post::history(data, false)?;
+    let tasks = short_post_service().history(data, false)?;
     assert_eq!(
         (tasks[0].status, tasks[0].trigger),
         (TaskStatus::Running, TaskTrigger::Scheduled)
@@ -1063,7 +1075,7 @@ fn due_short_post_tick_does_not_recover_manual_task_or_consume_the_slot() -> Imp
         (TaskStatus::Interrupted, TaskTrigger::Manual)
     );
     assert_eq!(
-        short_post::details(data, tasks[0].id)?[0].from_ms,
+        short_post_service().details(data, tasks[0].id)?[0].from_ms,
         local(start).timestamp_millis()
     );
     drop(scheduled);

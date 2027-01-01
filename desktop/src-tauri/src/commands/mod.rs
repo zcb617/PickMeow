@@ -1,11 +1,12 @@
 pub(crate) use social_dto::contracts;
+use social_service::services::short_post::{short_post_service, ShortPostService};
 
 use self::contracts::about::AboutInfo;
 use self::contracts::{
     ApiResponse, ArticleDto, ArticleRow, ArticleVersionDto, BatchAttempt, BatchEvent, BatchHistory,
     BatchMediaProgress, BatchMediaResult, CommandResult, FollowDto, ImportProgress, ImportReport,
     JsInteger, MediaRepairDto, MetricHistory, PostAuthorRecordDto, PostTaskDto, RepairProgressDto,
-    ResyncResultDto, SearchHitDto, ShortPostDto,
+    ReplyListDto, ResyncResultDto, SearchHitDto, ShortPostDto,
 };
 use crate::{
     models::{
@@ -13,10 +14,11 @@ use crate::{
         ImportResult,
     },
     services::{
-        account, archive, browser, collection, harness as agents, schedule, short_post, startup,
-        sync_settings, window, youtube,
+        account, archive, browser, collection, harness as agents, schedule, startup, sync_settings,
+        window, youtube,
     },
 };
+use social_service::services::archive::{article_service, ArticleService};
 use std::{
     cell::Cell,
     path::{Path, PathBuf},
@@ -490,13 +492,13 @@ pub fn control_batch(
     batch: tauri::State<'_, archive::Batch>,
     action: batch::Control,
 ) -> CommandResult<()> {
-    batch.control(action);
+    article_service().control(&batch, action);
     Ok(ApiResponse::success(()))
 }
 
 #[tauri::command]
 pub async fn batch_history<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<BatchHistory> {
-    let history = background(app, archive::history::task_history).await?;
+    let history = background(app, |data| article_service().task_history(data)).await?;
     ApiResponse::from_result(history.try_into().map_err(String::from))
 }
 
@@ -505,7 +507,10 @@ pub async fn short_post_history<R: tauri::Runtime>(
     app: AppHandle<R>,
     latest_only: bool,
 ) -> CommandResult<Vec<PostTaskDto>> {
-    let tasks = background(app, move |data| short_post::history(data, latest_only)).await?;
+    let tasks = background(app, move |data| {
+        short_post_service().history(data, latest_only)
+    })
+    .await?;
     ApiResponse::from_result(
         tasks
             .into_iter()
@@ -519,7 +524,10 @@ pub async fn short_post_details<R: tauri::Runtime>(
     app: AppHandle<R>,
     id: JsInteger,
 ) -> CommandResult<Vec<PostAuthorRecordDto>> {
-    let authors = background(app, move |data| short_post::details(data, id.get())).await?;
+    let authors = background(app, move |data| {
+        short_post_service().details(data, id.get())
+    })
+    .await?;
     ApiResponse::from_result(
         authors
             .into_iter()
@@ -571,7 +579,7 @@ pub async fn batch_details<R: tauri::Runtime>(
     app: AppHandle<R>,
     id: JsInteger,
 ) -> CommandResult<Vec<BatchAttempt>> {
-    let attempts = background(app, move |data| archive::history::details(data, id.get())).await?;
+    let attempts = background(app, move |data| article_service().details(data, id.get())).await?;
     ApiResponse::from_result(
         attempts
             .into_iter()
@@ -587,7 +595,7 @@ pub async fn short_post_screenshot<R: tauri::Runtime>(
     handle: String,
 ) -> Result<Response, String> {
     background(app, move |data| {
-        short_post::screenshot(data, id.get(), &handle)
+        short_post_service().screenshot(data, id.get(), &handle)
     })
     .await
     .map(Response::new)
@@ -602,7 +610,7 @@ pub async fn batch_screenshot<R: tauri::Runtime>(
 ) -> Result<Response, String> {
     let (sequence, index) = (sequence.index()?, index.index()?);
     background(app, move |data| {
-        archive::history::screenshot(data, id.get(), sequence, index)
+        article_service().screenshot(data, id.get(), sequence, index)
     })
     .await
     .map(Response::new)
@@ -623,7 +631,8 @@ pub async fn collect_batch<R: tauri::Runtime>(
             } else {
                 batch::Trigger::Manual
             };
-            tauri::async_runtime::block_on(batch.execute_from(
+            tauri::async_runtime::block_on(article_service().execute_from(
+                &batch,
                 data,
                 port.as_deref(),
                 trigger,
@@ -655,7 +664,7 @@ pub async fn repair_batch_media<R: tauri::Runtime>(
     ApiResponse::from_result(
         archive_job(app, move |data| {
             let invalid = Cell::new(None);
-            let result = tauri::async_runtime::block_on(archive::repair_batch_media(
+            let result = tauri::async_runtime::block_on(article_service().repair_batch_media(
                 data,
                 port.as_deref(),
                 id.get(),
@@ -675,7 +684,7 @@ pub async fn metric_history<R: tauri::Runtime>(
     app: AppHandle<R>,
     id: String,
 ) -> CommandResult<MetricHistory> {
-    let history = background(app, move |data| archive::metrics::history(data, &id)).await?;
+    let history = background(app, move |data| article_service().history(data, &id)).await?;
     ApiResponse::from_result(history.try_into().map_err(String::from))
 }
 
@@ -687,7 +696,7 @@ pub async fn sync_metrics<R: tauri::Runtime>(
     let port = port_file(&app);
     let waiting = archive_waiting(&app);
     let history = archive_job(app, move |data| {
-        tauri::async_runtime::block_on(archive::metrics::sync_one(
+        tauri::async_runtime::block_on(article_service().sync_one(
             data,
             port.as_deref(),
             &id,
@@ -713,7 +722,7 @@ pub async fn repair_media<R: tauri::Runtime>(
     ApiResponse::from_result(
         archive_job(app, move |data| {
             let invalid = Cell::new(None);
-            let result = tauri::async_runtime::block_on(archive::repair_media(
+            let result = tauri::async_runtime::block_on(article_service().repair_media(
                 data,
                 port.as_deref(),
                 &id,
@@ -730,7 +739,7 @@ pub async fn repair_media<R: tauri::Runtime>(
 
 #[tauri::command]
 pub fn stop_author() -> CommandResult<()> {
-    archive::stop_author();
+    article_service().stop_author();
     Ok(ApiResponse::success(()))
 }
 
@@ -792,7 +801,7 @@ pub async fn import_archive<R: tauri::Runtime>(
                 return Ok(None);
             };
             let invalid = Cell::new(None);
-            let report = archive::run(data, &folder.into_path()?, |p| {
+            let report = article_service().run(data, &folder.into_path()?, |p| {
                 send_projected(&progress, p, &invalid);
             })?;
             finish_projected_job(report.try_into().map(Some), invalid)
@@ -804,7 +813,7 @@ pub async fn import_archive<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn list_articles<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<Vec<ArticleRow>> {
     ApiResponse::from_result(
-        background(app, archive::list)
+        background(app, |data| article_service().list(data))
             .await?
             .into_iter()
             .map(|row| ArticleRow::try_from(row).map_err(String::from))
@@ -813,11 +822,23 @@ pub async fn list_articles<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResul
 }
 
 #[tauri::command]
+pub async fn list_x_replies<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: String,
+) -> CommandResult<ReplyListDto> {
+    let list = background(app, move |data| {
+        social_service::services::replies::list(data, &id)
+    })
+    .await?;
+    ApiResponse::from_result(ReplyListDto::try_from(list).map_err(String::from))
+}
+
+#[tauri::command]
 pub async fn list_short_posts<R: tauri::Runtime>(
     app: AppHandle<R>,
 ) -> CommandResult<Vec<ShortPostDto>> {
     ApiResponse::from_result(
-        background(app, short_post::list_posts)
+        background(app, |data| short_post_service().list_posts(data))
             .await?
             .into_iter()
             .map(|post| ShortPostDto::try_from(post).map_err(String::from))
@@ -833,7 +854,7 @@ pub async fn set_short_post_favorite<R: tauri::Runtime>(
 ) -> CommandResult<()> {
     ApiResponse::from_result(
         background(app, move |data| {
-            short_post::set_favorite(data, &id, enabled)
+            short_post_service().set_favorite(data, &id, enabled)
         })
         .await,
     )
@@ -848,7 +869,8 @@ pub async fn get_short_post_media<R: tauri::Runtime>(
     preview: bool,
 ) -> Result<Response, String> {
     let data = app.state::<DataRoot>().0.clone();
-    short_post::read_media(data, id, depth, position, preview)
+    short_post_service()
+        .read_media(data, id, depth, position, preview)
         .await
         .map(Response::new)
         .map_err(|e| e.to_string())
@@ -971,7 +993,7 @@ pub async fn search_articles<R: tauri::Runtime>(
     query: String,
 ) -> CommandResult<Vec<SearchHitDto>> {
     ApiResponse::from_result(
-        background(app, move |data| archive::search(data, &query))
+        background(app, move |data| article_service().search(data, &query))
             .await?
             .into_iter()
             .map(|hit| SearchHitDto::try_from(hit).map_err(String::from))
@@ -986,13 +1008,18 @@ pub async fn set_favorite<R: tauri::Runtime>(
     enabled: bool,
 ) -> CommandResult<()> {
     ApiResponse::from_result(
-        background(app, move |data| archive::set_favorite(data, &id, enabled)).await,
+        background(app, move |data| {
+            article_service().set_favorite(data, &id, enabled)
+        })
+        .await,
     )
 }
 
 #[tauri::command]
 pub async fn open_source<R: tauri::Runtime>(app: AppHandle<R>, id: String) -> CommandResult<()> {
-    ApiResponse::from_result(background(app, move |data| archive::open_source(data, &id)).await)
+    ApiResponse::from_result(
+        background(app, move |data| article_service().open_source(data, &id)).await,
+    )
 }
 
 #[tauri::command]
@@ -1001,7 +1028,7 @@ pub async fn get_article<R: tauri::Runtime>(
     id: String,
 ) -> CommandResult<ArticleDto> {
     ApiResponse::from_result(
-        background(app, move |data| archive::detail(data, &id))
+        background(app, move |data| article_service().detail(data, &id))
             .await?
             .try_into()
             .map_err(String::from),
@@ -1015,7 +1042,7 @@ pub async fn get_cover<R: tauri::Runtime>(
 ) -> Result<Response, String> {
     background(app, move |data| {
         Ok(Response::new(
-            archive::cover(data, &id)?.unwrap_or_default(),
+            article_service().cover(data, &id)?.unwrap_or_default(),
         ))
     })
     .await
@@ -1028,7 +1055,11 @@ pub async fn get_media<R: tauri::Runtime>(
     position: JsInteger,
 ) -> Result<Response, String> {
     background(app, move |data| {
-        Ok(Response::new(archive::media(data, &id, position.get())?))
+        Ok(Response::new(article_service().media(
+            data,
+            &id,
+            position.get(),
+        )?))
     })
     .await
 }
@@ -1039,7 +1070,7 @@ pub async fn article_versions<R: tauri::Runtime>(
     id: String,
 ) -> CommandResult<Vec<ArticleVersionDto>> {
     ApiResponse::from_result(
-        background(app, move |data| archive::versions(data, &id))
+        background(app, move |data| article_service().versions(data, &id))
             .await?
             .into_iter()
             .map(|version| ArticleVersionDto::try_from(version).map_err(String::from))
@@ -1055,7 +1086,7 @@ pub async fn get_article_version<R: tauri::Runtime>(
 ) -> CommandResult<ArticleDto> {
     ApiResponse::from_result(
         background(app, move |data| {
-            archive::version_detail(data, &id, version_id.get())
+            article_service().version_detail(data, &id, version_id.get())
         })
         .await?
         .try_into()
@@ -1071,7 +1102,9 @@ pub async fn get_version_cover<R: tauri::Runtime>(
 ) -> Result<Response, String> {
     background(app, move |data| {
         Ok(Response::new(
-            archive::version_cover(data, &id, version_id.get())?.unwrap_or_default(),
+            article_service()
+                .version_cover(data, &id, version_id.get())?
+                .unwrap_or_default(),
         ))
     })
     .await
@@ -1085,7 +1118,7 @@ pub async fn get_version_media<R: tauri::Runtime>(
     position: JsInteger,
 ) -> Result<Response, String> {
     background(app, move |data| {
-        Ok(Response::new(archive::version_media(
+        Ok(Response::new(article_service().version_media(
             data,
             &id,
             version_id.get(),
@@ -1107,9 +1140,14 @@ pub async fn start_article_video<R: tauri::Runtime>(
     };
     let data = app.state::<DataRoot>().0.clone();
     ApiResponse::from_result(
-        server
-            .playback()
-            .start(data, id, version_id.map(JsInteger::get), position.get())
+        article_service()
+            .start(
+                server.playback(),
+                data,
+                id,
+                version_id.map(JsInteger::get),
+                position.get(),
+            )
             .await
             .map(|playback_id| ArticleVideoPlaybackDto {
                 url: server.url(&playback_id),
@@ -1125,7 +1163,7 @@ pub async fn stop_article_video<R: tauri::Runtime>(
     playback_id: String,
 ) -> CommandResult<()> {
     if let Some(server) = app.try_state::<ArticleVideoServer>() {
-        server.playback().stop(&playback_id);
+        article_service().stop(server.playback(), &playback_id);
     }
     Ok(ApiResponse::success(()))
 }
@@ -1138,7 +1176,8 @@ pub async fn get_article_video_poster<R: tauri::Runtime>(
     position: JsInteger,
 ) -> Result<Response, String> {
     background(app, move |data| {
-        archive::video_poster(data, &id, version_id.map(JsInteger::get), position.get())
+        article_service()
+            .video_poster(data, &id, version_id.map(JsInteger::get), position.get())
             .map(Response::new)
     })
     .await
@@ -1153,7 +1192,7 @@ pub async fn open_article_video<R: tauri::Runtime>(
 ) -> CommandResult<()> {
     ApiResponse::from_result(
         background(app, move |data| {
-            archive::open_video(data, &id, version_id.map(JsInteger::get), position.get())
+            article_service().open_video(data, &id, version_id.map(JsInteger::get), position.get())
         })
         .await,
     )
@@ -1167,7 +1206,12 @@ pub async fn resync_article<R: tauri::Runtime>(
     let port = port_file(&app);
     let waiting = archive_waiting(&app);
     let result = archive_job(app, move |data| {
-        tauri::async_runtime::block_on(archive::resync_article(data, port.as_deref(), &id, waiting))
+        tauri::async_runtime::block_on(article_service().resync_article(
+            data,
+            port.as_deref(),
+            &id,
+            waiting,
+        ))
     })
     .await?;
     ApiResponse::from_result(

@@ -1,38 +1,15 @@
 use crate::{
     models::{
-        short_post::{ArchivedShortPost, PostMedia, PostMediaKind},
+        short_post::{PostMedia, PostMediaKind},
         ImportResult,
     },
     platforms::x::short_post::media,
     repositories::short_post,
 };
 use std::{
-    collections::HashSet,
     future::Future,
     path::{Path, PathBuf},
 };
-
-pub fn list_posts(data: &Path) -> ImportResult<Vec<ArchivedShortPost>> {
-    let mut posts = short_post::list_posts(data).map_err(|_| "无法读取已归档短文")?;
-    for entry in &mut posts {
-        let mut seen = HashSet::new();
-        entry.reposters.retain(|author| {
-            seen.insert(author.handle.trim_start_matches('@').to_ascii_lowercase())
-        });
-    }
-    posts.sort_unstable_by(|a, b| {
-        b.post
-            .published_ms
-            .cmp(&a.post.published_ms)
-            .then_with(|| a.post.id.cmp(&b.post.id))
-    });
-    Ok(posts)
-}
-
-pub fn set_favorite(data: &Path, id: &str, enabled: bool) -> ImportResult<()> {
-    // The repository targets the top-level archive, not any nested quoted post.
-    short_post::set_favorite(data, id, enabled)
-}
 
 enum MediaRead {
     Local(Vec<u8>),
@@ -66,24 +43,6 @@ fn read_media_record(
         }
     }
     Ok(MediaRead::Online(record))
-}
-
-pub async fn read_media(
-    data: PathBuf,
-    id: String,
-    depth: u32,
-    position: u32,
-    preview: bool,
-) -> ImportResult<Vec<u8>> {
-    read_media_with(
-        data,
-        id,
-        depth,
-        position,
-        preview,
-        |record, preview| async move { media::read(&record, preview).await },
-    )
-    .await
 }
 
 pub(super) async fn read_media_with<F>(

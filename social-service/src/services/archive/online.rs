@@ -5,20 +5,18 @@ use crate::{
         ImportResult,
     },
     platforms::x,
-    repositories::archive::{files, history as history_store, screenshots, Library},
+    repositories::archive::{files, Library},
+    screenshots,
     services::{account::require_collectable, browser, sync_settings},
 };
 use std::path::Path;
-mod author;
-mod batch;
-pub mod history;
-pub mod metrics;
-mod repair;
-mod shutdown;
-pub use author::{stop_author, sync_author};
+pub(super) mod author;
+pub(super) mod batch;
+pub(super) mod history;
+pub(super) mod metrics;
+pub(super) mod repair;
+pub(super) mod shutdown;
 pub use batch::Batch;
-pub use repair::{repair_batch_media, repair_media};
-pub use shutdown::shutdown_x_article_jobs;
 use shutdown::ARTICLE_JOBS;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -35,7 +33,7 @@ fn target(data: &Path, input: &str) -> ImportResult<Target> {
 }
 
 #[derive(Default)]
-struct Shots {
+pub(super) struct Shots {
     names: Vec<String>,
     labels: Vec<String>,
 }
@@ -56,39 +54,14 @@ pub(crate) async fn collect(
     port_file: Option<&Path>,
     url: &str,
 ) -> ImportResult<Collected> {
-    collect_with_progress(data, port_file, url, |_| true).await
-}
-
-pub(in crate::services) async fn collect_with_progress(
-    data: &Path,
-    port_file: Option<&Path>,
-    url: &str,
-    waiting: impl Fn(bool) -> bool,
-) -> ImportResult<Collected> {
-    let target = x::parse_target(url)
-        .map(|(id, handle)| format!("@{handle} · {id}"))
-        .unwrap_or_else(|_| "单篇链接".into());
-    let op = history::manual::start("article", target, None)?;
-    let result = collect_one(data, port_file, url, None, &mut Shots::default(), waiting)
+    use super::ArticleService;
+    super::article_service()
+        .collect_with_progress(data, port_file, url, |_| true)
         .await
-        .map(|(item, _)| item);
-    history::manual::finish(data, op, result, |op, item| {
-        op.article = Some(item.id.clone());
-        op.summary = if item.existing {
-            "已在库中"
-        } else {
-            "入库 1 篇"
-        }
-        .into();
-        if !item.missing.is_empty() {
-            op.summary
-                .push_str(&format!("，缺 {} 项媒体", item.missing.len()));
-        }
-    })
 }
 
 // Author jobs pin both the browser and the publication observed in the column.
-async fn collect_one(
+pub(super) async fn collect_one(
     data: &Path,
     port_file: Option<&Path>,
     url: &str,
@@ -181,35 +154,7 @@ async fn collect_one(
     ))
 }
 
-/// Manual article resync. Always re-fetches from the original X post without
-/// short-circuiting existing full articles, allows paused or unfollowed authors
-/// (matching manual metric sync), and appends a new immutable version & archive.
-pub async fn resync_article(
-    data: &Path,
-    port_file: Option<&Path>,
-    id: &str,
-    waiting: impl Fn(bool) -> bool,
-) -> ImportResult<Resynced> {
-    let _lease = history_store::lease(data)?.ok_or("另一客户端正在采集")?;
-    let existing = Library::open(data)?.find(id)?.ok_or("文章不存在")?;
-    let mut op = history::manual::start(
-        "article",
-        format!("{} · {}", existing.handle, existing.id),
-        Some(existing.id.clone()),
-    )?;
-    op.summary = "重新同步".into();
-    let result = resync_one(data, port_file, &existing, waiting).await;
-    history::manual::finish(data, op, result, |op, item| {
-        op.article = Some(item.id.clone());
-        op.summary = if item.missing.is_empty() {
-            "重新同步，新增 1 个版本".into()
-        } else {
-            format!("重新同步，新增 1 个版本，缺 {} 项媒体", item.missing.len())
-        };
-    })
-}
-
-async fn resync_one(
+pub(super) async fn resync_one(
     data: &Path,
     port_file: Option<&Path>,
     existing: &crate::models::archive::Article,

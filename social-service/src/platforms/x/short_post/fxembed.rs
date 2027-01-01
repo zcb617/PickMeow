@@ -1,4 +1,4 @@
-use super::{LinkedPost, ShortPostSource};
+use super::LinkedPost;
 use crate::models::{
     short_post::{
         FetchRequest, FetchResult, FetchScope, PostAuthor, PostMedia, PostMetrics, ReplyTarget,
@@ -9,7 +9,7 @@ use crate::models::{
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use social_common::http::Client;
-use std::{collections::HashSet, future::Future, pin::Pin};
+use std::collections::HashSet;
 use tokio::time::{timeout_at, Duration, Instant};
 use url::Url;
 
@@ -17,12 +17,12 @@ const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 const AUTHOR_TIMEOUT: Duration = Duration::from_secs(210);
 
 #[derive(Clone)]
-pub(crate) struct FxEmbedSource {
+pub(crate) struct FxEmbedClient {
     client: Client,
     base: Url,
 }
 
-impl FxEmbedSource {
+impl FxEmbedClient {
     pub(crate) fn new() -> Self {
         Self {
             client: Client::default(),
@@ -36,18 +36,6 @@ impl FxEmbedSource {
             base: Url::parse(&format!("http://127.0.0.1:{port}/")).expect("有效回环地址"),
             ..Self::new()
         }
-    }
-
-    pub(crate) async fn lookup(&self, handle: &str, id: &str) -> ImportResult<LinkedPost> {
-        let url = self.base.join(&format!("2/status/{id}"))?;
-        let body = tokio::time::timeout(
-            PAGE_TIMEOUT,
-            self.client.get(url.as_str(), "social-workspace/0.1"),
-        )
-        .await
-        .map_err(|_| "识别 X 原帖超时")?
-        .map_err(|_| "无法读取 X 原帖，未能识别长文或短文")?;
-        linked_post(&body, handle, id)
     }
 
     async fn page(
@@ -78,86 +66,105 @@ impl FxEmbedSource {
         .map_err(|_| "短文请求超时")??;
         Ok(serde_json::from_str(&body)?)
     }
+}
 
-    async fn collect(&self, request: FetchRequest) -> ImportResult<FetchResult> {
-        let deadline = Instant::now() + AUTHOR_TIMEOUT;
-        let mut posts = Vec::new();
-        let mut seen = HashSet::new();
-        let mut cursor = None;
-        let mut cursors = HashSet::new();
-        let mut row_error = None;
-        if request.scope == FetchScope::Count(0) {
-            return Ok(FetchResult {
-                posts,
-                warning: None,
-            });
-        }
-        loop {
-            let page = match self
-                .page(&request.handle, cursor.as_deref(), deadline)
-                .await
-            {
-                Ok(page) => page,
-                Err(error) if !posts.is_empty() => {
-                    return Ok(FetchResult {
-                        posts,
-                        warning: Some(fetch_warning(row_error, &error.to_string())),
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            for raw in page.results {
-                let post = match list_post(&raw, &request.handle) {
-                    Ok(Some(post)) => post,
-                    Ok(None) => continue,
-                    Err(error) => {
-                        row_error.get_or_insert(error);
-                        continue;
-                    }
-                };
-                let in_scope = match request.scope {
-                    FetchScope::TimeRange { from_ms, to_ms } => {
-                        (from_ms..=to_ms).contains(&post.published_ms)
-                    }
-                    FetchScope::Count(_) => true,
-                };
-                if in_scope && seen.insert(post.id.clone()) {
-                    posts.push(post);
-                    if let FetchScope::Count(count) = request.scope {
-                        if posts.len() >= count {
-                            return Ok(FetchResult {
-                                posts,
-                                warning: row_error.map(str::to_owned),
-                            });
-                        }
-                    }
-                }
-            }
-            cursor = page
-                .cursor
-                .and_then(|value| value.bottom)
-                .filter(|value| !value.is_empty());
-            let Some(next) = &cursor else {
-                if let (true, Some(error)) = (posts.is_empty(), row_error) {
-                    return Err(error.into());
-                }
+pub(crate) async fn lookup(
+    http: &FxEmbedClient,
+    handle: &str,
+    id: &str,
+) -> ImportResult<LinkedPost> {
+    let url = http.base.join(&format!("2/status/{id}"))?;
+    let body = tokio::time::timeout(
+        PAGE_TIMEOUT,
+        http.client.get(url.as_str(), "social-workspace/0.1"),
+    )
+    .await
+    .map_err(|_| "识别 X 原帖超时")?
+    .map_err(|_| "无法读取 X 原帖，未能识别长文或短文")?;
+    linked_post(&body, handle, id)
+}
+
+pub(crate) async fn collect(
+    http: &FxEmbedClient,
+    request: FetchRequest,
+) -> ImportResult<FetchResult> {
+    let deadline = Instant::now() + AUTHOR_TIMEOUT;
+    let mut posts = Vec::new();
+    let mut seen = HashSet::new();
+    let mut cursor = None;
+    let mut cursors = HashSet::new();
+    let mut row_error = None;
+    if request.scope == FetchScope::Count(0) {
+        return Ok(FetchResult {
+            posts,
+            warning: None,
+        });
+    }
+    loop {
+        let page = match http
+            .page(&request.handle, cursor.as_deref(), deadline)
+            .await
+        {
+            Ok(page) => page,
+            Err(error) if !posts.is_empty() => {
                 return Ok(FetchResult {
                     posts,
-                    warning: row_error.map(str::to_owned),
+                    warning: Some(fetch_warning(row_error, &error.to_string())),
                 });
-            };
-            // Repeating a page must not block the remaining authors or advance this one.
-            if !cursors.insert(next.clone()) {
-                let message = "短文分页位置重复，未取完本轮数据";
-                return if posts.is_empty() {
-                    Err(message.into())
-                } else {
-                    Ok(FetchResult {
-                        posts,
-                        warning: Some(fetch_warning(row_error, message)),
-                    })
-                };
             }
+            Err(error) => return Err(error),
+        };
+        for raw in page.results {
+            let post = match list_post(&raw, &request.handle) {
+                Ok(Some(post)) => post,
+                Ok(None) => continue,
+                Err(error) => {
+                    row_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            let in_scope = match request.scope {
+                FetchScope::TimeRange { from_ms, to_ms } => {
+                    (from_ms..=to_ms).contains(&post.published_ms)
+                }
+                FetchScope::Count(_) => true,
+            };
+            if in_scope && seen.insert(post.id.clone()) {
+                posts.push(post);
+                if let FetchScope::Count(count) = request.scope {
+                    if posts.len() >= count {
+                        return Ok(FetchResult {
+                            posts,
+                            warning: row_error.map(str::to_owned),
+                        });
+                    }
+                }
+            }
+        }
+        cursor = page
+            .cursor
+            .and_then(|value| value.bottom)
+            .filter(|value| !value.is_empty());
+        let Some(next) = &cursor else {
+            if let (true, Some(error)) = (posts.is_empty(), row_error) {
+                return Err(error.into());
+            }
+            return Ok(FetchResult {
+                posts,
+                warning: row_error.map(str::to_owned),
+            });
+        };
+        // Repeating a page must not block the remaining authors or advance this one.
+        if !cursors.insert(next.clone()) {
+            let message = "短文分页位置重复，未取完本轮数据";
+            return if posts.is_empty() {
+                Err(message.into())
+            } else {
+                Ok(FetchResult {
+                    posts,
+                    warning: Some(fetch_warning(row_error, message)),
+                })
+            };
         }
     }
 }
@@ -177,15 +184,6 @@ fn fetch_warning(row_error: Option<&str>, error: &str) -> String {
     match row_error {
         Some(row) => format!("{row}；{error}"),
         None => error.to_owned(),
-    }
-}
-
-impl ShortPostSource for FxEmbedSource {
-    fn fetch(
-        &self,
-        request: FetchRequest,
-    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>> {
-        Box::pin(self.collect(request))
     }
 }
 

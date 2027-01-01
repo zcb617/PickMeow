@@ -28,4 +28,4 @@ pub use media::{BatchMediaProgress, BatchMediaResult, MediaRepairDto, RepairProg
 pub use metrics::MetricHistory;
 pub use response::{ApiResponse, CommandResult};
 pub use safe_integer::JsInteger;
-pub use short_post::{PostAuthorRecordDto, PostTaskDto, ShortPostDto};
+pub use short_post::{PostAuthorRecordDto, PostTaskDto, ReplyListDto, ShortPostDto};

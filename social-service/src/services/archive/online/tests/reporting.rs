@@ -37,8 +37,8 @@ fn article_failure_does_not_block_next_post_or_advance_sync() -> ImportResult<()
     });
     block_on(Batch::default().run(data, None, Trigger::Manual, |_| true))?;
     server.join().unwrap();
-    let tasks = history::list(data)?;
-    let attempts = history::details(data, tasks.records[0].id)?;
+    let tasks = article_service().history_list(data)?;
+    let attempts = article_service().details(data, tasks.records[0].id)?;
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].outcome, Outcome::Retry);
     assert_eq!(attempts[1].outcome, Outcome::Failed);
@@ -56,7 +56,7 @@ fn article_failure_does_not_block_next_post_or_advance_sync() -> ImportResult<()
         assert_eq!(r.items[0].reason, "原帖已删除");
         assert!(r.incomplete.as_ref().unwrap().contains("456"));
     }
-    assert_eq!(list(data)?.len(), 1);
+    assert_eq!(article_service().list(data)?.len(), 1);
     let through: Option<i64> =
         db::open(data)?.query_row("SELECT through_ms FROM account_sync", [], |r| r.get(0))?;
     assert_eq!(through, None);
@@ -85,18 +85,24 @@ fn manual_roster_uses_the_requested_range_again_on_batch_retry() -> ImportResult
     });
     let batch = Batch::default();
     let to = published_ms + 600_000;
-    block_on(batch.execute_manual(data, None, None, (published_ms + 1_000)..=to))?;
-    block_on(batch.execute_manual(data, None, None, published_ms..=to))?;
+    block_on(article_service().execute_manual(
+        &batch,
+        data,
+        None,
+        None,
+        (published_ms + 1_000)..=to,
+    ))?;
+    block_on(article_service().execute_manual(&batch, data, None, None, published_ms..=to))?;
     server.join().unwrap();
-    let records = history::list(data)?.records;
+    let records = article_service().history_list(data)?.records;
     assert_eq!(records.len(), 2);
     for record in &records {
         assert!(!record.round.specified);
         assert_eq!(record.round.handles, ["example_user"]);
     }
-    let attempts = history::details(data, records[1].id)?;
+    let attempts = article_service().details(data, records[1].id)?;
     assert_eq!(attempts[0].report.as_ref().unwrap().found, 0);
-    let attempts = history::details(data, records[0].id)?;
+    let attempts = article_service().details(data, records[0].id)?;
     assert_eq!(attempts.len(), 2);
     assert!(attempts[1].retry);
     for attempt in attempts {
@@ -181,8 +187,8 @@ fn column_captures_first_bad_entry_before_scroll_and_terminal_error_once() -> Im
     });
     block_on(Batch::default().run(data, None, Trigger::Manual, |_| true))?;
     server.join().unwrap();
-    let tasks = history::list(data)?;
-    let attempts = history::details(data, tasks.records[0].id)?;
+    let tasks = article_service().history_list(data)?;
+    let attempts = article_service().details(data, tasks.records[0].id)?;
     assert_eq!(attempts.len(), 2);
     assert_eq!(attempts[0].image_labels, ["专栏返回异常数据时"]);
     assert_eq!(

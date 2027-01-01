@@ -59,6 +59,7 @@ export const commands = {
 	importArchive: (progress: Channel<ImportProgress>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ImportReport | null>>("import_archive", { progress }, options),
 	listArticles: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ArticleRow_Serialize[]>>("list_articles", undefined, options),
 	listShortPosts: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ShortPostDto_Serialize[]>>("list_short_posts", undefined, options),
+	listXReplies: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ReplyListDto_Serialize>>("list_x_replies", { id }, options),
 	setShortPostFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_short_post_favorite", { id, enabled }, options),
 	getShortPostMedia: (id: string, depth: number, position: number, preview: boolean, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_short_post_media", { id, depth, position, preview }, options),
 	listYoutubeVideos: (query: YoutubeVideoQuery_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeVideoDto_Serialize[]>>("list_youtube_videos", { query }, options),
@@ -874,6 +875,38 @@ export type ReleaseNotes = {
 };
 
 export type RepairProgressDto = { phase: "connecting" } | { phase: "verifying" } | { phase: "downloading"; done: JsInteger; total: JsInteger; failed: JsInteger; item: string } | { phase: "saving"; downloaded: JsInteger; total: JsInteger };
+
+export type ReplyDto = ReplyDto_Serialize | ReplyDto_Deserialize;
+
+export type ReplyDto_Deserialize = {
+	id: string,
+	name: string,
+	handle: string,
+	text: string,
+	publishedMs: JsInteger,
+	replyingTo?: string | null,
+};
+
+export type ReplyDto_Serialize = {
+	id: string,
+	name: string,
+	handle: string,
+	text: string,
+	publishedMs: JsInteger,
+	replyingTo: string | null,
+};
+
+export type ReplyListDto = ReplyListDto_Serialize | ReplyListDto_Deserialize;
+
+export type ReplyListDto_Deserialize = {
+	success?: boolean | null,
+	posts: ReplyDto_Deserialize[],
+};
+
+export type ReplyListDto_Serialize = {
+	success: boolean | null,
+	posts: ReplyDto_Serialize[],
+};
 
 export type ResyncResultDto = ResyncResultDto_Serialize | ResyncResultDto_Deserialize;
 

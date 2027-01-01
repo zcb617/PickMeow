@@ -3,6 +3,8 @@ pub mod api_config;
 pub mod archive;
 pub mod browser;
 pub mod harness;
+pub mod replies;
+pub mod screenshots;
 pub mod short_post;
 pub mod sync_settings;
 pub mod updates;

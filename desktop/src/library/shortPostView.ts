@@ -4,7 +4,7 @@ export type LibraryRow = Row | ReturnType<typeof shortPostRow>
 
 export const displayHandle = (handle: string) => (handle.startsWith('@') ? handle : `@${handle}`)
 
-function displayDate(ms: number) {
+export function displayDate(ms: number) {
   const offset = new Date(ms).getTimezoneOffset() * 60_000
   const local = new Date(ms - offset)
   return Number.isNaN(local.getTime()) ? null : local.toISOString().slice(0, -1)

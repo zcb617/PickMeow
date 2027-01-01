@@ -1,10 +1,8 @@
-use super::{db, list, mock_browser, serve_tab, Batch, ImportResult};
+use super::{article_service, ArticleService};
+use super::{db, mock_browser, serve_tab, Batch, ImportResult};
 use crate::{
     models::batch::{Outcome, Trigger},
-    services::{
-        account,
-        archive::{history, repair_batch_media, repair_media},
-    },
+    services::account,
 };
 use serde_json::json;
 use tauri::async_runtime::block_on;
@@ -49,14 +47,14 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     });
     let batch = Batch::default();
     block_on(batch.execute(data, None, Trigger::Manual))?;
-    let before = history::list(data)?;
+    let before = article_service().history_list(data)?;
     let run = &before.records[0];
     let id = run.id;
     assert_eq!(run.round.outcomes["example"], Outcome::Complete);
     let check_counts = |articles, items| -> ImportResult<()> {
-        let media = &history::list(data)?.records[0].media;
+        let media = &article_service().history_list(data)?.records[0].media;
         assert_eq!((media.articles, media.remaining), (articles, items));
-        let details = history::details(data, id)?;
+        let details = article_service().details(data, id)?;
         let report = details[0].report.as_ref().unwrap();
         assert_eq!(report.items.len(), 2);
         assert!(report
@@ -72,7 +70,7 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     };
     check_counts(2, 4)?;
     let mut events = vec![];
-    let result = block_on(repair_batch_media(
+    let result = block_on(article_service().repair_batch_media(
         data,
         None,
         id,
@@ -82,8 +80,8 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     assert_eq!((result.planned, result.saved), (4, 3));
     assert_eq!(events.last().unwrap().index, 2);
     assert_eq!(events.last().unwrap().saved, 2);
-    history::recover(data)?;
-    let after = history::list(data)?;
+    article_service().recover(data)?;
+    let after = article_service().history_list(data)?;
     let record = &after.records[0];
     assert_eq!(record.round.outcomes["example"], Outcome::Complete);
     assert_eq!(
@@ -95,10 +93,17 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
         (Some(4), 3, 1)
     );
     check_counts(1, 1)?;
-    assert_eq!(list(data)?.iter().filter(|row| row.missing > 0).count(), 1);
-    let result = block_on(repair_batch_media(data, None, id, |_| {}, |_| true))?;
+    assert_eq!(
+        article_service()
+            .list(data)?
+            .iter()
+            .filter(|row| row.missing > 0)
+            .count(),
+        1
+    );
+    let result = block_on(article_service().repair_batch_media(data, None, id, |_| {}, |_| true))?;
     assert_eq!((result.planned, result.saved), (1, 1));
-    let ops = history::list(data)?.operations;
+    let ops = article_service().history_list(data)?.operations;
     assert_eq!(ops.len(), 2);
     assert!(ops.iter().all(|op| op.kind == "media"));
     assert!(ops
@@ -108,7 +113,7 @@ fn repair_four_media_in_two_articles_then_finish_one_gap_after_restart() -> Impo
     server.join().unwrap();
     check_counts(0, 0)?;
     assert_eq!(
-        block_on(repair_batch_media(
+        block_on(article_service().repair_batch_media(
             data,
             None,
             id,
@@ -137,7 +142,8 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
     })?;
     // Remove post-V4 schema changes, retaining the synthetic article and snapshot.
     db.execute_batch(
-        "DROP TABLE youtube_channel_profiles;
+        "DROP TABLE x_replies; DROP TABLE x_reply_scans;
+        DROP TABLE youtube_channel_profiles;
         DROP TABLE youtube_attempts;
         DROP TABLE youtube_tasks;
         DROP TABLE youtube_metrics;
@@ -179,12 +185,12 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
         )?;
     }
     drop(db);
-    history::recover(data)?;
-    history::recover(data)?;
-    let before = history::list(data)?;
+    article_service().recover(data)?;
+    article_service().recover(data)?;
+    let before = article_service().history_list(data)?;
     assert!(before.records[0].media.unverified);
     assert_eq!(
-        history::details(data, 2)?[0]
+        article_service().details(data, 2)?[0]
             .report
             .as_ref()
             .unwrap()
@@ -196,19 +202,24 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
     let listener = mock_browser(data)?;
     let server =
         std::thread::spawn(move || serve_tab(&listener, super::URL, super::repair_media::page()));
-    block_on(repair_media(data, None, super::ID, |_| {}, |_| true))?;
+    block_on(article_service().repair_media(data, None, super::ID, |_| {}, |_| true))?;
     server.join().unwrap();
     assert_eq!(
-        history::details(data, 1)?[0]
+        article_service().details(data, 1)?[0]
             .report
             .as_ref()
             .unwrap()
             .partial,
         0
     );
-    assert_eq!(history::list(data)?.records[1].media.remaining, 0);
     assert_eq!(
-        history::details(data, 2)?[0]
+        article_service().history_list(data)?.records[1]
+            .media
+            .remaining,
+        0
+    );
+    assert_eq!(
+        article_service().details(data, 2)?[0]
             .report
             .as_ref()
             .unwrap()

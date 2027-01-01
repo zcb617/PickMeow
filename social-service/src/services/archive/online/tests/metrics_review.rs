@@ -1,4 +1,5 @@
-use super::{db, history, metrics, mock_browser, serve_tab, Batch, ImportResult};
+use super::{article_service, ArticleService};
+use super::{db, metrics, mock_browser, serve_tab, Batch, ImportResult};
 use crate::{
     models::batch::{Control, Event, Outcome},
     services::account,
@@ -60,12 +61,17 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
         if let Event::Paused { reason } = event {
             assert_eq!(reason, "登录失效");
             assert!(!seen.swap(true, Ordering::SeqCst));
-            weak.upgrade().unwrap().control(Control::Continue);
+            article_service().control(&weak.upgrade().unwrap(), Control::Continue);
         }
     });
-    block_on(batch.scheduled(data, None, super::scheduled_articles(data, slot)?))?;
+    block_on(article_service().scheduled(
+        &batch,
+        data,
+        None,
+        super::scheduled_articles(data, slot)?,
+    ))?;
     assert!(paused.load(Ordering::SeqCst));
-    let records = history::list(data)?.records;
+    let records = article_service().history_list(data)?.records;
     let record = &records[0];
     assert_eq!(record.round.outcomes["example"], Outcome::Complete);
     assert!(record.unresolved.is_empty());
@@ -83,8 +89,8 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
         )?,
         2
     );
-    assert_eq!(metrics::history(data, "100")?.rows.len(), 1);
-    assert!(metrics::history(data, "101")?.rows.is_empty());
+    assert_eq!(article_service().history(data, "100")?.rows.len(), 1);
+    assert!(article_service().history(data, "101")?.rows.is_empty());
     let next = metrics::queue(data, &record.round.handles, record.round.started, slot)?;
     assert_eq!(
         next.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
@@ -102,12 +108,23 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
     }
     account::set_collection_enabled(data, author, false)?;
     let settings = crate::services::browser::load(data)?;
-    let err = block_on(metrics::observe(data, None, &settings, &next[0]))
-        .err()
-        .unwrap();
+    let err = block_on(metrics::observe(
+        &mut Default::default(),
+        data,
+        None,
+        &settings,
+        &next[0],
+    ))
+    .err()
+    .unwrap();
     assert_eq!(err.to_string(), "该作者已暂停采集");
-    let old = block_on(metrics::sync_one(data, None, "103", |_| true))?;
+    let old = block_on(article_service().sync_one(data, None, "103", |_| true))?;
     assert_eq!(old.rows[0].values[3].as_deref(), Some("4"));
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM x_reply_scans", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
     server.join().unwrap();
     assert_eq!(
         db.query_row(
@@ -121,8 +138,8 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
         "UPDATE articles SET source_url='https://x.com/example/status/104' WHERE article_id='103'",
         [],
     )?;
-    assert!(block_on(metrics::sync_one(data, None, "103", |_| true)).is_err());
-    let ops = history::list(data)?.operations;
+    assert!(block_on(article_service().sync_one(data, None, "103", |_| true)).is_err());
+    let ops = article_service().history_list(data)?.operations;
     assert_eq!(ops.len(), 2);
     assert!(ops
         .iter()
@@ -131,7 +148,7 @@ fn scheduled_first_capture_failure_pause_and_manual_update() -> ImportResult<()>
     assert!(ops
         .iter()
         .any(|op| op.outcome == "failed" && op.message.is_some()));
-    assert_eq!(metrics::history(data, "103")?.rows.len(), 1);
+    assert_eq!(article_service().history(data, "103")?.rows.len(), 1);
     Ok(())
 }
 
@@ -140,7 +157,7 @@ fn review_log_failure_rolls_back_observation() -> ImportResult<()> {
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     super::run_with_cdp(data, false)?;
-    let before = metrics::history(data, super::ID)?;
+    let before = article_service().history(data, super::ID)?;
     db::open(data)?.execute_batch("CREATE TRIGGER reject_review BEFORE INSERT ON metric_reviews BEGIN SELECT RAISE(ABORT, '写入失败'); END;")?;
     let listener = mock_browser(data)?;
     let server = std::thread::spawn(move || {
@@ -150,10 +167,10 @@ fn review_log_failure_rolls_back_observation() -> ImportResult<()> {
             json!({"url":super::URL,"metrics":{"点赞":1}}),
         )
     });
-    let result = block_on(metrics::sync_one(data, None, super::ID, |_| true));
+    let result = block_on(article_service().sync_one(data, None, super::ID, |_| true));
     server.join().unwrap();
     assert!(result.err().unwrap().to_string().contains("写入失败"));
-    let after = metrics::history(data, super::ID)?;
+    let after = article_service().history(data, super::ID)?;
     assert_eq!(before.rows.len(), after.rows.len());
     assert_eq!(before.latest, after.latest);
     Ok(())

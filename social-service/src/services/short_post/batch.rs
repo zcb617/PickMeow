@@ -1,23 +1,26 @@
 mod media;
 
-use super::{create, ShortPostService};
+use super::short_post_service_impl::ShortPostServiceImpl;
+#[cfg(any(test, feature = "test-support"))]
+use super::{short_post_service, ShortPostService};
+use crate::platforms::x::short_post::xbrowser::BatchWindow;
 use crate::{
     models::{
         batch::TaskStatus,
-        short_post::{AuthorRecord, FetchScope, PostMedia, ShortPost, Task},
+        short_post::{FetchScope, PostMedia, ShortPost},
         ImportResult,
     },
     repositories::short_post as store,
     services::account,
 };
 use chrono::Utc;
-use std::{future::Future, num::NonZeroU32, ops::RangeInclusive, path::Path};
+use std::{future::Future, path::Path};
 
-pub(crate) struct Lease {
+pub struct Lease {
     _guard: store::Lease,
 }
 
-pub(crate) fn try_lease(data: &Path) -> ImportResult<Option<Lease>> {
+pub fn try_lease(data: &Path) -> ImportResult<Option<Lease>> {
     Ok(store::lease(data)?.map(|guard| Lease { _guard: guard }))
 }
 
@@ -28,10 +31,10 @@ impl Lease {
 }
 
 pub struct Prepared {
-    id: i64,
+    pub(super) id: i64,
     to_ms: i64,
     targets: Vec<store::Target>,
-    post: Option<Box<ShortPost>>,
+    pub(super) post: Option<Box<ShortPost>>,
     lease: Lease,
 }
 
@@ -49,7 +52,7 @@ pub fn prepare(data: &Path, from_ms: i64, to_ms: i64) -> ImportResult<Option<Pre
         return Ok(None);
     };
     lease.recover(data)?;
-    prepare_scheduled(
+    short_post_service().prepare_scheduled(
         data,
         lease,
         from_ms,
@@ -60,40 +63,16 @@ pub fn prepare(data: &Path, from_ms: i64, to_ms: i64) -> ImportResult<Option<Pre
     )
 }
 
-pub(crate) fn prepare_scheduled(
-    data: &Path,
-    lease: Lease,
-    from_ms: i64,
-    to_ms: i64,
-    batch_size: NonZeroU32,
-) -> ImportResult<Option<Prepared>> {
-    if from_ms > to_ms {
-        return Err("短文定时采集的起始时间晚于结束时间".into());
-    }
-    let account_ids: Vec<_> = account::collectable_accounts(data)?
-        .map(|author| author.id)
-        .collect();
-    prepare_task(
-        data,
-        lease,
-        from_ms,
-        to_ms,
-        store::TaskSource::Scheduled {
-            account_ids: &account_ids,
-            batch_size,
-        },
-    )
-}
-
-fn prepare_task(
+pub(super) fn prepare_task(
     data: &Path,
     lease: Lease,
     from_ms: i64,
     to_ms: i64,
     source: store::TaskSource<'_>,
 ) -> ImportResult<Option<Prepared>> {
+    let started = now_ms();
     Ok(
-        store::prepare(data, from_ms, to_ms, now_ms(), source)?.map(|(id, targets)| Prepared {
+        store::prepare(data, from_ms, to_ms, started, source)?.map(|(id, targets)| Prepared {
             id,
             to_ms,
             targets,
@@ -109,79 +88,11 @@ pub(in crate::services) fn manual_lease(data: &Path) -> ImportResult<Lease> {
     Ok(lease)
 }
 
-pub(in crate::services) fn prepare_authors(
-    data: &Path,
-    lease: Lease,
-    specified: Option<&[String]>,
-    window: RangeInclusive<i64>,
-) -> ImportResult<Prepared> {
-    let handles = match specified {
-        Some(handles) => account::require_collectable_handles(data, handles)?,
-        None => account::accounts(data)?
-            .into_iter()
-            .map(|account| account.handle)
-            .collect(),
-    };
-    if handles.is_empty() {
-        return Err("请先在关注管理中启用 X 作者采集".into());
-    }
-    let (from_ms, to_ms) = window.into_inner();
-    prepare_task(
-        data,
-        lease,
-        from_ms,
-        to_ms,
-        store::TaskSource::ManualAuthors(&handles),
-    )?
-    .ok_or_else(|| "无法创建手动短文任务".into())
-}
-
-pub(in crate::services) async fn archive_link(
-    data: &Path,
-    handle: &str,
-    post: Box<ShortPost>,
-    changed: impl Fn(),
-) -> ImportResult<(bool, Option<String>)> {
-    let lease = manual_lease(data)?;
-    let handle = account::require_collectable(data, handle)?.profile.handle;
-    let to_ms = post.published_ms;
-    let mut task = prepare_task(
-        data,
-        lease,
-        to_ms,
-        to_ms,
-        store::TaskSource::ManualLink {
-            handle: &handle,
-            post_id: &post.id,
-        },
-    )?
-    .ok_or("无法创建短文链接任务")?;
-    task.post = Some(post);
-    let id = task.id;
-    let status = execute(data, task, changed).await?;
-    let outcome = details(data, id)?.pop().ok_or("未找到短文链接任务结果")?;
-    if status != TaskStatus::Success {
-        return Err(outcome
-            .error
-            .unwrap_or_else(|| "短文入库失败".into())
-            .into());
-    }
-    Ok((outcome.added == 0, outcome.error))
-}
-
 /// Run outside the schedule lock while keeping the task lease through finalization.
-pub async fn execute(
+pub(super) async fn execute(
     data: &Path,
     prepared: Prepared,
-    changed: impl Fn(),
-) -> ImportResult<TaskStatus> {
-    execute_with_source(data, prepared, &create(data.to_path_buf()), changed).await
-}
-
-pub(in crate::services) async fn execute_with_source(
-    data: &Path,
-    prepared: Prepared,
-    service: &ShortPostService,
+    service: &ShortPostServiceImpl,
     changed: impl Fn(),
 ) -> ImportResult<TaskStatus> {
     changed();
@@ -202,7 +113,7 @@ pub(in crate::services) async fn execute_with_source(
 async fn execute_with<F>(
     data: &Path,
     mut prepared: Prepared,
-    service: &ShortPostService,
+    service: &ShortPostServiceImpl,
     download: impl Fn(PostMedia, bool) -> F,
     changed: impl Fn(),
 ) -> ImportResult<TaskStatus>
@@ -210,7 +121,11 @@ where
     F: Future<Output = ImportResult<Vec<u8>>>,
 {
     let id = prepared.id;
-    let result = match collect_authors(data, &mut prepared, service, download, changed).await {
+    let mut window = BatchWindow::default();
+    let collected =
+        collect_authors(data, &mut prepared, service, download, changed, &mut window).await;
+    window.close().await;
+    let result = match collected {
         Ok(status) => store::finish(data, id, status, now_ms(), None).map(|_| status),
         Err(error) => {
             match store::finish(
@@ -235,9 +150,10 @@ where
 async fn collect_authors<F>(
     data: &Path,
     prepared: &mut Prepared,
-    service: &ShortPostService,
+    service: &ShortPostServiceImpl,
     download: impl Fn(PostMedia, bool) -> F,
     changed: impl Fn(),
+    window: &mut BatchWindow,
 ) -> ImportResult<TaskStatus>
 where
     F: Future<Output = ImportResult<Vec<u8>>>,
@@ -263,7 +179,13 @@ where
             (vec![], None)
         } else {
             match service
-                .collect_for_task(&handle, FetchScope::TimeRange { from_ms, to_ms }, Some(id))
+                .collect_for_task(
+                    data,
+                    &handle,
+                    FetchScope::TimeRange { from_ms, to_ms },
+                    Some(id),
+                    Some(window),
+                )
                 .await
             {
                 Ok(result) => (result.posts, result.warning),
@@ -284,8 +206,10 @@ where
             detail_error: detail_error.as_deref(),
         };
         match store::finish_author(data, id, account_id, observed_ms, outcome) {
-            Ok(()) if fetch_error.is_none() => success = true,
-            Ok(()) => failed = true,
+            Ok(()) => {
+                success |= fetch_error.is_none();
+                failed |= fetch_error.is_some();
+            }
             Err(error) => {
                 // The result transaction and its new media rolled back. Record the write failure separately.
                 let message = format!("短文入库失败：{error}");
@@ -307,26 +231,6 @@ where
         (true, true) => TaskStatus::Partial,
         (false, true) => TaskStatus::Failed,
     })
-}
-
-/// Only between runs: startup or before claiming the next due window.
-pub fn recover(data: &Path) -> ImportResult<()> {
-    if let Some(lease) = try_lease(data)? {
-        lease.recover(data)?;
-    }
-    Ok(())
-}
-
-pub fn history(data: &Path, latest_only: bool) -> ImportResult<Vec<Task>> {
-    store::history(data, latest_only)
-}
-
-pub use crate::services::archive::history::post_screenshot as screenshot;
-
-pub fn details(data: &Path, id: i64) -> ImportResult<Vec<AuthorRecord>> {
-    let mut rows = store::details(data, id)?;
-    crate::services::archive::history::mark_post_screenshots(data, id, &mut rows);
-    Ok(rows)
 }
 
 fn now_ms() -> i64 {

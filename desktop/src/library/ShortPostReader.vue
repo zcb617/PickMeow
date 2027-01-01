@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import XReplies from './XReplies.vue';
 import { computed } from 'vue';
 import type { ShortPost } from '../api/library';
 import FavoriteButton from './FavoriteButton.vue';
@@ -52,6 +53,7 @@ const contents = computed(() => [props.post.content, ...props.post.quotes]);
           :preview="false"
         />
       </template>
+      <XReplies :id="post.id" />
     </div>
   </article>
   <section v-else class="short-reader" aria-label="推文预览">
@@ -92,6 +94,7 @@ const contents = computed(() => [props.post.content, ...props.post.quotes]);
           :preview="false"
         />
       </article>
+      <XReplies :id="post.id" />
     </div>
   </section>
 </template>

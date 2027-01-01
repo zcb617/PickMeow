@@ -247,6 +247,15 @@ impl Tab {
         }
     }
 
+    /// Continue reading an existing page in request order after best-effort media capture.
+    pub fn require_responses(&mut self) -> ImportResult<()> {
+        self.network
+            .as_mut()
+            .ok_or("未能启用浏览器响应监听")?
+            .required = true;
+        Ok(())
+    }
+
     pub fn responses_pending(&self) -> bool {
         self.network
             .as_ref()
@@ -254,18 +263,21 @@ impl Tab {
     }
 
     pub async fn navigate(&mut self, url: &str) -> ImportResult<()> {
-        let attached = self
-            .call(
-                "Target.attachToTarget",
-                json!({"targetId":self.target,"flatten":true}),
-            )
-            .await?;
-        self.session = Some(
-            attached["sessionId"]
-                .as_str()
-                .ok_or("无法连接采集标签页")?
-                .to_owned(),
-        );
+        self.world = None;
+        if self.session.is_none() {
+            let attached = self
+                .call(
+                    "Target.attachToTarget",
+                    json!({"targetId":self.target,"flatten":true}),
+                )
+                .await?;
+            self.session = Some(
+                attached["sessionId"]
+                    .as_str()
+                    .ok_or("无法连接采集标签页")?
+                    .to_owned(),
+            );
+        }
         if let Some(watch) = &self.network {
             let required = watch.required;
             let result = if required {

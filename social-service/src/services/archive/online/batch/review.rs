@@ -2,6 +2,7 @@ use super::super::metrics;
 use super::{
     author, Batch, BrowserSession, Control, Event, ImportResult, Interruption, Path, Round,
 };
+use crate::services::archive::{article_service, ArticleService};
 use crate::{
     models::metrics::{Review, Schedule},
     repositories::archive::metrics::{self as store, ResultEntry},
@@ -27,46 +28,59 @@ impl Batch {
             if !notify(Event::Review {
                 progress: p.clone(),
             }) {
-                self.control(Control::Stop)
+                article_service().control(self, Control::Stop)
             }
         };
         publish(&progress);
-        for a in queue {
-            let mut reason = None;
-            loop {
-                if !self.ready(reason.take(), session, notify).await? {
-                    return Ok(());
-                }
-                match metrics::observe(data, port, session.settings, &a).await {
-                    Ok(s) => {
-                        store::record(data, &a.id, Some(plan), ResultEntry::Success(&s))?;
-                        progress.success += 1;
+        let mut page = crate::platforms::x::article::ReviewPage::default();
+        let result = async {
+            for a in queue {
+                let mut reason = None;
+                loop {
+                    if reason.is_some() || self.signal() != Control::Continue {
+                        page.close().await?;
                     }
-                    Err(e) => match e.downcast_ref::<Interruption>() {
-                        Some(Interruption::Pause(message)) => {
-                            reason = Some(message.clone());
-                            continue;
+                    if !self.ready(reason.take(), session, notify).await? {
+                        return Ok(());
+                    }
+                    let observed =
+                        metrics::observe(&mut page, data, port, session.settings, &a).await;
+                    if observed.is_err() {
+                        page.close().await?;
+                    }
+                    match observed {
+                        Ok(s) => {
+                            store::record(data, &a.id, Some(plan), ResultEntry::Success(&s))?;
+                            progress.success += 1;
                         }
-                        Some(Interruption::Skip(_)) => {
-                            store::record(
-                                data,
-                                &a.id,
-                                Some(plan),
-                                ResultEntry::Skipped(author::now_ms()?),
-                            )?;
-                            progress.skipped += 1;
-                        }
-                        None => {
-                            let f = metrics::failure(&a, e.to_string())?;
-                            store::record(data, &a.id, Some(plan), ResultEntry::Failed(&f))?;
-                            progress.failures.insert(0, f);
-                        }
-                    },
+                        Err(e) => match e.downcast_ref::<Interruption>() {
+                            Some(Interruption::Pause(message)) => {
+                                reason = Some(message.clone());
+                                continue;
+                            }
+                            Some(Interruption::Skip(_)) => {
+                                store::record(
+                                    data,
+                                    &a.id,
+                                    Some(plan),
+                                    ResultEntry::Skipped(author::now_ms()?),
+                                )?;
+                                progress.skipped += 1;
+                            }
+                            None => {
+                                let f = metrics::failure(&a, e.to_string())?;
+                                store::record(data, &a.id, Some(plan), ResultEntry::Failed(&f))?;
+                                progress.failures.insert(0, f);
+                            }
+                        },
+                    }
+                    publish(&progress);
+                    break;
                 }
-                publish(&progress);
-                break;
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        page.close().await.and(result)
     }
 }

@@ -7,6 +7,7 @@ use crate::models::{
     schedule::{CollectionKind, CollectionSettings, Plan, PostIntervalUnit, PostPlan, Schedule},
     ImportResult,
 };
+use crate::services::short_post::{short_post_service, ShortPostService};
 use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use std::{num::NonZeroU32, path::Path};
 
@@ -45,7 +46,7 @@ fn post_batch_size(plan: &PostPlan) -> ImportResult<NonZeroU32> {
     NonZeroU32::new(plan.batch_size).ok_or_else(|| "短文每次采集人数必须为正整数".into())
 }
 
-fn active(plan: &Plan, kind: CollectionKind) -> bool {
+pub(super) fn active(plan: &Plan, kind: CollectionKind) -> bool {
     plan.scope.contains(&kind)
         && match kind {
             CollectionKind::Articles => plan.enabled,
@@ -391,22 +392,23 @@ fn claim_posts_with_lease(
             return Ok(false);
         };
         // Freeze new authors' starting points before consuming the old boundary.
-        claimed = short_post::prepare_scheduled(
-            data,
-            lease,
-            from.timestamp_millis(),
-            slot.timestamp_millis(),
-            post_batch_size(&current.plan.post)?,
-        )?
-        .map(|task| {
-            (
-                task,
-                short_post::PostSourceConfig {
-                    collector: current.plan.post.collector,
-                    settings: settings.clone(),
-                },
-            )
-        });
+        claimed = short_post_service()
+            .prepare_scheduled(
+                data,
+                lease,
+                from.timestamp_millis(),
+                slot.timestamp_millis(),
+                post_batch_size(&current.plan.post)?,
+            )?
+            .map(|task| {
+                (
+                    task,
+                    short_post::PostSourceConfig {
+                        collector: current.plan.post.collector,
+                        settings: settings.clone(),
+                    },
+                )
+            });
         current.post_through = Some(slot);
         Ok(true)
     });

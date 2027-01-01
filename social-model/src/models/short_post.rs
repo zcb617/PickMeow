@@ -14,6 +14,12 @@ pub struct FetchRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplyList {
+    pub success: Option<bool>,
+    pub posts: Vec<ShortPost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShortPost {
     pub id: String,
     pub url: String,

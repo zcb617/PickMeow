@@ -1,7 +1,7 @@
-use super::ShortPostService;
+use super::{short_post_service_impl::ShortPostServiceImpl, ShortPostService};
 use crate::{
-    models::{browser::Settings, schedule::PostCollector, ImportResult},
-    platforms::x::short_post::{FxEmbedSource, LinkedPost, XBrowserSource},
+    models::{browser::Settings, schedule::PostCollector},
+    platforms::x::short_post::fxembed::FxEmbedClient,
 };
 use std::path::{Path, PathBuf};
 
@@ -11,50 +11,47 @@ pub struct PostSourceConfig {
 }
 
 #[derive(Clone)]
-pub struct CollectionSource(FxEmbedSource);
+pub struct CollectionSource(FxEmbedClient);
 
 impl Default for CollectionSource {
     fn default() -> Self {
-        Self(FxEmbedSource::new())
+        Self(FxEmbedClient::new())
     }
 }
 
 impl CollectionSource {
     #[cfg(any(test, debug_assertions, feature = "test-support"))]
     pub fn with_loopback_fixture(port: std::num::NonZeroU16) -> Self {
-        Self(FxEmbedSource::with_loopback_fixture(port))
+        Self(FxEmbedClient::with_loopback_fixture(port))
     }
 
     pub(in crate::services) fn service(
-        &self,
+        self,
         data: &Path,
-        config: PostSourceConfig,
+        config: Option<PostSourceConfig>,
         port_file: Option<&Path>,
-    ) -> ShortPostService {
-        match config.collector {
-            PostCollector::FxEmbed => {
-                ShortPostService::new(data.to_path_buf(), Box::new(self.0.clone()))
-            }
-            PostCollector::XBrowser => ShortPostService {
-                data_dir: data.to_path_buf(),
-                source: Box::new(XBrowserSource::new(
-                    config.settings.clone(),
-                    port_file.map(Path::to_path_buf),
-                )),
-                browser: Some(config.settings),
-            },
+    ) -> impl ShortPostService {
+        let mut service = ShortPostServiceImpl {
+            data_dir: Some(data.to_path_buf()),
+            http: Some(self.0),
+            ..Default::default()
+        };
+        if let Some(PostSourceConfig {
+            collector: PostCollector::XBrowser,
+            settings,
+        }) = config
+        {
+            service.browser = Some(settings);
+            service.port_file = port_file.map(Path::to_path_buf);
         }
-    }
-
-    pub(in crate::services) async fn lookup_link(
-        &self,
-        handle: &str,
-        id: &str,
-    ) -> ImportResult<LinkedPost> {
-        self.0.lookup(handle, id).await
+        service
     }
 }
 
-pub fn create(data_dir: PathBuf) -> ShortPostService {
-    ShortPostService::new(data_dir, Box::new(FxEmbedSource::new()))
+pub fn create(data_dir: PathBuf) -> impl ShortPostService {
+    ShortPostServiceImpl {
+        data_dir: Some(data_dir),
+        http: Some(FxEmbedClient::new()),
+        ..Default::default()
+    }
 }

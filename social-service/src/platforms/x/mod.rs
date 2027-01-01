@@ -1,5 +1,6 @@
 pub mod article;
 pub mod column;
+pub(crate) mod replies;
 pub(crate) mod short_post;
 use crate::models::{archive::Interruption, x::source, ImportResult};
 

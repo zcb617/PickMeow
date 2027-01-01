@@ -224,8 +224,10 @@ fn restriction(message: &str) -> Option<super::Restriction> {
 impl CliError {
     fn reason(&self, fallback: YoutubeError) -> YoutubeError {
         use super::YoutubeError::{
-            AccessRestricted, Cancelled, DependencyUnavailable, IdentityMismatch, ModelUnavailable,
-            NotPublished, UnconfirmedVideo, UnsupportedVideo,
+            AccessRestricted, AudioIncomplete, AudioLanguageUnconfirmed, Cancelled,
+            DependencyUnavailable, IdentityMismatch, ModelPreparationFailed, ModelUnavailable,
+            NoAudioOnly, NotPublished, TranscriptionFailed, TranscriptionIncomplete,
+            TranscriptionLanguageMismatch, UnconfirmedVideo, UnsupportedVideo,
         };
         let message = self
             .message
@@ -242,6 +244,13 @@ impl CliError {
             Some("identity_mismatch") => IdentityMismatch,
             Some("cancelled") => Cancelled,
             Some("model_unavailable") => ModelUnavailable,
+            Some("model_preparation_failed") => ModelPreparationFailed,
+            Some("no_audio_only") => NoAudioOnly,
+            Some("audio_language_unconfirmed") => AudioLanguageUnconfirmed,
+            Some("audio_duration_unconfirmed" | "audio_incomplete") => AudioIncomplete,
+            Some("transcription_failed") => TranscriptionFailed,
+            Some("transcription_incomplete") => TranscriptionIncomplete,
+            Some("transcription_language_mismatch") => TranscriptionLanguageMismatch,
             Some("dependency_unavailable") => DependencyUnavailable,
             Some(
                 "metadata_timeout"

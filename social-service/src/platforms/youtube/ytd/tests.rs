@@ -426,6 +426,26 @@ async fn ytd_structured_errors_are_safe_and_clean_up_temporary_files() {
         ),
         ("identity_mismatch", YoutubeError::IdentityMismatch),
         ("model_unavailable", YoutubeError::ModelUnavailable),
+        (
+            "model_preparation_failed",
+            YoutubeError::ModelPreparationFailed,
+        ),
+        ("no_audio_only", YoutubeError::NoAudioOnly),
+        (
+            "audio_language_unconfirmed",
+            YoutubeError::AudioLanguageUnconfirmed,
+        ),
+        ("audio_duration_unconfirmed", YoutubeError::AudioIncomplete),
+        ("audio_incomplete", YoutubeError::AudioIncomplete),
+        ("transcription_failed", YoutubeError::TranscriptionFailed),
+        (
+            "transcription_incomplete",
+            YoutubeError::TranscriptionIncomplete,
+        ),
+        (
+            "transcription_language_mismatch",
+            YoutubeError::TranscriptionLanguageMismatch,
+        ),
         ("audio_timeout", YoutubeError::TimedOut),
         ("unknown", YoutubeError::TranscriptFailed),
     ] {

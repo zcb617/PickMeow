@@ -6,6 +6,7 @@ import { youtubeTaskHistoryTime } from './youtubeTaskHistoryView';
 import {
   youtubeCollectionDate,
   youtubeRestrictionMessage,
+  youtubeTaskFailureMessages,
   youtubeTaskName,
   youtubeTaskResult,
   youtubeTaskStatusLabel,
@@ -58,18 +59,7 @@ const targets = computed(() => {
   }
   return Array.from(groups, ([range, names]) => ({ range, names: [...names.values()].join('、') }));
 });
-const failureMessages = computed(() => {
-  const messages = new Set<string>();
-  const { error } = props.task;
-  if (error && !attempts.value.some(({ result }) => result.reason === error)) messages.add(error);
-  for (const { target, result } of attempts.value) {
-    if (result.reason) messages.add(`${target.name} · ${result.reason}`);
-    for (const { videoId, reason } of result.failures) {
-      messages.add(`${target.name} · ${videoId} · ${reason}`);
-    }
-  }
-  return [...messages];
-});
+const failureMessages = computed(() => youtubeTaskFailureMessages(props.task, attempts.value));
 const automaticRetryFailed = computed(() =>
   attempts.value.some(
     ({ target, result, resolved }) =>

@@ -11,7 +11,7 @@ use futures_util::stream;
 use serde::{de::DeserializeOwned, Serialize};
 use social_dto::contracts::{api as dto, ApiResponse};
 use social_model::models::api::{QueryError, QueryResult};
-use social_service::services::archive;
+use social_service::services::archive::{article_service, ArticleService};
 use std::{io, path::PathBuf, sync::Arc};
 use subtle::ConstantTimeEq;
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
@@ -159,10 +159,10 @@ fn query<T: DeserializeOwned>(uri: &Uri) -> QueryResult<T> {
         .map_err(|_| INVALID)
 }
 async fn authors(State(s): State<ApiState>, uri: Uri) -> Response {
-    respond(move || archive::authors(&s.data, query(&uri)?)).await
+    respond(move || article_service().authors(&s.data, query(&uri)?)).await
 }
 async fn articles(State(s): State<ApiState>, uri: Uri) -> Response {
-    respond(move || archive::query_articles(&s.data, query(&uri)?)).await
+    respond(move || article_service().query_articles(&s.data, query(&uri)?)).await
 }
 type ArticlePath = Result<Path<String>, PathRejection>;
 type ArticleMediaPath = Result<Path<(String, String)>, PathRejection>;
@@ -180,7 +180,7 @@ async fn article(State(s): State<ApiState>, path: ArticlePath, uri: Uri) -> Resp
 }
 async fn article_cover(State(s): State<ApiState>, path: ArticlePath) -> Response {
     respond_image(s.media, move || {
-        archive::article_cover(&s.data, &path.map_err(|_| INVALID)?.0)
+        article_service().article_cover(&s.data, &path.map_err(|_| INVALID)?.0)
     })
     .await
 }
@@ -190,7 +190,7 @@ async fn article_image(State(s): State<ApiState>, path: ArticleMediaPath) -> Res
         let position = raw_position
             .parse::<i64>()
             .map_err(|_| QueryError::Invalid("图片位置无效"))?;
-        archive::article_image(&s.data, &id, position)
+        article_service().article_image(&s.data, &id, position)
     })
     .await
 }
@@ -228,7 +228,10 @@ async fn article_video(
     };
     let data = s.data.clone();
     let (video, permit) = match tokio::task::spawn_blocking(move || {
-        (archive::open_external_video(&data, &id, position), permit)
+        (
+            article_service().open_external_video(&data, &id, position),
+            permit,
+        )
     })
     .await
     .map_err(|_| QueryError::Internal)
@@ -304,7 +307,7 @@ async fn batch(State(s): State<ApiState>, body: Bytes) -> Response {
     respond(move || contents(s.data, serde_json::from_slice(&body).map_err(|_| INVALID)?)).await
 }
 async fn metrics(State(s): State<ApiState>, path: ArticlePath) -> Response {
-    respond(move || archive::latest_metrics(&s.data, &path.map_err(|_| INVALID)?.0)).await
+    respond(move || article_service().latest_metrics(&s.data, &path.map_err(|_| INVALID)?.0)).await
 }
 async fn metrics_batch(State(s): State<ApiState>, body: Bytes) -> Response {
     respond(move || {
@@ -320,12 +323,12 @@ async fn metrics_batch(State(s): State<ApiState>, body: Bytes) -> Response {
 
 pub(super) fn content(d: Data, r: dto::ArticleRequest) -> QueryResult<dto::ArticleContentDto> {
     Ok(dto::ArticleContentDto::new(
-        archive::article_content(&d, &r.id)?,
+        article_service().article_content(&d, &r.id)?,
         r.format,
     ))
 }
 pub(super) fn contents(d: Data, r: dto::BatchRequest) -> QueryResult<dto::BatchDto> {
-    let result = archive::articles_batch(&d, r.ids, r.filter, r.limit)?;
+    let result = article_service().articles_batch(&d, r.ids, r.filter, r.limit)?;
     Ok(dto::BatchDto {
         total: result.items.len(),
         items: result
@@ -338,6 +341,6 @@ pub(super) fn contents(d: Data, r: dto::BatchRequest) -> QueryResult<dto::BatchD
 }
 pub(super) fn metric_items(d: Data, ids: Vec<String>) -> QueryResult<dto::MetricsDto> {
     Ok(dto::MetricsDto {
-        items: archive::latest_metrics_batch(&d, &ids)?,
+        items: article_service().latest_metrics_batch(&d, &ids)?,
     })
 }

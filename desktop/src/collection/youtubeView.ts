@@ -53,6 +53,38 @@ export function youtubeChannelAttempts(attempts: YoutubeAttempt[]) {
   return [...latest.values()]
 }
 
+export function youtubeLatestAttempts(attempts: YoutubeAttempt[]) {
+  const latest = new Map<string, YoutubeAttempt>()
+  for (const attempt of attempts) {
+    const { stage, accountId, videoId, window } = attempt.target
+    const range = window ? `${window.fromDate}..${window.toDate}` : ''
+    const key =
+      stage === 'channel' && accountId !== null
+        ? `channel:${accountId}:${range}`
+        : `${stage}:${videoId ?? attempt.sequence}:${range}`
+    latest.set(key, attempt)
+  }
+  return [...latest.values()]
+}
+
+export function youtubeTaskFailureMessages(
+  task: Pick<YoutubeTask, 'error'>,
+  attempts: YoutubeAttempt[],
+) {
+  const latest = youtubeLatestAttempts(attempts)
+  const messages = new Set<string>()
+  if (task.error && !latest.some(({ result }) => result.reason === task.error)) {
+    messages.add(task.error)
+  }
+  for (const { target, result } of latest) {
+    if (result.reason) messages.add(`${target.name} · ${result.reason}`)
+    for (const { videoId, reason } of result.failures) {
+      messages.add(`${target.name} · ${videoId} · ${reason}`)
+    }
+  }
+  return [...messages]
+}
+
 export function youtubeAttemptFinished(attempt: YoutubeAttempt) {
   return ['success', 'partial', 'failed', 'skipped'].includes(attempt.result.status)
 }

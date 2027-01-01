@@ -1,56 +1,53 @@
-use super::video::validated_video;
-use crate::{models::ImportResult, repositories::archive::VideoFile};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use crate::repositories::archive::VideoFile;
 use std::{
-    collections::{hash_map::Entry, HashMap},
+    collections::HashMap,
     io,
-    path::PathBuf,
     sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 use tokio::sync::{watch, Semaphore};
 
-const MAX_PLAYBACKS: usize = 16;
-const PLAYBACK_LIFETIME: Duration = Duration::from_secs(4 * 60 * 60);
+pub(super) const MAX_PLAYBACKS: usize = 16;
+pub(super) const PLAYBACK_LIFETIME: Duration = Duration::from_secs(4 * 60 * 60);
 const CHUNK_BYTES: u64 = 64 * 1024;
-const UNAVAILABLE: &str = "本地视频播放服务不可用";
+pub(super) const UNAVAILABLE: &str = "本地视频播放服务不可用";
 
 pub struct VideoPlayback {
-    sessions: Mutex<Sessions>,
-    openings: Semaphore,
+    pub(super) sessions: Mutex<Sessions>,
+    pub(super) openings: Semaphore,
 }
 
 #[derive(Default)]
-struct Sessions {
-    generation: u64,
-    grants: HashMap<String, Grant>,
+pub(super) struct Sessions {
+    pub(super) generation: u64,
+    pub(super) grants: HashMap<String, Grant>,
 }
 
-struct Grant {
-    file: Arc<PlaybackFile>,
+pub(super) struct Grant {
+    pub(super) file: Arc<PlaybackFile>,
     // Dropping the sender wakes all HTTP bodies for the revoked grant.
-    revoke: watch::Sender<()>,
-    expires: Instant,
+    pub(super) revoke: watch::Sender<()>,
+    pub(super) expires: Instant,
 }
 
-struct PlaybackFile {
-    file: Mutex<VideoFile>,
-    len: u64,
-    mime: &'static str,
+pub(super) struct PlaybackFile {
+    pub(super) file: Mutex<VideoFile>,
+    pub(super) len: u64,
+    pub(super) mime: &'static str,
 }
 
 pub struct VideoRead {
     // A client that stops reading must not pin an already revoked file.
-    file: Weak<PlaybackFile>,
-    len: u64,
-    mime: &'static str,
-    cancellation: VideoCancellation,
+    pub(super) file: Weak<PlaybackFile>,
+    pub(super) len: u64,
+    pub(super) mime: &'static str,
+    pub(super) cancellation: VideoCancellation,
 }
 
 #[derive(Clone)]
 pub struct VideoCancellation {
-    revoked: watch::Receiver<()>,
-    expires: Instant,
+    pub(super) revoked: watch::Receiver<()>,
+    pub(super) expires: Instant,
 }
 
 impl VideoCancellation {
@@ -72,88 +69,6 @@ impl Default for VideoPlayback {
             sessions: Mutex::default(),
             openings: Semaphore::new(4),
         }
-    }
-}
-
-impl VideoPlayback {
-    pub async fn start(
-        &self,
-        data: PathBuf,
-        id: String,
-        version_id: Option<i64>,
-        position: i64,
-    ) -> ImportResult<String> {
-        let generation = self.sessions.lock().unwrap().generation;
-        let _opening = self
-            .openings
-            .try_acquire()
-            .map_err(|_| "正在打开其他视频，请重试")?;
-        let video =
-            tokio::task::spawn_blocking(move || validated_video(&data, &id, version_id, position))
-                .await
-                .map_err(|_| UNAVAILABLE)??;
-        let mut random = [0u8; 32];
-        getrandom::fill(&mut random).map_err(|_| UNAVAILABLE)?;
-        let id = URL_SAFE_NO_PAD.encode(random);
-        let mut sessions = self.sessions.lock().unwrap();
-        if sessions.generation != generation {
-            return Err("本次播放已关闭".into());
-        }
-        let now = Instant::now();
-        sessions.grants.retain(|_, grant| grant.expires > now);
-        if sessions.grants.len() >= MAX_PLAYBACKS {
-            return Err("正在播放的视频过多，请先关闭其他视频".into());
-        }
-        let Entry::Vacant(entry) = sessions.grants.entry(id.clone()) else {
-            return Err(UNAVAILABLE.into());
-        };
-        entry.insert(Grant {
-            file: Arc::new(PlaybackFile {
-                len: video.byte_len(),
-                mime: video.expected_mime(),
-                file: Mutex::new(video),
-            }),
-            revoke: watch::channel(()).0,
-            expires: now + PLAYBACK_LIFETIME,
-        });
-        Ok(id)
-    }
-
-    pub fn open(&self, id: &str) -> Option<VideoRead> {
-        let mut sessions = self.sessions.lock().unwrap();
-        let grant = sessions.grants.get(id)?;
-        if grant.expires <= Instant::now() {
-            sessions.grants.remove(id);
-            return None;
-        }
-        Some(VideoRead {
-            file: Arc::downgrade(&grant.file),
-            len: grant.file.len,
-            mime: grant.file.mime,
-            cancellation: VideoCancellation {
-                revoked: grant.revoke.subscribe(),
-                expires: grant.expires,
-            },
-        })
-    }
-
-    pub fn stop(&self, id: &str) {
-        self.sessions.lock().unwrap().grants.remove(id);
-    }
-
-    pub fn stop_all(&self) {
-        let mut sessions = self.sessions.lock().unwrap();
-        sessions.generation = sessions.generation.wrapping_add(1);
-        sessions.grants.clear();
-    }
-
-    pub fn expire(&self) {
-        let now = Instant::now();
-        self.sessions
-            .lock()
-            .unwrap()
-            .grants
-            .retain(|_, grant| grant.expires > now);
     }
 }
 

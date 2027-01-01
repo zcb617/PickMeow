@@ -97,9 +97,13 @@ class TestYoutubeControl(AppTest):
         self.click('＋ 发起采集')
         self.wait_text('全部（2）')
         self.click('开始采集')
-        self.wait_text('YouTube 限制了访问，等待一段时间后将自动重试。')
-        self.wait_text('已暂停', 'YouTube 限制了访问，已入库的视频保留，请稍后继续采集。', '继续采集',
-                       timeout=RESTRICTION_PAUSE_TIMEOUT)
+        self.wait_text('频道采集 · Restricted：YouTube 访问受限，具体原因未知。稍后将自动重试。')
+        self.wait_text(
+            '已暂停',
+            '频道采集 · Restricted：YouTube 访问受限，具体原因未知。自动重试次数已用完，已入库的视频保留。请稍后点击「继续采集」。',
+            '继续采集',
+            timeout=RESTRICTION_PAUSE_TIMEOUT,
+        )
         calls = self.home / 'list-calls'
         self.assertEqual(calls.read_text().splitlines(), ['Restricted'] * 4)
         self.assertFalse((self.home / 'started-Next').exists())
@@ -221,6 +225,12 @@ class TestYoutubeControl(AppTest):
         self.click('开始采集')
         self._wait('频道开始', (self.home / 'started-boxdemo').exists)
         self.click_prefix('全部视频')
+        self._wait('滚动至最后一排', lambda: self._js('''
+            const grid = document.querySelector('.gallery');
+            if (!grid?.querySelector('.tile')) return false;
+            grid.scrollTop = grid.scrollHeight;
+            return !grid.lastElementChild.classList.contains('grid-space');
+        '''))
         self.click('阅读逐字稿：归档版本 23')
         self.wait_text('原文末行。')
         with self.observe('sync_youtube_metrics') as sync:

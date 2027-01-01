@@ -6,6 +6,7 @@ use crate::models::{
     browser::Browser,
     metrics::Review,
 };
+use social_service::services::short_post::{short_post_service, ShortPostService};
 use tauri::Manager;
 
 #[test]
@@ -51,7 +52,7 @@ fn ipc_task_history_details_and_screenshots() {
     );
     assert!(invoke(&view, "short_post_details", json!({})).is_err());
     assert!(invoke(&view, "short_post_details", json!({"id": i64::MAX})).is_err());
-    crate::services::short_post::recover(data).unwrap();
+    short_post_service().recover(data).unwrap();
     assert_eq!(
         read("short_post_history", json!({"latestOnly":false}))[0]["status"],
         "interrupted"

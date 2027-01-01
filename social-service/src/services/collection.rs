@@ -1,18 +1,20 @@
 //! Entry point shared by on-demand collection and the scheduler. A scheduled
 //! input has already claimed its own slot; manual X posts read only the collector settings.
 use super::{account, archive, browser, short_post, youtube};
+use crate::services::archive::{article_service, ArticleService};
+#[cfg(test)]
+use crate::services::short_post::short_post_service;
+use crate::services::short_post::ShortPostService;
 use crate::{
     models::{
         collection::{AuthorCompletion, ManualResult, Progress, Request},
         schedule::CollectionKind,
         ImportResult,
     },
-    platforms::{
-        x::{self, short_post::LinkedPost},
-        youtube::is_youtube_link,
-    },
+    platforms::{x, youtube::is_youtube_link},
 };
 pub use short_post::CollectionSource;
+use short_post::LinkedPost;
 use std::{collections::HashSet, ops::RangeInclusive, path::Path};
 
 const DEFAULT_MANUAL_MINUTES: u32 = 60;
@@ -41,7 +43,7 @@ pub async fn run(
     let changed = || batch.posts_progress();
     let result = match job {
         Job::ScheduledArticles(run) => {
-            batch.scheduled(data, port, run).await?;
+            article_service().scheduled(batch, data, port, run).await?;
             return Ok(None);
         }
         Job::ScheduledYoutube(task) => {
@@ -109,7 +111,9 @@ pub async fn run(
                     let result = async {
                         let _lock = archive::job_lock()?;
                         account::require_collectable(data, handle)?;
-                        archive::sync_author(data, port, handle, window, &progress).await
+                        article_service()
+                            .sync_author(data, port, handle, window, &progress)
+                            .await
                     }
                     .await;
                     let ended_ms = chrono::Utc::now().timestamp_millis();
@@ -118,8 +122,8 @@ pub async fn run(
                 } else {
                     async {
                         let _lock = archive::job_lock()?;
-                        batch
-                            .execute_manual(data, port, authors.as_deref(), window)
+                        article_service()
+                            .execute_manual(batch, data, port, authors.as_deref(), window)
                             .await?;
                         Ok(None)
                     }
@@ -131,18 +135,14 @@ pub async fn run(
                 let (window, config) = post_window.zip(post_config)?;
                 Some(
                     async {
-                        let service = source.service(data, config?, port);
+                        let service = source.service(data, Some(config?), port);
                         let lease = short_post::manual_lease(data)?;
                         service
                             .run_batch(
                                 || {
-                                    short_post::prepare_authors(
-                                        data,
-                                        lease,
-                                        authors.as_deref(),
-                                        window,
-                                    )
-                                    .map(Some)
+                                    service
+                                        .prepare_authors(data, lease, authors.as_deref(), window)
+                                        .map(Some)
                                 },
                                 |waiting| batch.posts_browser_waiting(waiting),
                                 changed,
@@ -159,7 +159,10 @@ pub async fn run(
         Job::Manual(Request::Link(url), source) => {
             let (id, handle) = x::parse_target(&url)?;
             account::require_collectable(data, &handle)?;
-            let post = source.lookup_link(&handle, &id).await?;
+            let post = source
+                .service(data, None, port)
+                .lookup_link(&handle, &id)
+                .await?;
             archive_link(data, port, &url, (id, &handle), post, changed, progress).await?
         }
     };
@@ -174,7 +177,7 @@ pub(super) async fn scheduled_posts(
     prepare: impl FnOnce() -> ImportResult<Option<short_post::Prepared>>,
 ) -> ImportResult<()> {
     CollectionSource::default()
-        .service(data, config, port)
+        .service(data, Some(config), port)
         .run_batch(
             prepare,
             |waiting| batch.posts_browser_waiting(waiting),
@@ -196,14 +199,24 @@ async fn archive_link(
     let (content, existing, warnings) = match post {
         LinkedPost::Article => {
             let _lock = archive::job_lock()?;
-            let item = archive::collect_with_progress(data, port, url, |waiting| {
-                progress(Progress::BrowserWaiting { waiting })
-            })
-            .await?;
+            let item = article_service()
+                .collect_with_progress(data, port, url, |waiting| {
+                    progress(Progress::BrowserWaiting { waiting })
+                })
+                .await?;
             (CollectionKind::Articles, item.existing, item.missing)
         }
         LinkedPost::Short(post) => {
-            let (existing, warning) = short_post::archive_link(data, handle, post, changed).await?;
+            let (settings, schedule) = browser::configuration(data)?;
+            let service = CollectionSource::default().service(
+                data,
+                Some(short_post::PostSourceConfig {
+                    collector: schedule.plan.post.collector,
+                    settings,
+                }),
+                port,
+            );
+            let (existing, warning) = service.archive_link(data, handle, post, changed).await?;
             (
                 CollectionKind::Post,
                 existing,
@@ -234,6 +247,10 @@ mod tests {
         let data = dir.path();
         let account_id = account::follow(data, "https://x.com/one", "", "")?;
         let url = "https://x.com/one/status/707";
+        let _listener = archive::mock_browser(data)?;
+        let (settings, mut schedule) = browser::configuration(data)?;
+        schedule.plan.post.collector = crate::models::schedule::PostCollector::XBrowser;
+        super::super::schedule::save(data, settings, schedule.plan)?;
         let post = ShortPost {
             id: "707".into(),
             url: url.into(),
@@ -289,6 +306,7 @@ mod tests {
                 ..
             }
         ));
+        assert!(super::super::replies::list(data, "707")?.success.is_none());
         let saved_sync = db.query_row(
             "SELECT through_ms,last_attempt_ms,last_error FROM account_sync",
             [],
@@ -301,13 +319,13 @@ mod tests {
             },
         )?;
         assert_eq!(saved_sync, (100, 111, "previous".into()));
-        assert_eq!(short_post::list_posts(data)?.len(), 1);
-        let history = short_post::history(data, false)?;
+        assert_eq!(short_post_service().list_posts(data)?.len(), 1);
+        let history = short_post_service().history(data, false)?;
         assert_eq!(history.iter().map(|t| t.added).collect::<Vec<_>>(), [0, 1]);
         assert!(history.iter().all(|t| t.trigger == TaskTrigger::Manual
             && t.status == TaskStatus::Success
             && t.post_id.as_deref() == Some("707")));
-        assert!(archive::history::list(data)?.operations.is_empty());
+        assert!(article_service().history_list(data)?.operations.is_empty());
         Ok(())
     }
 
@@ -377,7 +395,8 @@ mod tests {
         ));
         let calls = browser.join().unwrap();
         assert_eq!((calls.bodies, calls.scrolls, calls.closed), (1, 0, true));
-        short_post::set_favorite(data, "101", true)?;
+        assert!(calls.details.is_empty());
+        short_post_service().set_favorite(data, "101", true)?;
         let settings = browser::load(data)?;
         let _browser_owner = browser::acquire(
             &settings,
@@ -422,7 +441,7 @@ mod tests {
             })
         ));
         fx_server.join().unwrap();
-        let posts = short_post::list_posts(data)?;
+        let posts = short_post_service().list_posts(data)?;
         assert_eq!(posts.len(), 1);
         assert!(posts[0].favorite);
         assert_eq!(posts[0].post.text, "FxEmbed 正文");
@@ -441,7 +460,7 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(short_post::history(data, false)?.len(), 2);
+        assert_eq!(short_post_service().history(data, false)?.len(), 2);
         Ok(())
     }
 
@@ -470,7 +489,7 @@ mod tests {
             let ended = std::cell::Cell::new(false);
             let result = run(data, None, &archive::Batch::default(), job, |event| {
                 match event {
-                    Progress::BrowserWaiting { waiting: true } => archive::stop_author(),
+                    Progress::BrowserWaiting { waiting: true } => article_service().stop_author(),
                     Progress::AuthorFinished { .. } => ended.set(true),
                     _ => panic!("collection did not start"),
                 }
@@ -481,7 +500,7 @@ mod tests {
                 articles: Some(Err(error)), posts: None,
             }) if error.is::<browser::WaitStopped>()));
             assert!(ended.get());
-            assert!(archive::history::list(data)?.operations.is_empty());
+            assert!(article_service().history_list(data)?.operations.is_empty());
             assert_eq!(
                 listener.accept().unwrap_err().kind(),
                 std::io::ErrorKind::WouldBlock
@@ -532,7 +551,7 @@ mod tests {
                 posts: Some(Err(_))
             })
         ));
-        assert!(short_post::history(data, false)?.is_empty());
+        assert!(short_post_service().history(data, false)?.is_empty());
         Ok(())
     }
 
@@ -619,8 +638,8 @@ mod tests {
         assert!(events.try_iter().any(|event| matches!(event, Event::Start {
             specified: true, handles, ..
         } if handles == ["two", "One"])));
-        let long = archive::history::list(data)?.records.pop().unwrap();
-        let short = short_post::history(data, true)?.pop().unwrap();
+        let long = article_service().history_list(data)?.records.pop().unwrap();
+        let short = short_post_service().history(data, true)?.pop().unwrap();
         assert_eq!(long.state, RunState::Finished);
         assert!(long.round.trigger == Trigger::Manual && long.round.specified);
         assert_eq!(long.round.handles, ["two", "One"]);
@@ -628,14 +647,14 @@ mod tests {
         assert_eq!((short.trigger, short.success), (TaskTrigger::Manual, 2));
         assert_eq!(short.to_ms, long.round.started);
         assert_eq!(short.to_ms - short.from_ms, 5 * 60_000);
-        let attempts = archive::history::details(data, long.id)?;
+        let attempts = article_service().details(data, long.id)?;
         let report = attempts
             .iter()
             .find_map(|attempt| attempt.report.as_ref())
             .unwrap();
         assert_eq!(report.to, long.round.started);
         assert_eq!(report.to - report.from, 17 * 60_000);
-        let details = short_post::details(data, short.id)?;
+        let details = short_post_service().details(data, short.id)?;
         assert_eq!(
             details
                 .iter()
@@ -655,14 +674,15 @@ mod tests {
         )?, (9007199254740991, 33, "previous".into()));
         short_fixture.join().unwrap();
 
-        tauri::async_runtime::block_on(batch.execute_from(
+        tauri::async_runtime::block_on(article_service().execute_from(
+            &batch,
             data,
             None,
             Trigger::Retry,
             Some(long.id),
         ))?;
         fixture.join().unwrap();
-        let history = archive::history::list(data)?;
+        let history = article_service().history_list(data)?;
         assert_eq!(history.records[0].round.source, Some(long.id));
         assert_eq!(history.records[0].round.handles, ["two"]);
         assert_eq!(history.records[0].round.outcomes["two"], Outcome::Complete);
@@ -714,10 +734,10 @@ mod tests {
             assert_eq!(articles.to_string(), message);
             assert_eq!(posts.to_string(), message);
         }
-        let history = archive::history::list(data)?;
+        let history = article_service().history_list(data)?;
         assert!(history.records.is_empty());
         assert!(history.operations.is_empty());
-        assert!(short_post::history(data, false)?.is_empty());
+        assert!(short_post_service().history(data, false)?.is_empty());
         Ok(())
     }
 
@@ -739,9 +759,9 @@ mod tests {
             |_| true,
         ));
         assert!(result.is_err());
-        assert!(short_post::history(data, false)?.is_empty());
-        assert!(short_post::list_posts(data)?.is_empty());
-        let history = archive::history::list(data)?;
+        assert!(short_post_service().history(data, false)?.is_empty());
+        assert!(short_post_service().list_posts(data)?.is_empty());
+        let history = article_service().history_list(data)?;
         assert_eq!(history.operations.len(), 1);
         assert_eq!(history.operations[0].kind, "article");
         assert_eq!(history.operations[0].outcome, "failed");

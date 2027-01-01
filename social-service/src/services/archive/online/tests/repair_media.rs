@@ -1,13 +1,14 @@
-use super::{
-    db, detail, list, mock_browser, run_with_cdp, serve_tab, set_favorite, ImportResult, ID, URL,
-};
+use super::{article_service, ArticleService};
+use super::{db, mock_browser, run_with_cdp, serve_tab, ImportResult, ID, URL};
 use crate::{
     models::archive::{MediaRepair, RepairProgress},
     services::archive,
 };
 
 async fn repair_media(data: &Path, port: Option<&Path>, id: &str) -> ImportResult<MediaRepair> {
-    archive::repair_media(data, port, id, |_| {}, |_| true).await
+    article_service()
+        .repair_media(data, port, id, |_| {}, |_| true)
+        .await
 }
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -24,8 +25,8 @@ fn recover_missing_url_without_changing_text_or_snapshots() -> ImportResult<()> 
     let tmp = tempfile::tempdir()?;
     let data = tmp.path();
     run_with_cdp(data, false)?;
-    set_favorite(data, ID, true)?;
-    let old = detail(data, ID)?;
+    article_service().set_favorite(data, ID, true)?;
+    let old = article_service().detail(data, ID)?;
     let dir = Path::new(&old.root).join(&old.relative);
     let raw = || -> ImportResult<Value> {
         Ok(serde_json::from_slice(&fs::read(
@@ -36,7 +37,7 @@ fn recover_missing_url_without_changing_text_or_snapshots() -> ImportResult<()> 
     let listener = mock_browser(data)?;
     let server = std::thread::spawn(move || serve_tab(&listener, URL, page()));
     let mut events = vec![];
-    let result = block_on(archive::repair_media(
+    let result = block_on(article_service().repair_media(
         data,
         None,
         ID,
@@ -70,18 +71,12 @@ fn recover_missing_url_without_changing_text_or_snapshots() -> ImportResult<()> 
     assert_eq!(after["missing"], json!([]));
     assert!(fs::read_to_string(dir.join("原文.md"))?.contains("![图片](图片/001.jpg)"));
     assert!(dir.join("图片/001.jpg").is_file());
-    let rows = list(data)?;
+    let rows = article_service().list(data)?;
     assert!(rows[0].favorite && rows[0].managed && rows[0].missing == 0);
-    assert_eq!(detail(data, ID)?.body, old.body);
+    assert_eq!(article_service().detail(data, ID)?.body, old.body);
     assert_eq!(
-        block_on(archive::repair_media(
-            data,
-            None,
-            ID,
-            |_| panic!("no work"),
-            |_| true
-        ))?
-        .saved,
+        block_on(article_service().repair_media(data, None, ID, |_| panic!("no work"), |_| true))?
+            .saved,
         0
     );
     assert_eq!(
@@ -109,7 +104,7 @@ fn progress_counts_failed_items_and_continues_to_next_download() -> ImportResult
     });
     block_on(archive::collect(data, None, URL))?;
     let mut events = vec![];
-    let result = block_on(archive::repair_media(
+    let result = block_on(article_service().repair_media(
         data,
         None,
         ID,
@@ -144,7 +139,7 @@ fn reject_changed_layout_and_preserve_local_edits() -> ImportResult<()> {
     let tmp = tempfile::tempdir()?;
     let data = tmp.path();
     run_with_cdp(data, false)?;
-    let old = detail(data, ID)?;
+    let old = article_service().detail(data, ID)?;
     let dir = Path::new(&old.root).join(&old.relative);
     let mut changed = page();
     changed["blocks"][0]["text"] = json!("别的文章");
@@ -159,7 +154,7 @@ fn reject_changed_layout_and_preserve_local_edits() -> ImportResult<()> {
     fs::write(dir.join("原文.md"), "用户笔记")?;
     assert!(block_on(repair_media(data, None, ID)).is_err());
     assert_eq!(fs::read_to_string(dir.join("原文.md"))?, "用户笔记");
-    assert_eq!(list(data)?[0].missing, 1);
+    assert_eq!(article_service().list(data)?[0].missing, 1);
     Ok(())
 }
 
@@ -184,7 +179,7 @@ fn known_url_avoids_post_and_conflict_does_not_overwrite_media() -> ImportResult
     });
     let collected = block_on(crate::services::archive::collect(data, None, URL))?;
     assert!(collected.missing[0].contains("超时"));
-    let old = detail(data, ID)?;
+    let old = article_service().detail(data, ID)?;
     let dir = Path::new(&old.root).join(&old.relative);
     let kept = dir.join("图片/001.jpg");
     let original = fs::read(&kept)?;
@@ -192,7 +187,7 @@ fn known_url_avoids_post_and_conflict_does_not_overwrite_media() -> ImportResult
     fs::write(&file, "mine")?;
     assert!(block_on(repair_media(data, None, ID)).is_err());
     assert_eq!(fs::read_to_string(&file)?, "mine");
-    assert_eq!(list(data)?[0].missing, 1);
+    assert_eq!(article_service().list(data)?[0].missing, 1);
     fs::remove_file(&file)?;
     // Force COMMIT (not the UPDATE) to fail after publishing files.
     let db = db::open(data)?;
@@ -204,7 +199,7 @@ fn known_url_avoids_post_and_conflict_does_not_overwrite_media() -> ImportResult
     assert!(!file.exists());
     assert_eq!(fs::read(dir.join("原始数据.json"))?, before);
     assert_eq!(fs::read(dir.join("原文.md"))?, md);
-    assert_eq!(list(data)?[0].missing, 1);
+    assert_eq!(article_service().list(data)?[0].missing, 1);
     db.execute_batch("DROP TRIGGER fail_repair")?;
     assert_eq!(block_on(repair_media(data, None, ID))?.saved, 1);
     assert_eq!(fs::read(kept)?, original);

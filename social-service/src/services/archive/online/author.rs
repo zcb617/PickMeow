@@ -3,22 +3,12 @@ use crate::{
     models::{
         archive::{AuthorItemKind, AuthorProgress, AuthorReport, AuthorReportItem, Interruption},
         browser::Settings,
-        collection::Progress,
     },
     repositories::archive::sync,
 };
-use std::{
-    ops::RangeInclusive,
-    path::Path,
-    sync::atomic::{AtomicBool, Ordering},
-    time::SystemTime,
-};
+use std::{ops::RangeInclusive, path::Path, sync::atomic::AtomicBool, time::SystemTime};
 
-static STOP_AUTHOR: AtomicBool = AtomicBool::new(false);
-
-pub fn stop_author() {
-    STOP_AUTHOR.store(true, Ordering::Relaxed);
-}
+pub(in super::super) static STOP_AUTHOR: AtomicBool = AtomicBool::new(false);
 
 const HISTORY_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 
@@ -49,58 +39,7 @@ pub(super) fn now_ms() -> ImportResult<i64> {
         .as_millis() as i64)
 }
 
-pub async fn sync_author(
-    data: &Path,
-    port_file: Option<&Path>,
-    handle: &str,
-    window: RangeInclusive<i64>,
-    progress: impl Fn(Progress) -> bool,
-) -> ImportResult<AuthorReport> {
-    use super::history::manual;
-    STOP_AUTHOR.store(false, Ordering::Relaxed);
-    let op = manual::start(
-        "author",
-        format!("@{}", handle.trim_start_matches('@')),
-        None,
-    )?;
-    let result = async {
-        require_collectable(data, handle)?;
-        let settings = browser::load(data)?;
-        let ready = || !STOP_AUTHOR.load(Ordering::Relaxed);
-        let _browser = browser::acquire_reported(&settings, ready, |waiting| {
-            progress(Progress::BrowserWaiting { waiting })
-        })
-        .await?;
-        sync_at(
-            data,
-            port_file,
-            handle,
-            Some((&settings, *window.end(), None)),
-            Some(window),
-            &mut super::Shots::default(),
-            |event| ready() && !browser::exiting() && progress(Progress::Author(event)),
-        )
-        .await
-    }
-    .await;
-    manual::finish(data, op, result, |op, report| {
-        op.summary = format!(
-            "入库 {} 篇，已有 {} 篇，付费跳过 {} 篇，失败 {} 篇",
-            report.added, report.existing, report.skipped, report.failed
-        );
-        if let Some(reason) = &report.incomplete {
-            op.outcome = if report.added > 0 {
-                "partial"
-            } else {
-                "failed"
-            }
-            .into();
-            op.message = Some(reason.clone());
-        }
-    })
-}
-
-pub(super) async fn sync_at(
+pub(in super::super) async fn sync_at(
     data: &Path,
     port_file: Option<&Path>,
     handle: &str,

@@ -4,7 +4,6 @@ pub mod history;
 pub mod metrics;
 mod parse;
 pub mod repair;
-pub mod screenshots;
 mod search;
 mod store;
 pub mod sync;

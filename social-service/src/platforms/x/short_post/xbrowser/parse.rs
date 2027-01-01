@@ -78,7 +78,7 @@ fn push_item(page: &mut Page, item: &Value) {
     }
 }
 
-fn tweet(value: &Value) -> Option<&Value> {
+pub(in crate::platforms::x) fn tweet(value: &Value) -> Option<&Value> {
     let tweet = value.get("tweet").unwrap_or(value);
     match tweet["__typename"].as_str() {
         Some("TweetTombstone" | "TweetUnavailable") => None,
@@ -130,7 +130,7 @@ fn post_id(value: &Value) -> Option<&str> {
 }
 
 // Convert only this post; only target_post inspects a direct quote.
-fn parse_post(tweet: &Value) -> ImportResult<ShortPost> {
+pub(in crate::platforms::x) fn parse_post(tweet: &Value) -> ImportResult<ShortPost> {
     let legacy = &tweet["legacy"];
     let id = post_id(&tweet["rest_id"]).ok_or("帖子 ID 无效")?;
     let author = author_result(tweet);
@@ -180,7 +180,7 @@ fn parse_post(tweet: &Value) -> ImportResult<ShortPost> {
     })
 }
 
-fn count(value: &Value) -> Option<u64> {
+pub(in crate::platforms::x) fn count(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| {
         let raw = value.as_str()?;
         if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {

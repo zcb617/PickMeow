@@ -1,26 +1,43 @@
+use super::short_post_service_impl::ShortPostServiceImpl;
 use super::*;
 use crate::models::short_post::{PostAuthor, PostMetrics, ShortPost};
-use std::{
-    future::Future,
-    pin::Pin,
-    sync::{Arc, Mutex},
+use crate::models::{
+    short_post::{FetchRequest, FetchResult, FetchScope},
+    ImportResult,
 };
+use std::path::Path;
+use std::{future::Future, pin::Pin, sync::Mutex};
 
-struct TestSource {
-    id: &'static str,
-    requests: Arc<Mutex<Vec<FetchRequest>>>,
+pub(super) type Fetch = Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send>>;
+pub(super) fn fake(data: &Path, fetch: fn(FetchRequest) -> Fetch) -> ShortPostServiceImpl {
+    ShortPostServiceImpl {
+        data_dir: Some(data.into()),
+        fixture: Some(fetch),
+        ..Default::default()
+    }
 }
 
-impl ShortPostSource for TestSource {
-    fn fetch(
-        &self,
-        request: FetchRequest,
-    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>> {
+#[tokio::test]
+async fn unconfigured_batch_does_not_claim_a_task() {
+    let result = short_post_service()
+        .run_batch(
+            || panic!("must not prepare a task without a data directory"),
+            |_| {},
+            || {},
+        )
+        .await;
+    assert_eq!(result.unwrap_err().to_string(), "未指定短文采集目录");
+}
+
+#[tokio::test]
+async fn checks_follow_and_allows_replacing_the_source() -> ImportResult<()> {
+    static REQUESTS: Mutex<Vec<FetchRequest>> = Mutex::new(Vec::new());
+    fn response(id: &'static str, request: FetchRequest) -> Fetch {
         Box::pin(async move {
-            self.requests.lock().unwrap().push(request);
+            REQUESTS.lock().unwrap().push(request);
             Ok(FetchResult {
                 posts: vec![ShortPost {
-                    id: self.id.into(),
+                    id: id.into(),
                     url: "https://x.com/example/status/1".into(),
                     text: "正文".into(),
                     published_ms: 1_000,
@@ -39,24 +56,11 @@ impl ShortPostSource for TestSource {
             })
         })
     }
-}
-
-#[tokio::test]
-async fn checks_follow_and_allows_replacing_the_source() -> ImportResult<()> {
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     let id = crate::services::account::follow(data, "https://x.com/Example", "", "")?;
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let source_a = TestSource {
-        id: "A",
-        requests: requests.clone(),
-    };
-    let source_b = TestSource {
-        id: "B",
-        requests: requests.clone(),
-    };
-    let service_a = ShortPostService::new(data.into(), Box::new(source_a));
-    let service_b = ShortPostService::new(data.into(), Box::new(source_b));
+    let service_a = fake(data, |r| response("A", r));
+    let service_b = fake(data, |r| response("B", r));
 
     assert_eq!(
         service_a
@@ -75,7 +79,7 @@ async fn checks_follow_and_allows_replacing_the_source() -> ImportResult<()> {
         "B"
     );
     {
-        let calls = requests.lock().unwrap();
+        let calls = REQUESTS.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].handle, "Example");
         assert_eq!(calls[0].scope, FetchScope::Count(2));
@@ -91,7 +95,7 @@ async fn checks_follow_and_allows_replacing_the_source() -> ImportResult<()> {
         .collect("Example", FetchScope::Count(1))
         .await
         .is_err());
-    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(REQUESTS.lock().unwrap().len(), 2);
     Ok(())
 }
 
@@ -118,21 +122,27 @@ async fn set_favorite_changes_only_the_selected_top_level_post() -> ImportResult
     };
     let quoted = post("13", None);
     let root = post("12", Some(Box::new(quoted.clone())));
-    archive_link(data, "example", Box::new(root.clone()), || {}).await?;
-    assert!(set_favorite(data, "13", true).is_err());
-    set_favorite(data, "12", true)?;
-    set_favorite(data, "12", true)?;
-    archive_link(data, "example", Box::new(root), || {}).await?;
-    archive_link(data, "example", Box::new(quoted), || {}).await?;
-    let posts = list_posts(data)?;
+    short_post_service()
+        .archive_link(data, "example", Box::new(root.clone()), || {})
+        .await?;
+    assert!(short_post_service().set_favorite(data, "13", true).is_err());
+    short_post_service().set_favorite(data, "12", true)?;
+    short_post_service().set_favorite(data, "12", true)?;
+    short_post_service()
+        .archive_link(data, "example", Box::new(root), || {})
+        .await?;
+    short_post_service()
+        .archive_link(data, "example", Box::new(quoted), || {})
+        .await?;
+    let posts = short_post_service().list_posts(data)?;
     assert_eq!(posts.iter().filter(|post| post.favorite).count(), 1);
     assert_eq!(posts[0].post.id, "12");
     assert_eq!(posts[0].post.quote.as_ref().unwrap().id, "13");
     assert!(posts[0].favorite);
     assert!(!posts[1].favorite);
-    set_favorite(data, "12", false)?;
-    set_favorite(data, "12", false)?;
-    let posts = list_posts(data)?;
+    short_post_service().set_favorite(data, "12", false)?;
+    short_post_service().set_favorite(data, "12", false)?;
+    let posts = short_post_service().list_posts(data)?;
     assert_eq!(posts.len(), 2);
     assert!(posts.iter().all(|post| !post.favorite));
     assert_eq!(posts[0].post.quote.as_ref().unwrap().text, "正文 13");

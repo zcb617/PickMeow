@@ -48,7 +48,7 @@ test('npm prepare 不会改写外层 Git 仓库的钩子配置', { skip: process
       env: { ...env, ...gitEnv },
       encoding: 'utf8',
     })
-    assert.equal(result.status, 1, result.stdout + result.stderr)
+    assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.equal(git('config', '--local', '--get', 'core.hooksPath').trim(), 'parent-hooks')
   }
 })

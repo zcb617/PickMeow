@@ -1,32 +1,13 @@
 use super::*;
 use crate::{
     db,
-    models::short_post::{
-        FetchRequest, FetchResult, PostAuthor, PostMedia, PostMetrics, ReplyTarget, ShortPost,
-    },
-    platforms::x::short_post::ShortPostSource,
+    models::short_post::{FetchResult, PostAuthor, PostMedia, PostMetrics, ReplyTarget, ShortPost},
+    services::short_post::tests::{fake, Fetch},
 };
 use std::{
     future::{poll_fn, Future},
-    pin::Pin,
     task::Poll,
 };
-
-type Fetch = Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send>>;
-struct TestSource(fn(FetchRequest) -> Fetch);
-
-impl ShortPostSource for TestSource {
-    fn fetch(
-        &self,
-        request: FetchRequest,
-    ) -> Pin<Box<dyn Future<Output = ImportResult<FetchResult>> + Send + '_>> {
-        self.0(request)
-    }
-}
-
-fn fake(data: &Path, fetch: fn(FetchRequest) -> Fetch) -> ShortPostService {
-    ShortPostService::new(data.into(), Box::new(TestSource(fetch)))
-}
 
 fn follow(data: &Path, handle: &str) -> ImportResult<i64> {
     account::follow(data, &format!("https://x.com/{handle}"), "", "")
@@ -85,6 +66,48 @@ fn post(id: &str) -> ShortPost {
 
 mod media_archive;
 
+#[tokio::test]
+async fn scheduled_posts_do_not_open_threads_or_hold_the_queue() -> ImportResult<()> {
+    use crate::services::{archive, browser, interaction::DAY};
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    follow(data, "Original")?;
+    let _listener = archive::mock_browser(data)?;
+    let mut service = fake(data, |request| {
+        if matches!(request.scope, FetchScope::TimeRange { from_ms: 1, .. }) {
+            let mut root = post("100");
+            root.published_ms = now_ms() - 3 * DAY;
+            root.replying_to = None;
+            root.media.clear();
+            collected(vec![root])
+        } else {
+            collected(vec![])
+        }
+    });
+    service.browser = Some(browser::load(data)?);
+    let slot = now_ms() - DAY;
+    for (from, to) in [(1, slot), (slot + 1, slot + DAY)] {
+        let task = prepare(data, from, to)?.unwrap();
+        execute_with(data, task, &service, fake_download, || {}).await?;
+        assert!(crate::services::replies::list(data, "100")?
+            .success
+            .is_none());
+    }
+    assert_eq!(
+        crate::repositories::replies::candidates(
+            data,
+            &["Original".into()],
+            false,
+            true,
+            now_ms(),
+            5
+        )?
+        .len(),
+        1
+    );
+    Ok(())
+}
+
 async fn fake_download(_: PostMedia, preview: bool) -> ImportResult<Vec<u8>> {
     Ok(if preview {
         b"\xff\xd8\xfffixture".to_vec()
@@ -123,15 +146,18 @@ async fn prepare_and_execute_deduplicate_slots_and_posts_but_keep_source_account
     });
     let prepared = prepare(data, 1_000, 2_000)?.unwrap();
     assert!(prepare(data, 1_000, 2_000)?.is_none());
-    let task = history(data, false)?.pop().unwrap();
+    let task = short_post_service().history(data, false)?.pop().unwrap();
     assert_eq!(task.status, TaskStatus::Running);
     assert_eq!((task.total, task.completed, task.current), (3, 0, None));
     assert_eq!((task.from_ms, task.to_ms), (1_000, 2_000));
-    assert!(details(data, task.id)?.iter().all(|a| a.status.is_none()));
+    assert!(short_post_service()
+        .details(data, task.id)?
+        .iter()
+        .all(|a| a.status.is_none()));
 
     let progress = std::cell::RefCell::new(vec![]);
     execute_with(data, prepared, &service, fake_download, || {
-        let task = &history(data, false).unwrap()[0];
+        let task = &short_post_service().history(data, false).unwrap()[0];
         progress
             .borrow_mut()
             .push((task.current.clone().unwrap(), task.completed, task.added));
@@ -151,7 +177,7 @@ async fn prepare_and_execute_deduplicate_slots_and_posts_but_keep_source_account
         ]
     );
     assert!(prepare(data, 1_500, 2_000)?.is_none());
-    let task = history(data, false)?.pop().unwrap();
+    let task = short_post_service().history(data, false)?.pop().unwrap();
     assert_eq!(task.status, TaskStatus::Success);
     assert!(task.ended_ms.unwrap() >= task.started_ms);
     assert_eq!(
@@ -164,7 +190,7 @@ async fn prepare_and_execute_deduplicate_slots_and_posts_but_keep_source_account
         ),
         (3, 3, 0, 1, None)
     );
-    let authors = details(data, task.id)?;
+    let authors = short_post_service().details(data, task.id)?;
     assert_eq!(
         authors
             .iter()
@@ -249,12 +275,12 @@ async fn partial_and_failed_batches_keep_failed_bounds_for_only_the_next_schedul
         || {},
     )
     .await?;
-    let task = history(data, false)?.pop().unwrap();
+    let task = short_post_service().history(data, false)?.pop().unwrap();
     assert_eq!(
         (task.status, task.success, task.failed, task.added),
         (TaskStatus::Partial, 1, 2, 1)
     );
-    let authors = details(data, task.id)?;
+    let authors = short_post_service().details(data, task.id)?;
     assert_eq!(
         (
             authors[1].status,
@@ -292,8 +318,8 @@ async fn partial_and_failed_batches_keep_failed_bounds_for_only_the_next_schedul
         || {},
     )
     .await?;
-    let tasks = history(data, false)?;
-    assert_eq!(history(data, true)?, tasks[..1]);
+    let tasks = short_post_service().history(data, false)?;
+    assert_eq!(short_post_service().history(data, true)?, tasks[..1]);
     assert_eq!(tasks.len(), 2);
     assert_eq!(tasks[1].id, task.id);
     assert_eq!(
@@ -355,11 +381,16 @@ async fn recover_marks_running_authors_interrupted_without_replaying_claimed_slo
         Poll::Ready(())
     })
     .await;
-    assert_eq!(history(data, false)?[0].current.as_deref(), Some("Active"));
+    assert_eq!(
+        short_post_service().history(data, false)?[0]
+            .current
+            .as_deref(),
+        Some("Active")
+    );
     drop(run);
 
-    recover(data)?;
-    let tasks = history(data, false)?;
+    short_post_service().recover(data)?;
+    let tasks = short_post_service().history(data, false)?;
     assert_eq!(
         (
             tasks[0].status,
@@ -370,26 +401,26 @@ async fn recover_marks_running_authors_interrupted_without_replaying_claimed_slo
         (TaskStatus::Interrupted, 1, 1, &None)
     );
     assert!(tasks[0].error.is_some());
-    let authors = details(data, id)?;
+    let authors = short_post_service().details(data, id)?;
     assert_eq!(authors[0].status, Some(TaskStatus::Success));
     assert_eq!(authors[1].status, Some(TaskStatus::Interrupted));
     assert_eq!(authors[2].status, None);
     assert!(prepare(data, 1_000, 2_000)?.is_none());
-    recover(data)?;
-    assert_eq!(history(data, false)?, tasks);
+    short_post_service().recover(data)?;
+    assert_eq!(short_post_service().history(data, false)?, tasks);
 
     let unstarted = prepare(data, 2_000, 3_000)?.unwrap();
-    let ranges = details(data, unstarted.id)?;
+    let ranges = short_post_service().details(data, unstarted.id)?;
     assert_eq!(
         ranges.iter().map(|a| a.from_ms).collect::<Vec<_>>(),
         vec![2_000, 1_000, 1_000]
     );
     drop(unstarted);
-    recover(data)?;
+    short_post_service().recover(data)?;
     assert_eq!(
         (
-            history(data, false)?[0].status,
-            history(data, false)?[0].completed
+            short_post_service().history(data, false)?[0].status,
+            short_post_service().history(data, false)?[0].completed
         ),
         (TaskStatus::Interrupted, 0)
     );
@@ -459,7 +490,7 @@ async fn author_write_failure_rolls_back_new_media_posts_sources_metrics_and_che
         || {},
     )
     .await?;
-    let task = history(data, true)?.pop().unwrap();
+    let task = short_post_service().history(data, true)?.pop().unwrap();
     assert_eq!(
         (task.status, task.completed, task.added),
         (TaskStatus::Partial, 2, 1)
@@ -525,8 +556,15 @@ async fn scheduled_batches_rotate_by_attempt_and_keep_the_first_window() -> Impo
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     };
-    let claim =
-        |from, to| prepare_scheduled(data, try_lease(data)?.unwrap(), from, to, 2.try_into()?);
+    let claim = |from, to| {
+        short_post_service().prepare_scheduled(
+            data,
+            try_lease(data)?.unwrap(),
+            from,
+            to,
+            2.try_into()?,
+        )
+    };
     let assert_targets = |task: &Prepared, expected: &[(i64, i64)]| {
         assert_eq!(
             task.targets
@@ -565,7 +603,8 @@ async fn scheduled_batches_rotate_by_attempt_and_keep_the_first_window() -> Impo
     assert_eq!(first[1].2, Some(2_000));
     assert!(first[0].3.is_some() && first[1].3.is_some());
 
-    let manual = prepare_authors(data, manual_lease(data)?, None, 1_500..=2_600)?;
+    let manual =
+        short_post_service().prepare_authors(data, manual_lease(data)?, None, 1_500..=2_600)?;
     assert_eq!(manual.targets.len(), 5);
     execute_with(
         data,
@@ -632,14 +671,15 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
     let second = follow(data, "Second")?;
     let paused = follow(data, "Paused")?;
     account::set_collection_enabled(data, paused, false)?;
-    assert!(prepare_authors(
-        data,
-        manual_lease(data)?,
-        Some(&["Paused".into()]),
-        1_000..=2_000
-    )
-    .is_err());
-    assert!(history(data, false)?.is_empty());
+    assert!(short_post_service()
+        .prepare_authors(
+            data,
+            manual_lease(data)?,
+            Some(&["Paused".into()]),
+            1_000..=2_000
+        )
+        .is_err());
+    assert!(short_post_service().history(data, false)?.is_empty());
 
     let db = db::open(data)?;
     db.execute(
@@ -662,7 +702,7 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
         )
     };
     let before = stored()?;
-    let task = prepare_authors(
+    let task = short_post_service().prepare_authors(
         data,
         manual_lease(data)?,
         Some(&["first".into()]),
@@ -685,18 +725,19 @@ async fn manual_author_windows_do_not_read_or_change_scheduled_checkpoints() -> 
         TaskStatus::Success
     );
     assert_eq!(stored()?, before);
-    let short = &history(data, true)?[0];
+    let short = &short_post_service().history(data, true)?[0];
     assert_eq!(
         (short.trigger, short.from_ms, short.to_ms),
         (TaskTrigger::Manual, 1_000, 2_000)
     );
-    let records = details(data, id)?;
+    let records = short_post_service().details(data, id)?;
     assert_eq!(
         (records[0].from_ms, records[0].covered_through_ms),
         (1_000, None)
     );
 
-    let task = prepare_authors(data, manual_lease(data)?, None, 1_200..=3_000)?;
+    let task =
+        short_post_service().prepare_authors(data, manual_lease(data)?, None, 1_200..=3_000)?;
     assert_eq!(task.targets.len(), 2);
     assert_eq!(
         execute_with(
@@ -780,7 +821,7 @@ async fn covered_scheduled_window_does_not_rewind_or_replace_checkpoint() -> Imp
     )
     .await?;
     assert_eq!(result, TaskStatus::Success);
-    let record = &details(data, id)?[0];
+    let record = &short_post_service().details(data, id)?[0];
     assert_eq!(
         (record.to_ms, record.covered_through_ms),
         (2_000, Some(3_000))

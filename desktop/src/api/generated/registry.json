@@ -65,6 +65,7 @@
     "import_archive",
     "list_articles",
     "list_short_posts",
+    "list_x_replies",
     "set_short_post_favorite",
     "get_short_post_media",
     "list_youtube_videos",

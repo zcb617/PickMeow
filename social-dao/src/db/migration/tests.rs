@@ -12,6 +12,41 @@ fn seed(dir: &Path, at: usize) -> DbResult<Connection> {
     Ok(db)
 }
 
+#[test]
+fn v15_adds_empty_reply_storage_without_changing_posts() -> DbResult<()> {
+    let dir = tempdir()?;
+    let data = dir.path();
+    let db = seed(data, 15)?;
+    db.execute(
+        "INSERT INTO short_posts(post_id,payload) VALUES('10','{}')",
+        [],
+    )?;
+    drop(db);
+    for _ in 0..2 {
+        let _lock = startup(data)?;
+        let db = connect(data)?;
+        let counts:(i64,i64,i64)=db.query_row("SELECT (SELECT count(*) FROM short_posts WHERE post_id='10'),(SELECT count(*) FROM x_replies),(SELECT count(*) FROM x_reply_scans)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        assert_eq!(counts, (1, 0, 0));
+    }
+    assert_eq!(snapshots(data)?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn v16_upgrade_keeps_reply_history_and_starts_unfinished() -> DbResult<()> {
+    let dir = tempdir()?;
+    let db = seed(dir.path(), 16)?;
+    db.execute_batch("INSERT INTO x_reply_scans VALUES('10',123,NULL); INSERT INTO x_replies VALUES('10','11','10','{}');")?;
+    drop(db);
+    for _ in 0..2 {
+        let _lock = startup(dir.path())?;
+        let db = connect(dir.path())?;
+        let count: i64 = db.query_row("SELECT count(*) FROM x_reply_scans JOIN x_replies USING(root_id) WHERE last_attempt_ms=123 AND platform_count IS NULL AND finished=0 AND post_id='11'",[], |r|r.get(0))?;
+        assert_eq!(count, 1);
+    }
+    Ok(())
+}
+
 fn snapshots(dir: &Path) -> DbResult<Vec<PathBuf>> {
     Ok(fs::read_dir(dir.join("backups"))?
         .map(|entry| entry.map(|e| e.path()))

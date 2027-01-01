@@ -30,6 +30,7 @@ export function importArchive(onProgress: (p: Progress) => void) {
 export const metricHistory = (id: string) => unwrapResponse(commands.metricHistory(id))
 export const syncMetrics = (id: string) => unwrapResponse(commands.syncMetrics(id))
 export const listArticles = () => unwrapResponse(commands.listArticles())
+export const listXReplies = (id: string) => unwrapResponse(commands.listXReplies(id))
 export const listShortPosts = () => unwrapResponse(commands.listShortPosts())
 export async function setShortPostFavorite(id: string, enabled: boolean) {
   await unwrapResponse(commands.setShortPostFavorite(id, enabled), 'empty')

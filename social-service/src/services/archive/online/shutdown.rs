@@ -6,11 +6,12 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub(super) static ARTICLE_JOBS: LazyLock<ArticleJobs> = LazyLock::new(ArticleJobs::default);
-const EXIT_WAIT: Duration = Duration::from_secs(5);
+pub(in super::super) static ARTICLE_JOBS: LazyLock<ArticleJobs> =
+    LazyLock::new(ArticleJobs::default);
+pub(in super::super) const EXIT_WAIT: Duration = Duration::from_secs(5);
 const EXITING: &str = "客户端正在退出，本次长文任务未完成";
 
-pub(super) struct ArticleJobs {
+pub(in super::super) struct ArticleJobs {
     exiting: watch::Sender<bool>,
     active: Mutex<usize>,
     finished: Condvar,
@@ -36,7 +37,7 @@ impl ArticleJobs {
         Ok(ArticleJob(self))
     }
 
-    fn shutdown(&self, wait: Duration) -> bool {
+    pub(in super::super) fn shutdown(&self, wait: Duration) -> bool {
         let active = self.active.lock().unwrap();
         self.exiting.send_replace(true);
         let (active, _) = self
@@ -63,8 +64,4 @@ impl Drop for ArticleJob<'_> {
             self.0.finished.notify_all();
         }
     }
-}
-
-pub fn shutdown_x_article_jobs() -> bool {
-    ARTICLE_JOBS.shutdown(EXIT_WAIT)
 }

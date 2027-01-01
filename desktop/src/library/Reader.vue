@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import XReplies from './XReplies.vue';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import {
   articleVersions,
@@ -36,6 +37,7 @@ const emit = defineEmits<{ toggle: []; favorite: []; repair: [] }>();
 
 const history = ref<History>();
 const syncing = ref('');
+const replyRevision = ref(0);
 const metricError = ref('');
 let metricRequest = 0;
 
@@ -203,6 +205,7 @@ async function sync() {
     const result = await syncMetrics(id);
     if (props.row.id === id) {
       metricRequest++;
+      replyRevision.value++;
       history.value = result;
     }
     void props.refreshArticles();
@@ -401,6 +404,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown, true));
           <summary>采集摘录</summary>
           <p>{{ detail.excerpt }}</p>
         </details>
+        <XReplies :key="replyRevision" :id="detail.id" />
       </article>
       <p v-else>{{ error || '正在读取正文…' }}</p>
     </div>

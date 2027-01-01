@@ -50,10 +50,10 @@ fn server(responses: Vec<(u16, String)>) -> ImportResult<(Url, JoinHandle<Vec<St
     Ok((base, worker))
 }
 
-fn source(base: Url) -> FxEmbedSource {
-    FxEmbedSource {
+fn source(base: Url) -> FxEmbedClient {
+    FxEmbedClient {
         base,
-        ..FxEmbedSource::new()
+        ..FxEmbedClient::new()
     }
 }
 
@@ -72,12 +72,14 @@ async fn counts_only_author_posts_and_quotes_across_pages() -> ImportResult<()> 
     let first = json!({"results": [reply, repost, other, quote], "cursor": {"bottom": "A+B/="}});
     let second = json!({"results": [quote, status("4", 98), status("5", 97)], "cursor": null});
     let (base, worker) = server(vec![(200, first.to_string()), (200, second.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "Original".into(),
             scope: FetchScope::Count(2),
-        })
-        .await?;
+        },
+    )
+    .await?;
     assert_eq!(result.posts.len(), 2);
     assert_eq!(result.posts[0].id, "3");
     assert_eq!(result.posts[0].quote.as_ref().unwrap().id, "8");
@@ -114,12 +116,14 @@ async fn an_unavailable_direct_quote_does_not_drop_the_root() -> ImportResult<()
     direct["quote"] = tombstone();
     let page = json!({"results": [tombstone(), nested, direct, status("3", 100)]});
     let (base, worker) = server(vec![(200, page.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::Count(3),
-        })
-        .await?;
+        },
+    )
+    .await?;
     worker.join().unwrap();
     assert!(result.warning.is_none());
     assert_eq!(result.posts.len(), 3);
@@ -164,12 +168,14 @@ async fn ignores_deeper_quote_fields_before_decoding_list_and_link_posts() -> Im
     }
     let page = json!({"results":rows});
     let (base, worker) = server(vec![(200, page.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::Count(3),
-        })
-        .await?;
+        },
+    )
+    .await?;
     assert!(result.warning.is_none());
     assert_eq!(result.posts.len(), 3);
     for (post, raw) in result.posts.iter().zip(rows) {
@@ -195,15 +201,17 @@ async fn old_post_with_unavailable_nested_quote_does_not_fail_an_empty_window() 
     let first = json!({"results": [status("3", 100)], "cursor": {"bottom":"next"}});
     let second = json!({"results": [old]});
     let (base, worker) = server(vec![(200, first.to_string()), (200, second.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::TimeRange {
                 from_ms: 101_000,
                 to_ms: 102_000,
             },
-        })
-        .await?;
+        },
+    )
+    .await?;
     assert_eq!(worker.join().unwrap().len(), 2);
     assert!(result.posts.is_empty());
     assert!(result.warning.is_none());
@@ -227,13 +235,16 @@ async fn malformed_posts_do_not_discard_good_rows_or_claim_complete_coverage() -
     ])?;
     let source = source(base);
     let fetch = || {
-        source.fetch(FetchRequest {
-            handle: "original".into(),
-            scope: FetchScope::TimeRange {
-                from_ms: 0,
-                to_ms: 200_000,
+        collect(
+            &source,
+            FetchRequest {
+                handle: "original".into(),
+                scope: FetchScope::TimeRange {
+                    from_ms: 0,
+                    to_ms: 200_000,
+                },
             },
-        })
+        )
     };
     let result = fetch().await?;
     assert_eq!(
@@ -262,12 +273,14 @@ async fn duplicate_ids_and_excessive_nesting_are_isolated_before_decoding() -> I
     let deep = format!("{}0{}", "[".repeat(140), "]".repeat(140));
     let page = format!(r#"{{"results":[{duplicate},{deep},{}]}}"#, status("7", 99));
     let (base, worker) = server(vec![(200, page)])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::Count(2),
-        })
-        .await?;
+        },
+    )
+    .await?;
     worker.join().unwrap();
     assert_eq!(result.posts.len(), 1);
     assert_eq!(result.posts[0].id, "7");
@@ -283,15 +296,17 @@ async fn time_range_checks_every_page_until_cursor_ends() -> ImportResult<()> {
     let second =
         json!({"results": [status("3", 101), status("4", 100)], "cursor": {"bottom": null}});
     let (base, worker) = server(vec![(200, first.to_string()), (200, second.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::TimeRange {
                 from_ms: 101_000,
                 to_ms: 102_000,
             },
-        })
-        .await?;
+        },
+    )
+    .await?;
     assert_eq!(worker.join().unwrap().len(), 2);
     assert_eq!(
         result
@@ -318,15 +333,17 @@ async fn repeating_cursor_stops_without_reporting_complete_coverage() -> ImportR
         let page =
             json!({"results":[status("1",timestamp)],"cursor":{"bottom":"same"}}).to_string();
         let (base, worker) = server(vec![(200, page.clone()), (200, page)])?;
-        let result = source(base)
-            .fetch(FetchRequest {
+        let result = collect(
+            &source(base),
+            FetchRequest {
                 handle: "original".into(),
                 scope: FetchScope::TimeRange {
                     from_ms: 99_000,
                     to_ms: 105_000,
                 },
-            })
-            .await;
+            },
+        )
+        .await;
         assert_eq!(worker.join().unwrap().len(), 2);
         if timestamp == 100 {
             let result = result?;
@@ -343,12 +360,14 @@ async fn repeating_cursor_stops_without_reporting_complete_coverage() -> ImportR
 async fn keeps_previous_page_if_next_request_fails() -> ImportResult<()> {
     let first = json!({"results": [status("1", 102)], "cursor": {"bottom": "next"}});
     let (base, worker) = server(vec![(200, first.to_string()), (503, "unavailable".into())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::Count(2),
-        })
-        .await?;
+        },
+    )
+    .await?;
     worker.join().unwrap();
     assert_eq!(result.posts.len(), 1);
     let message = result.warning.unwrap();
@@ -388,17 +407,17 @@ async fn lookup_classifies_only_the_exact_focal_status_not_a_quote_or_note_tweet
         (404, json!({"code":404,"status":null}).to_string()),
     ])?;
     let source = source(base);
-    let LinkedPost::Short(post) = source.lookup("Original", "123").await? else {
+    let LinkedPost::Short(post) = lookup(&source, "Original", "123").await? else {
         panic!("expected short post")
     };
     assert_eq!(post.id, "123");
     assert_eq!(post.quote.unwrap().id, "456");
     assert!(matches!(
-        source.lookup("Original", "123").await?,
+        lookup(&source, "Original", "123").await?,
         LinkedPost::Article
     ));
     for _ in 0..4 {
-        assert!(source.lookup("Original", "123").await.is_err());
+        assert!(lookup(&source, "Original", "123").await.is_err());
     }
     assert!(worker
         .join()
@@ -414,12 +433,14 @@ async fn author_list_excludes_articles_without_consuming_short_post_count() -> I
     article["article"] = json!({"id":"2"});
     let page = json!({"results":[article, status("3", 100)], "cursor":null});
     let (base, worker) = server(vec![(200, page.to_string())])?;
-    let result = source(base)
-        .fetch(FetchRequest {
+    let result = collect(
+        &source(base),
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::Count(1),
-        })
-        .await?;
+        },
+    )
+    .await?;
     worker.join().unwrap();
     assert_eq!(result.posts[0].id, "3");
     assert!(result.warning.is_none());
@@ -451,8 +472,7 @@ async fn rejects_unsafe_target_or_direct_quote_time_and_preserves_valid_page_row
     let source = source(base);
     for _ in 0..3 {
         assert_eq!(
-            source
-                .lookup("original", "123")
+            lookup(&source, "original", "123")
                 .await
                 .err()
                 .unwrap()
@@ -460,15 +480,17 @@ async fn rejects_unsafe_target_or_direct_quote_time_and_preserves_valid_page_row
             INVALID_POST_TIME
         );
     }
-    let posts = source
-        .fetch(FetchRequest {
+    let posts = collect(
+        &source,
+        FetchRequest {
             handle: "original".into(),
             scope: FetchScope::TimeRange {
                 from_ms: 0,
                 to_ms: 200_000,
             },
-        })
-        .await?;
+        },
+    )
+    .await?;
     worker.join().unwrap();
     assert_eq!(posts.posts.len(), 1);
     assert_eq!(posts.posts[0].published_ms, 100_000);

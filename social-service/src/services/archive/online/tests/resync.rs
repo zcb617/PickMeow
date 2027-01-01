@@ -1,16 +1,10 @@
+use super::{article_service, ArticleService};
 use super::{
-    db, detail, follow_author, history, list, metrics, mock_browser, repair_media, resync_article,
-    run_with_cdp, serve_tab, set_favorite, Batch, ImportResult, ID, URL,
+    db, follow_author, mock_browser, run_with_cdp, serve_tab, Batch, ImportResult, ID, URL,
 };
 use crate::{
     models::batch::Trigger,
-    services::{
-        account,
-        archive::{
-            collect, cover, media, run, search, version_cover, version_detail, version_media,
-            versions,
-        },
-    },
+    services::{account, archive::collect},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::json;
@@ -84,12 +78,12 @@ fn same_content_multiple_resyncs_keep_unique_archives_shared_state_and_survive_r
     let tmp = tempfile::tempdir()?;
     let data = tmp.path();
     run_with_cdp(data, false)?;
-    set_favorite(data, ID, true)?;
-    let v1_detail = detail(data, ID)?;
+    article_service().set_favorite(data, ID, true)?;
+    let v1_detail = article_service().detail(data, ID)?;
     let v1_dir = Path::new(&v1_detail.root).join(&v1_detail.relative);
     let v1_json_before = fs::read(v1_dir.join("原始数据.json"))?;
     let v1_md_before = fs::read(v1_dir.join("原文.md"))?;
-    let metrics_before = metrics::history(data, ID)?;
+    let metrics_before = article_service().history(data, ID)?;
 
     let listener = mock_browser(data)?;
     let same = json!({
@@ -110,8 +104,8 @@ fn same_content_multiple_resyncs_keep_unique_archives_shared_state_and_survive_r
         serve_tab(&listener, URL, same.clone());
         serve_tab(&listener, URL, same);
     });
-    let r2 = block_on(resync_article(data, None, ID, |_| true))?;
-    let r3 = block_on(resync_article(data, None, ID, |_| true))?;
+    let r2 = block_on(article_service().resync_article(data, None, ID, |_| true))?;
+    let r3 = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     server.join().unwrap();
 
     assert_ne!(r2.version_id, r3.version_id);
@@ -130,32 +124,32 @@ fn same_content_multiple_resyncs_keep_unique_archives_shared_state_and_survive_r
     assert_eq!(count_dirs(&data.join("采集数据/X/示例名")), 3);
 
     // Single library entry, shared favorites, untouched metric history.
-    let rows = list(data)?;
+    let rows = article_service().list(data)?;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].favorite);
-    assert_eq!(search(data, "合成")?.len(), 1);
+    assert_eq!(article_service().search(data, "合成")?.len(), 1);
     assert_eq!(
-        serde_json::to_value(metrics::history(data, ID)?)?,
+        serde_json::to_value(article_service().history(data, ID)?)?,
         serde_json::to_value(&metrics_before)?
     );
 
     // Ordinary single-URL collect keeps dedupe semantics without creating v4.
     assert!(block_on(collect(data, None, URL))?.existing);
-    assert_eq!(versions(data, ID)?.len(), 3);
+    assert_eq!(article_service().versions(data, ID)?.len(), 3);
 
     // Simulated restart: startup + fresh read preserves all versions, favorites and metrics.
     drop(db::startup(data)?);
-    let reopened = versions(data, ID)?;
+    let reopened = article_service().versions(data, ID)?;
     assert_eq!(reopened.len(), 3);
     assert!(reopened[0].is_latest);
-    assert!(list(data)?[0].favorite);
+    assert!(article_service().list(data)?[0].favorite);
     assert_eq!(
-        serde_json::to_value(metrics::history(data, ID)?)?,
+        serde_json::to_value(article_service().history(data, ID)?)?,
         serde_json::to_value(&metrics_before)?
     );
 
     // Manual task history records both resyncs cleanly.
-    let ops = history::list(data)?.operations;
+    let ops = article_service().history_list(data)?.operations;
     assert_eq!(
         ops.iter()
             .filter(|op| op.kind == "article" && op.summary.contains("重新同步"))
@@ -202,25 +196,25 @@ fn changed_content_media_switch_and_repair_never_mutate_old_version() -> ImportR
     });
 
     block_on(collect(data, None, URL))?;
-    let v1_list = versions(data, ID)?;
+    let v1_list = article_service().versions(data, ID)?;
     assert_eq!(v1_list.len(), 1);
     let v1_id = v1_list[0].version_id;
     let v1_dir = {
-        let a = detail(data, ID)?;
+        let a = article_service().detail(data, ID)?;
         Path::new(&a.root).join(&a.relative)
     };
     let v1_json_before = fs::read(v1_dir.join("原始数据.json"))?;
 
-    let resynced = block_on(resync_article(data, None, ID, |_| true))?;
+    let resynced = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     let v2_id = resynced.version_id;
     assert_eq!(resynced.missing.len(), 1);
     assert_eq!(resynced.versions.len(), 2);
 
     // Latest view & search reflect V2; switching to V1 returns exact V1 text & media without changing latest.
-    assert_eq!(list(data)?[0].title, "第二版标题");
-    assert_eq!(search(data, "第二版")?.len(), 1);
-    assert!(search(data, "第一版")?.is_empty());
-    let latest = detail(data, ID)?;
+    assert_eq!(article_service().list(data)?[0].title, "第二版标题");
+    assert_eq!(article_service().search(data, "第二版")?.len(), 1);
+    assert!(article_service().search(data, "第一版")?.is_empty());
+    let latest = article_service().detail(data, ID)?;
     assert_eq!(latest.title, "第二版标题");
     assert_eq!(latest.blocks[0].text.as_deref(), Some("第二版全新开头"));
     let format = latest.blocks[0].format.as_ref().unwrap();
@@ -241,54 +235,64 @@ fn changed_content_media_switch_and_repair_never_mutate_old_version() -> ImportR
     assert!(fs::read_to_string(dir.join("原文.md"))?.contains(
         "\n## [**第二版**](<https://example.com/doc>) *全新开头*\n\n![图片](图片/001.gif)\n\n第二版补充段落\n"
     ));
-    assert_eq!(cover(data, ID)?.as_deref(), Some(GIF_B));
-    assert_eq!(media(data, ID, 1)?, GIF_B);
+    assert_eq!(article_service().cover(data, ID)?.as_deref(), Some(GIF_B));
+    assert_eq!(article_service().media(data, ID, 1)?, GIF_B);
 
-    let old = version_detail(data, ID, v1_id)?;
+    let old = article_service().version_detail(data, ID, v1_id)?;
     assert_eq!(old.title, "第一版标题");
     assert_eq!(old.blocks[0].text.as_deref(), Some("第一版开头"));
     assert!(old.blocks[0].format.is_none());
     assert_eq!(
-        &version_detail(data, ID, v2_id)?.blocks[0].format,
+        &article_service().version_detail(data, ID, v2_id)?.blocks[0].format,
         &latest.blocks[0].format
     );
-    assert_eq!(version_cover(data, ID, v1_id)?.as_deref(), Some(JPG_A));
-    assert_eq!(version_media(data, ID, v1_id, 1)?, JPG_A);
-    assert_eq!(version_cover(data, ID, v2_id)?.as_deref(), Some(GIF_B));
-    assert_eq!(version_media(data, ID, v2_id, 1)?, GIF_B);
+    assert_eq!(
+        article_service().version_cover(data, ID, v1_id)?.as_deref(),
+        Some(JPG_A)
+    );
+    assert_eq!(article_service().version_media(data, ID, v1_id, 1)?, JPG_A);
+    assert_eq!(
+        article_service().version_cover(data, ID, v2_id)?.as_deref(),
+        Some(GIF_B)
+    );
+    assert_eq!(article_service().version_media(data, ID, v2_id, 1)?, GIF_B);
 
     // Cross-article version access is rejected.
-    assert!(version_detail(data, "999", v1_id).is_err());
-    assert!(version_cover(data, "999", v1_id).is_err());
-    assert!(version_media(data, "999", v1_id, 1).is_err());
+    assert!(article_service()
+        .version_detail(data, "999", v1_id)
+        .is_err());
+    assert!(article_service().version_cover(data, "999", v1_id).is_err());
+    assert!(article_service()
+        .version_media(data, "999", v1_id, 1)
+        .is_err());
 
     // Viewing v1 never moved latest pointer.
-    let current = versions(data, ID)?;
+    let current = article_service().versions(data, ID)?;
     assert!(current[0].is_latest && current[0].version_id == v2_id);
     assert!(!current[1].is_latest && current[1].version_id == v1_id);
 
     // Repairing missing media updates ONLY latest (v2), creates NO new version, leaves v1 untouched.
-    let repaired = block_on(repair_media(data, None, ID, |_| {}, |_| true))?;
+    let repaired = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
     assert!(repaired.remaining.is_empty());
-    assert_eq!(versions(data, ID)?.len(), 2);
-    assert_eq!(versions(data, ID)?[0].missing, 0);
+    assert_eq!(article_service().versions(data, ID)?.len(), 2);
+    assert_eq!(article_service().versions(data, ID)?[0].missing, 0);
     assert_eq!(
-        &detail(data, ID)?.blocks[0].format,
+        &article_service().detail(data, ID)?.blocks[0].format,
         &latest.blocks[0].format
     );
     assert_eq!(
-        &version_detail(data, ID, v2_id)?.blocks[0].format,
+        &article_service().version_detail(data, ID, v2_id)?.blocks[0].format,
         &latest.blocks[0].format
     );
-    assert_eq!(version_media(data, ID, v2_id, 3)?, JPG_B);
+    assert_eq!(article_service().version_media(data, ID, v2_id, 3)?, JPG_B);
     assert_eq!(fs::read(v1_dir.join("原始数据.json"))?, v1_json_before);
 
     // Manual metric sync does NOT create a new content version.
-    let hist = block_on(metrics::sync_one(data, None, ID, |_| true))?;
+    let hist = block_on(article_service().sync_one(data, None, ID, |_| true))?;
     server.join().unwrap();
     assert_eq!(hist.rows.len(), 2);
-    assert_eq!(versions(data, ID)?.len(), 2);
+    assert_eq!(article_service().versions(data, ID)?.len(), 2);
     Ok(())
 }
 
@@ -319,7 +323,7 @@ fn paused_and_unfollowed_author_resync_keeps_switch_and_checkpoint() -> ImportRe
             .to_string(),
         "该作者已暂停采集"
     );
-    let r2 = block_on(resync_article(data, None, ID, |_| true))?;
+    let r2 = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     assert_eq!(r2.versions.len(), 2);
     let follows = account::list(data)?;
     assert!(!follows[0].enabled);
@@ -332,7 +336,7 @@ fn paused_and_unfollowed_author_resync_keeps_switch_and_checkpoint() -> ImportRe
 
     // Unfollow author: manual resync still succeeds, without re-following or touching checkpoint.
     account::unfollow(data, author_id)?;
-    let r3 = block_on(resync_article(data, None, ID, |_| true))?;
+    let r3 = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     server.join().unwrap();
     assert_eq!(r3.versions.len(), 3);
     assert!(account::list(data)?.is_empty());
@@ -372,15 +376,21 @@ fn external_readonly_archive_is_preserved_and_reimport_does_not_regress() -> Imp
     .to_string();
     fs::write(ext_dir.join("原始数据.json"), &ext_raw)?;
 
-    assert_eq!(run(&data, &external, |_| {})?.counts.added, 1);
-    let v1 = versions(&data, ID)?;
+    assert_eq!(
+        article_service()
+            .run(&data, &external, |_| {})?
+            .counts
+            .added,
+        1
+    );
+    let v1 = article_service().versions(&data, ID)?;
     assert_eq!(v1.len(), 1);
     assert!(!v1[0].managed);
     let v1_id = v1[0].version_id;
 
     let listener = mock_browser(&data)?;
     let server = std::thread::spawn(move || serve_tab(&listener, URL, page_v2_changed(false)));
-    let resynced = block_on(resync_article(&data, None, ID, |_| true))?;
+    let resynced = block_on(article_service().resync_article(&data, None, ID, |_| true))?;
     server.join().unwrap();
 
     // External archive is untouched; v2 is managed; both versions load their own covers/images.
@@ -389,18 +399,25 @@ fn external_readonly_archive_is_preserved_and_reimport_does_not_regress() -> Imp
     assert_eq!(resynced.versions.len(), 2);
     assert!(resynced.versions[0].is_latest && resynced.versions[0].managed);
     assert!(!resynced.versions[1].is_latest && !resynced.versions[1].managed);
-    assert_eq!(version_cover(&data, ID, v1_id)?.as_deref(), Some(PNG_A));
-    assert_eq!(version_media(&data, ID, v1_id, 1)?, JPG_A);
     assert_eq!(
-        version_cover(&data, ID, resynced.version_id)?.as_deref(),
+        article_service()
+            .version_cover(&data, ID, v1_id)?
+            .as_deref(),
+        Some(PNG_A)
+    );
+    assert_eq!(article_service().version_media(&data, ID, v1_id, 1)?, JPG_A);
+    assert_eq!(
+        article_service()
+            .version_cover(&data, ID, resynced.version_id)?
+            .as_deref(),
         Some(GIF_B)
     );
 
     // Re-importing the older external archive must skip and never regress latest back to v1.
-    let report = run(&data, &external, |_| {})?;
+    let report = article_service().run(&data, &external, |_| {})?;
     assert_eq!(report.counts.skipped, 1);
-    assert_eq!(detail(&data, ID)?.title, "第二版标题");
-    assert_eq!(versions(&data, ID)?.len(), 2);
+    assert_eq!(article_service().detail(&data, ID)?.title, "第二版标题");
+    assert_eq!(article_service().versions(&data, ID)?.len(), 2);
     Ok(())
 }
 
@@ -410,8 +427,8 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
     let tmp = tempfile::tempdir()?;
     let data = tmp.path();
     run_with_cdp(data, false)?;
-    let before = detail(data, ID)?;
-    let before_versions = versions(data, ID)?;
+    let before = article_service().detail(data, ID)?;
+    let before_versions = article_service().versions(data, ID)?;
     let listener = mock_browser(data)?;
     let server = std::thread::spawn(move || {
         serve_tab(
@@ -445,25 +462,25 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
         );
     });
 
-    let err_deleted = block_on(resync_article(data, None, ID, |_| true))
+    let err_deleted = block_on(article_service().resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_deleted.contains("已删除"));
 
-    let err_blocked = block_on(resync_article(data, None, ID, |_| true))
+    let err_blocked = block_on(article_service().resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_blocked.contains("需要登录") && !err_blocked.contains("已删除"));
 
-    let err_redirect = block_on(resync_article(data, None, ID, |_| true))
+    let err_redirect = block_on(article_service().resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(err_redirect.contains("跳转") && !err_redirect.contains("已删除"));
 
-    let err_incomplete = block_on(resync_article(data, None, ID, |_| true))
+    let err_incomplete = block_on(article_service().resync_article(data, None, ID, |_| true))
         .err()
         .unwrap()
         .to_string();
@@ -472,14 +489,14 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
 
     // Non-existent article & tampered source_url rejected without hitting browser.
     assert_eq!(
-        block_on(resync_article(data, None, "999999", |_| true))
+        block_on(article_service().resync_article(data, None, "999999", |_| true))
             .err()
             .unwrap()
             .to_string(),
         "文章不存在"
     );
-    assert!(detail(data, ID)? == before);
-    assert_eq!(versions(data, ID)?, before_versions);
+    assert!(article_service().detail(data, ID)? == before);
+    assert_eq!(article_service().versions(data, ID)?, before_versions);
     assert_eq!(count_dirs(&data.join("采集数据/X/示例名")), 1);
 
     db::open(data)?.execute(
@@ -487,7 +504,7 @@ fn failures_preserve_local_data_and_do_not_misreport_general_error_as_deleted() 
         [ID],
     )?;
     assert_eq!(
-        block_on(resync_article(data, None, ID, |_| true))
+        block_on(article_service().resync_article(data, None, ID, |_| true))
             .err()
             .unwrap()
             .to_string(),
@@ -550,7 +567,12 @@ fn db_commit_failure_cleans_new_archive_and_success_updates_batch_media() -> Imp
 
     let batch = Batch::default();
     block_on(batch.execute(data, None, Trigger::Manual))?;
-    assert_eq!(history::list(data)?.records[0].media.remaining, 1);
+    assert_eq!(
+        article_service().history_list(data)?.records[0]
+            .media
+            .remaining,
+        1
+    );
     assert_eq!(count_dirs(&data.join("采集数据/X/示例")), 1);
 
     // Inject DB commit failure: newly staged/renamed archive directory must be rolled back & removed.
@@ -558,22 +580,32 @@ fn db_commit_failure_cleans_new_archive_and_success_updates_batch_media() -> Imp
         "CREATE TRIGGER reject_version BEFORE INSERT ON article_versions
          BEGIN SELECT RAISE(ABORT, '入库写入失败'); END;",
     )?;
-    let failed = block_on(resync_article(data, None, "101", |_| true))
+    let failed = block_on(article_service().resync_article(data, None, "101", |_| true))
         .err()
         .unwrap()
         .to_string();
     assert!(failed.contains("入库写入失败"));
-    assert_eq!(versions(data, "101")?.len(), 1);
+    assert_eq!(article_service().versions(data, "101")?.len(), 1);
     assert_eq!(count_dirs(&data.join("采集数据/X/示例")), 1);
-    assert_eq!(history::list(data)?.records[0].media.remaining, 1);
+    assert_eq!(
+        article_service().history_list(data)?.records[0]
+            .media
+            .remaining,
+        1
+    );
 
     // Remove trigger and succeed: v2 saved, batch_media remaining updated to 0.
     db::open(data)?.execute_batch("DROP TRIGGER reject_version;")?;
-    let ok = block_on(resync_article(data, None, "101", |_| true))?;
+    let ok = block_on(article_service().resync_article(data, None, "101", |_| true))?;
     server.join().unwrap();
     assert_eq!(ok.versions.len(), 2);
     assert!(ok.missing.is_empty());
     assert_eq!(count_dirs(&data.join("采集数据/X/示例")), 2);
-    assert_eq!(history::list(data)?.records[0].media.remaining, 0);
+    assert_eq!(
+        article_service().history_list(data)?.records[0]
+            .media
+            .remaining,
+        0
+    );
     Ok(())
 }

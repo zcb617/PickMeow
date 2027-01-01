@@ -1,23 +1,14 @@
-use super::{author, browser, require_collectable, x, ImportResult, Path, Settings};
+use super::{author, require_collectable, x, ImportResult, Path, Settings};
 use crate::{
     models::{
         archive::Snapshot,
         metrics::{Candidate, Failure, History, Observation},
     },
-    repositories::archive::{
-        history::lease,
-        metrics::{self as store, ResultEntry},
-    },
+    repositories::archive::metrics as store,
 };
 use serde_json::Value;
 
-const DAY: i64 = 86_400_000;
-fn due(published: i64, started: i64, slot: i64, last: Option<i64>) -> bool {
-    let age = started.saturating_sub(published);
-    (0..=4 * DAY).contains(&age)
-        && last
-            .is_none_or(|prev| slot > prev && (age < 2 * DAY || slot.saturating_sub(prev) >= DAY))
-}
+use crate::services::interaction::{due, DAY};
 
 pub(super) fn queue(
     data: &Path,
@@ -59,7 +50,7 @@ pub(super) fn parse(time: String, raw: &Value) -> ImportResult<Option<Snapshot>>
     Ok(values(&s).iter().any(Option::is_some).then_some(s))
 }
 
-fn present(snapshots: Vec<Snapshot>) -> History {
+pub(in super::super) fn present(snapshots: Vec<Snapshot>) -> History {
     let mut latest: [Option<(String, i64)>; 5] = Default::default();
     let mut rows = vec![];
     for s in snapshots {
@@ -77,21 +68,19 @@ fn present(snapshots: Vec<Snapshot>) -> History {
     History { rows, latest }
 }
 
-pub fn history(data: &Path, id: &str) -> ImportResult<History> {
-    Ok(present(store::history(data, id)?))
-}
-
 pub(super) async fn observe(
+    page: &mut x::article::ReviewPage,
     data: &Path,
     port: Option<&Path>,
     settings: &Settings,
     a: &Candidate,
 ) -> ImportResult<Snapshot> {
     require_collectable(data, a.handle.trim_start_matches('@'))?;
-    observe_article(port, settings, a).await
+    observe_article(page, port, settings, a).await
 }
 
-async fn observe_article(
+pub(in super::super) async fn observe_article(
+    page: &mut x::article::ReviewPage,
     port: Option<&Path>,
     settings: &Settings,
     a: &Candidate,
@@ -100,46 +89,20 @@ async fn observe_article(
     if id != a.id || !handle.eq_ignore_ascii_case(a.handle.trim_start_matches('@')) {
         return Err("原帖链接与本地文章或作者不一致，已保留互动记录，请检查原帖".into());
     }
-    let (time, raw) =
-        x::article::observe(settings.clone(), port, &handle, &x::post_url(&handle, &id)).await?;
-    parse(time, &raw)?.ok_or_else(|| "未读到有效的互动数据，已有记录不变，请稍后重试".into())
+    let (time, raw) = page
+        .observe(settings.clone(), port, &handle, &x::post_url(&handle, &id))
+        .await?;
+    let snapshot = parse(time, &raw)?.ok_or("未读到有效的互动数据，已有记录不变，请稍后重试")?;
+    Ok(snapshot)
 }
 
-pub(super) fn failure(a: &Candidate, message: String) -> ImportResult<Failure> {
+pub(in super::super) fn failure(a: &Candidate, message: String) -> ImportResult<Failure> {
     Ok(Failure {
         id: a.id.clone(),
         title: a.title.clone(),
         at: author::now_ms()?,
         message,
     })
-}
-
-pub async fn sync_one(
-    data: &Path,
-    port: Option<&Path>,
-    id: &str,
-    waiting: impl Fn(bool) -> bool,
-) -> ImportResult<History> {
-    let _lease = lease(data)?.ok_or("另一客户端正在采集")?;
-    let a = store::candidates(data, Some(id), None)?
-        .pop()
-        .ok_or("文章不存在")?;
-    let result = match browser::load(data) {
-        Ok(settings) => {
-            let _browser = browser::acquire_reported(&settings, || true, waiting).await?;
-            observe_article(port, &settings, &a).await
-        }
-        Err(error) => Err(error),
-    };
-    match result {
-        Ok(s) => store::record(data, id, None, ResultEntry::Success(&s))?,
-        Err(e) => {
-            let f = failure(&a, e.to_string())?;
-            store::record(data, id, None, ResultEntry::Failed(&f))?;
-            return Err(e);
-        }
-    }
-    history(data, id)
 }
 
 #[cfg(test)]

@@ -57,6 +57,23 @@ def seed_local_media(home, sample):
 
 
 class TestShortPostLibrary(AppTest):
+    def test_comments_follow_the_selected_article_or_short_post(self):
+        seed_archive(self.home)
+        database, = self.home.glob('.tmp*/library.sqlite')
+        with closing(sqlite3.connect(database.as_uri() + '?mode=rw', uri=True)) as db, db:
+            db.execute("INSERT INTO x_reply_scans(root_id) VALUES('7')")
+            reply = {'id': '77', 'url': 'https://x.com/reader/status/77', 'text': '本地评论正文',
+                     'published_ms': 1740000001000, 'author': {'name': '读者', 'handle': 'reader'},
+                     'media': [], 'metrics': {}, 'replying_to': {'handle': 'demo', 'post_id': '7'}}
+            db.execute("INSERT INTO x_replies VALUES('7','77','7',?)", (json.dumps(reply),))
+        self._js('location.reload()')
+        self.wait_text('长文正文内容', '本地评论正文', '@reader', '回复 @demo')
+        self.click('短文')
+        self.wait_text('最新短文', '尚未采集评论')
+        self.assertFalse(self._js("return document.body.innerText.includes('本地评论正文')"))
+        self.fill('搜索本地素材', '第二段 引用笔记')
+        self.wait_text('末段全文', '已保存 1 条', '本地评论正文', '@reader')
+
     def test_short_post_virtual_scroll_and_restore_media(self):
         seed_archive(self.home)
         database, = self.home.glob('.tmp*/library.sqlite')

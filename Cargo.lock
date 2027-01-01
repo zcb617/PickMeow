@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "social-desktop"
-version = "0.2.10"
+version = "0.3.2"
 dependencies = [
  "social-api",
  "social-dao",

@@ -10,7 +10,7 @@ use crate::{
 use std::path::Path;
 
 #[derive(Default)]
-struct BrowserSession(Option<(Settings, browser::Use)>);
+pub(in super::super) struct BrowserSession(Option<(Settings, browser::Use)>);
 
 impl BrowserSession {
     async fn settings(
@@ -65,39 +65,7 @@ fn missing(article: &Article, (cover, avatar): (bool, bool)) -> Vec<MediaGap> {
     gaps
 }
 
-/// Manual only. Revalidate identity and eligibility before I/O and before publishing.
-/// A repeat after success is a no-op, with no browser requests or new snapshots.
-pub async fn repair_media(
-    data: &Path,
-    port: Option<&Path>,
-    id: &str,
-    progress: impl FnMut(RepairProgress),
-    waiting: impl Fn(bool) -> bool,
-) -> ImportResult<MediaRepair> {
-    let _lease = store::lease(data)?.ok_or("另一客户端正在采集")?;
-    use super::history::manual;
-    let op = manual::start("media", id.into(), Some(id.into()))?;
-    let result = repair_one(
-        data,
-        port,
-        id,
-        None,
-        progress,
-        &mut BrowserSession::default(),
-        waiting,
-    )
-    .await;
-    manual::finish(data, op, result, |op, item| {
-        manual::media(
-            op,
-            item.saved,
-            item.saved + item.remaining.len(),
-            &item.remaining,
-        )
-    })
-}
-
-async fn repair_one(
+pub(in super::super) async fn repair_one(
     data: &Path,
     port: Option<&Path>,
     id: &str,
@@ -159,25 +127,7 @@ async fn repair_one(
     })
 }
 
-/// Only retry missing media from newly archived articles of this run. Each article
-/// commits independently so closing the client never discards previous successes.
-pub async fn repair_batch_media(
-    data: &Path,
-    port: Option<&Path>,
-    id: i64,
-    progress: impl FnMut(MediaProgress),
-    waiting: impl Fn(bool) -> bool,
-) -> ImportResult<MediaResult> {
-    use super::history::manual;
-    let _lease = store::lease(data)?.ok_or("另一客户端正在采集")?;
-    let op = manual::start("media", format!("采集任务 #{id}"), None)?;
-    let result = repair_batch(data, port, id, progress, waiting).await;
-    manual::finish(data, op, result, |op, item| {
-        manual::media(op, item.saved, item.planned, &item.issues)
-    })
-}
-
-async fn repair_batch(
+pub(in super::super) async fn repair_batch(
     data: &Path,
     port: Option<&Path>,
     id: i64,

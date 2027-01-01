@@ -12,6 +12,49 @@ use serde::Serialize;
 #[derive(Serialize)]
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
+pub struct ReplyListDto {
+    success: Option<bool>,
+    posts: Vec<ReplyDto>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+struct ReplyDto {
+    id: String,
+    name: String,
+    handle: String,
+    text: String,
+    published_ms: JsInteger,
+    replying_to: Option<String>,
+}
+impl TryFrom<crate::models::short_post::ReplyList> for ReplyListDto {
+    type Error = &'static str;
+    fn try_from(list: crate::models::short_post::ReplyList) -> Result<Self, Self::Error> {
+        let posts = list
+            .posts
+            .into_iter()
+            .map(|p| {
+                Ok(ReplyDto {
+                    id: p.id,
+                    name: p.author.name,
+                    handle: p.author.handle,
+                    text: p.text,
+                    published_ms: p.published_ms.try_into()?,
+                    replying_to: p.replying_to.and_then(|r| r.handle),
+                })
+            })
+            .collect::<Result<_, Self::Error>>()?;
+        Ok(Self {
+            success: list.success,
+            posts,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
 pub struct PostTaskDto {
     id: JsInteger,
     started: JsInteger,

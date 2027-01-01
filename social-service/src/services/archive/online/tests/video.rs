@@ -1,6 +1,5 @@
-use super::{
-    column_page, detail, follow_author, mock_browser, serve_tab, Batch, ImportResult, ID, URL,
-};
+use super::{article_service, ArticleService};
+use super::{column_page, follow_author, mock_browser, serve_tab, Batch, ImportResult, ID, URL};
 use crate::{
     models::sync_settings::SyncSettings,
     platforms::x::article::TEST_MEDIA_ELAPSED,
@@ -187,8 +186,13 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
         serve_tab(&listener, URL, bulk);
     });
     let slot = now.timestamp_millis();
-    block_on(Batch::default().scheduled(data, None, super::scheduled_articles(data, slot)?))?;
-    let old = detail(data, ID)?;
+    block_on(article_service().scheduled(
+        &Batch::default(),
+        data,
+        None,
+        super::scheduled_articles(data, slot)?,
+    ))?;
+    let old = article_service().detail(data, ID)?;
     assert_eq!(old.blocks[1].file.as_deref(), Some("图片/001.jpg"));
     assert_eq!(old.blocks[2].file.as_deref(), Some("视频/001.mp4"));
     assert_eq!(
@@ -205,10 +209,12 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     sync_settings::save(data, custom)?;
     fs::write(data.join("project/video-max-mib"), "36")?;
     fs::write(data.join("project/bulk"), "")?;
-    let result = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
+    let result = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(result.saved, 1);
     assert_eq!(
-        detail(data, ID)?.blocks[4].file.as_deref(),
+        article_service().detail(data, ID)?.blocks[4]
+            .file
+            .as_deref(),
         Some("视频/002.webm")
     );
     assert_eq!(fs::read(original.join("视频/001.mp4"))?, snapshot);
@@ -231,7 +237,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     )?;
     // A larger setting must let a normal capture continue past the old 240s deadline.
     TEST_MEDIA_ELAPSED.set(Duration::from_secs(241));
-    let resynced = block_on(archive::resync_article(data, None, ID, |_| true))?;
+    let resynced = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     TEST_MEDIA_ELAPSED.set(Duration::ZERO);
     assert!(resynced.missing.is_empty());
     assert_ne!(resynced.article.relative, old.relative);
@@ -245,7 +251,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
         "first.mp4\nsecond.webm\nsecond.webm\nfirst.mp4\nsecond.webm\n"
     );
     fs::write(data.join("project/limit"), "")?;
-    let restricted = block_on(archive::resync_article(data, None, ID, |_| true))?;
+    let restricted = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     assert!(restricted.restricted);
     assert_eq!(restricted.missing.len(), 2);
     assert!(restricted
@@ -266,7 +272,7 @@ fn scheduled_video_collection_repair_and_manual_resync_share_only_the_project_do
     );
     fs::remove_file(data.join("project/limit"))?;
     fs::write(data.join("project/bulk"), "")?;
-    let bulk = block_on(archive::resync_article(data, None, ID, |_| true))?;
+    let bulk = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     assert!(bulk.missing.is_empty());
     let archive = Path::new(&bulk.article.root).join(&bulk.article.relative);
     let saved: Vec<_> = bulk
@@ -317,9 +323,14 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
         }
     });
     let slot = now.timestamp_millis();
-    block_on(Batch::default().scheduled(data, None, super::scheduled_articles(data, slot)?))?;
-    let initial = archive::detail(data, ID)?;
-    let initial_version = archive::versions(data, ID)?[0].version_id;
+    block_on(article_service().scheduled(
+        &Batch::default(),
+        data,
+        None,
+        super::scheduled_articles(data, slot)?,
+    ))?;
+    let initial = article_service().detail(data, ID)?;
+    let initial_version = article_service().versions(data, ID)?[0].version_id;
     let base = Path::new(&initial.root).join(&initial.relative);
     let raw_before = fs::read(base.join("原始数据.json"))?;
     let known = "视频大小 116.6 MiB，超过同步上限 32 MiB";
@@ -335,9 +346,9 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
         }
     };
     assert_sources(&initial, known, unknown);
-    let batch = archive::history::list(data)?.records[0].id;
+    let batch = article_service().history_list(data)?.records[0].id;
     let first_reason = || -> ImportResult<String> {
-        let attempts = archive::history::details(data, batch)?;
+        let attempts = article_service().details(data, batch)?;
         Ok(attempts[0].report.as_ref().unwrap().items[0].reason.clone())
     };
     assert_eq!(
@@ -356,8 +367,8 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
         Ok(())
     };
     change_limit(36)?;
-    assert_sources(&archive::detail(data, ID)?, known, unknown);
-    let resynced = block_on(archive::resync_article(data, None, ID, |_| true))?;
+    assert_sources(&article_service().detail(data, ID)?, known, unknown);
+    let resynced = block_on(article_service().resync_article(data, None, ID, |_| true))?;
     let new_known = "视频大小 116.6 MiB，超过同步上限 36 MiB";
     let new_unknown = "视频超过同步上限 36 MiB";
     assert_sources(&resynced.article, new_known, new_unknown);
@@ -370,12 +381,12 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
     );
     fs::remove_file(data.join("project/known-size"))?;
     change_limit(40)?;
-    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
+    let repaired = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
     assert_eq!(repaired.remaining, ["视频/002：视频超过同步上限 40 MiB"]);
     for current in [
-        archive::detail(data, ID)?,
-        archive::version_detail(data, ID, resynced.version_id)?,
+        article_service().detail(data, ID)?,
+        article_service().version_detail(data, ID, resynced.version_id)?,
     ] {
         assert!(current.blocks[2].missing.is_none());
         assert!(current.blocks[2].online_video_url.is_none());
@@ -385,9 +396,9 @@ fn video_failure_uses_original_limit_and_mixed_repair_changes_only_the_successfu
     let current: Value = serde_json::from_slice(&fs::read(archive.join("原始数据.json"))?)?;
     assert!(current["blocks"][2].get("missing_reason").is_none());
     assert_eq!(current["blocks"][4]["missing_reason"], new_unknown);
-    assert_eq!(archive::list(data)?[0].missing, 1);
+    assert_eq!(article_service().list(data)?[0].missing, 1);
     assert_sources(
-        &archive::version_detail(data, ID, initial_version)?,
+        &article_service().version_detail(data, ID, initial_version)?,
         known,
         unknown,
     );
@@ -410,7 +421,7 @@ fn unreadable_video_response_preserves_images_and_never_uses_dom_video_urls() ->
     });
     let collected = block_on(archive::collect(data, None, URL))?;
     assert_eq!(collected.missing.len(), 2);
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     assert_eq!(article.blocks[1].file.as_deref(), Some("图片/001.jpg"));
     for index in [2, 4] {
         assert!(article.blocks[index].url.is_none());
@@ -443,7 +454,7 @@ fn direct_dom_video_uses_the_project_when_article_response_is_unreadable() -> Im
     });
     let collected = block_on(archive::collect(data, None, URL))?;
     assert!(collected.missing.is_empty());
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     assert_eq!(article.blocks[1].file.as_deref(), Some("图片/001.jpg"));
     assert_eq!(article.blocks[2].file.as_deref(), Some("视频/001.webm"));
     assert_eq!(
@@ -493,7 +504,7 @@ fn twenty_images_and_three_videos_repair_only_the_failed_video() -> ImportResult
     let collected = block_on(archive::collect(data, None, URL))?;
     assert_eq!(collected.missing.len(), 1);
     assert!(collected.missing[0].starts_with("视频/002"));
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     let folder = Path::new(&article.root).join(&article.relative);
     let mut images = Vec::new();
     for index in 1..=20 {
@@ -510,9 +521,9 @@ fn twenty_images_and_three_videos_repair_only_the_failed_video() -> ImportResult
         fs::read_to_string(data.join("project/calls"))?,
         "first.mp4\nsecond.webm\nthird.mp4\n"
     );
-    let repaired = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
+    let repaired = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repaired.saved, 1);
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     assert_eq!(article.blocks[22].file.as_deref(), Some("视频/002.webm"));
     assert_eq!(fs::read(folder.join("视频/001.mp4"))?, first);
     assert_eq!(fs::read(folder.join("视频/003.mp4"))?, third);
@@ -570,7 +581,7 @@ fn last_video_exhausting_article_time_never_publishes_any_staged_media() -> Impo
         find_timeout(block_on(archive::collect(data, None, URL)).map(|_| ()))?
             .contains("超过 3 秒")
     );
-    assert!(archive::list(data)?.is_empty());
+    assert!(article_service().list(data)?.is_empty());
     assert_eq!(fs::read_dir(&parent)?.count(), 0);
     assert_eq!(calls()?, "first.mp4\nsecond.webm\n");
 
@@ -578,28 +589,28 @@ fn last_video_exhausting_article_time_never_publishes_any_staged_media() -> Impo
         block_on(archive::collect(data, None, URL))?.missing.len(),
         2
     );
-    let old = detail(data, ID)?;
+    let old = article_service().detail(data, ID)?;
     let path = Path::new(&old.root).join(&old.relative);
     let raw = fs::read(path.join("原始数据.json"))?;
-    let versions = archive::versions(data, ID)?.len();
-    assert!(
-        find_timeout(block_on(archive::resync_article(data, None, ID, |_| true)).map(|_| ()))?
-            .contains("超过 3 秒")
-    );
-    assert_eq!(archive::versions(data, ID)?.len(), versions);
+    let versions = article_service().versions(data, ID)?.len();
+    assert!(find_timeout(
+        block_on(article_service().resync_article(data, None, ID, |_| true)).map(|_| ())
+    )?
+    .contains("超过 3 秒"));
+    assert_eq!(article_service().versions(data, ID)?.len(), versions);
     assert_eq!(fs::read_dir(&parent)?.count(), 1);
-    assert!(detail(data, ID)? == old);
+    assert!(article_service().detail(data, ID)? == old);
     assert_eq!(calls()?, "first.mp4\nsecond.webm\nfirst.mp4\nsecond.webm\n");
 
     assert!(with_limit(&mut || find_timeout(
-        block_on(archive::repair_media(data, None, ID, |_| {}, |_| true)).map(|_| ())
+        block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true)).map(|_| ())
     ))?
     .contains("补采媒体超时（超过 600 秒）"));
     assert_eq!(
         calls()?,
         "first.mp4\nsecond.webm\nfirst.mp4\nsecond.webm\nfirst.mp4\nsecond.webm\n"
     );
-    assert!(detail(data, ID)? == old);
+    assert!(article_service().detail(data, ID)? == old);
     assert_eq!(fs::read(path.join("原始数据.json"))?, raw);
     assert_eq!(fs::read_dir(path.join("视频"))?.count(), 0);
     assert!(!fs::read_dir(&path)?
@@ -636,7 +647,13 @@ fn a_failed_video_setup_is_not_repeated_and_does_not_skip_the_following_image() 
         .iter()
         .all(|reason| reason.contains("初始化视频下载环境失败")));
     assert_eq!(
-        detail(data, ID)?.blocks.last().unwrap().file.as_deref(),
+        article_service()
+            .detail(data, ID)?
+            .blocks
+            .last()
+            .unwrap()
+            .file
+            .as_deref(),
         Some("图片/001.jpg")
     );
     assert_eq!(
@@ -644,7 +661,7 @@ fn a_failed_video_setup_is_not_repeated_and_does_not_skip_the_following_image() 
         "attempt\n"
     );
     assert!(!data.join("project/calls").exists());
-    let repair = block_on(archive::repair_media(data, None, ID, |_| {}, |_| true))?;
+    let repair = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
     assert_eq!(repair.remaining.len(), 3);
     assert_eq!(
         fs::read_to_string(data.join("project/checks"))?,
@@ -720,7 +737,7 @@ wait
                 phase == "download"
             );
             assert!(
-                archive::shutdown_x_article_jobs(),
+                article_service().shutdown_x_article_jobs(),
                 "exit did not observe cleanup"
             );
             // Check cleanup before joining; the exit hook's wait must be sufficient on its own.
@@ -734,7 +751,7 @@ wait
                 .expect("shutdown failed to cancel collection")
                 .to_string()
                 .contains("客户端正在退出"));
-            assert!(archive::list(data)?.is_empty());
+            assert!(article_service().list(data)?.is_empty());
             std::thread::sleep(Duration::from_secs(2));
             assert!(!leak.exists(), "a descendant survived the desktop shutdown");
             #[cfg(target_os = "linux")]
@@ -795,7 +812,7 @@ fn a_single_video_timeout_does_not_archive_its_partial_file_or_skip_the_followin
         fs::read_to_string(data.join("project/calls"))?,
         "first.mp4\n"
     );
-    let article = detail(data, ID)?;
+    let article = article_service().detail(data, ID)?;
     let path = Path::new(&article.root).join(&article.relative);
     assert!(path.join("图片/001.jpg").is_file());
     assert_eq!(fs::read_dir(path.join("视频"))?.count(), 0);

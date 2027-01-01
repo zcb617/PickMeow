@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import XReplies from './XReplies.vue';
 import { ref, watch } from 'vue';
 import { getArticle, openSource, type Article, type Row } from '../api/library';
 import ArticleText from './ArticleText.vue';
@@ -87,6 +88,7 @@ async function openOriginal() {
           >
             {{ detail.excerpt }}
           </p>
+          <XReplies :id="row.id" />
         </template>
         <p v-else-if="error" role="alert">{{ error }}</p>
         <p v-else role="status">正在读取正文…</p>

@@ -5,10 +5,10 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub(super) static JOBS: LazyLock<Jobs> = LazyLock::new(Jobs::default);
+pub(crate) static JOBS: LazyLock<Jobs> = LazyLock::new(Jobs::default);
 pub(super) const EXITING: &str = "客户端正在退出，本次 XBrowser 采集未完成";
 
-pub(super) struct Jobs {
+pub(crate) struct Jobs {
     active: Mutex<usize>,
     finished: Condvar,
     exiting: watch::Sender<bool>,
@@ -25,7 +25,7 @@ impl Default for Jobs {
 }
 
 impl Jobs {
-    pub(super) fn begin(&self) -> ImportResult<Job<'_>> {
+    pub(in crate::platforms::x) fn begin(&self) -> ImportResult<Job<'_>> {
         let mut active = self.active.lock().unwrap();
         if *self.exiting.borrow() {
             return Err(EXITING.into());
@@ -45,10 +45,10 @@ impl Jobs {
     }
 }
 
-pub(super) struct Job<'a>(&'a Jobs);
+pub(in crate::platforms::x) struct Job<'a>(&'a Jobs);
 
 impl Job<'_> {
-    pub(super) fn exiting(&self) -> watch::Receiver<bool> {
+    pub(in crate::platforms::x) fn exiting(&self) -> watch::Receiver<bool> {
         self.0.exiting.subscribe()
     }
 }

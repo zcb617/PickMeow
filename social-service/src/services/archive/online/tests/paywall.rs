@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    models::batch::{Outcome, Trigger},
-    services::archive::versions,
-};
+use crate::models::batch::{Outcome, Trigger};
 use tauri::async_runtime::block_on;
 
 #[test]
@@ -60,8 +57,8 @@ fn batch_skips_locked_article_collects_next_and_advances() -> ImportResult<()> {
     let batch = Batch::default();
     block_on(batch.run(data, None, Trigger::Manual, |_| true))?;
     server.join().unwrap();
-    let tasks = history::list(data)?;
-    let attempts = history::details(data, tasks.records[0].id)?;
+    let tasks = article_service().history_list(data)?;
+    let attempts = article_service().details(data, tasks.records[0].id)?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].outcome, Outcome::Complete);
     assert_eq!(attempts[0].images, 0);
@@ -81,7 +78,7 @@ fn batch_skips_locked_article_collects_next_and_advances() -> ImportResult<()> {
     let through: i64 =
         db::open(data)?.query_row("SELECT through_ms FROM account_sync", [], |r| r.get(0))?;
     assert_eq!(through, report.to);
-    assert_eq!(list(data)?.len(), 1);
+    assert_eq!(article_service().list(data)?.len(), 1);
     Ok(())
 }
 
@@ -90,7 +87,7 @@ fn manual_paywall_explains_skip_without_publishing_or_replacing_history() -> Imp
     let tmp = tempfile::tempdir()?;
     let data = tmp.path();
     run_with_cdp(data, false)?;
-    let original = detail(data, ID)?;
+    let original = article_service().detail(data, ID)?;
     let path = Path::new(&original.root)
         .join(&original.relative)
         .join("原始数据.json");
@@ -103,7 +100,7 @@ fn manual_paywall_explains_skip_without_publishing_or_replacing_history() -> Imp
         }
     });
     let single = block_on(collect(data, None, other)).err().unwrap();
-    let resync = block_on(resync_article(data, None, ID, |_| true))
+    let resync = block_on(article_service().resync_article(data, None, ID, |_| true))
         .err()
         .unwrap();
     server.join().unwrap();
@@ -112,9 +109,12 @@ fn manual_paywall_explains_skip_without_publishing_or_replacing_history() -> Imp
         assert!(error.to_string().contains("付费订阅专属"));
     }
     assert!(!data.join("采集失败截图").exists());
-    assert_eq!(list(data)?.len(), 1);
-    assert_eq!(versions(data, ID)?.len(), 1);
-    assert_eq!(detail(data, ID)?.relative, original.relative);
+    assert_eq!(article_service().list(data)?.len(), 1);
+    assert_eq!(article_service().versions(data, ID)?.len(), 1);
+    assert_eq!(
+        article_service().detail(data, ID)?.relative,
+        original.relative
+    );
     assert_eq!(fs::read(path)?, before);
     Ok(())
 }

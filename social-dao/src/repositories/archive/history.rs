@@ -163,12 +163,20 @@ pub fn attempts(data: &Path, id: i64) -> ImportResult<Vec<Attempt>> {
     Ok(result)
 }
 
-pub fn screenshot(data: &Path, id: i64, sequence: usize, index: usize) -> ImportResult<Vec<u8>> {
+pub fn screenshot_name(
+    data: &Path,
+    id: i64,
+    sequence: usize,
+    index: usize,
+) -> ImportResult<String> {
     let names: String = db::open(data)?.query_row(
         "SELECT screenshots FROM batch_attempts WHERE run_id=?1 AND sequence=?2",
         params![id, i64::try_from(sequence)?],
         |r| r.get(0),
     )?;
     let names: Vec<String> = serde_json::from_str(&names)?;
-    super::screenshots::read(data, names.get(index).ok_or("没有这张截图")?)
+    names
+        .into_iter()
+        .nth(index)
+        .ok_or_else(|| "没有这张截图".into())
 }

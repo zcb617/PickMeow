@@ -48,6 +48,22 @@ fn column_response(url: &str, page: &Value, scrolled: bool) -> Option<(String, S
 }
 
 pub fn serve_tab(listener: &TcpListener, url: &str, row: Value) {
+    assert!(!serve_window(listener, url, &row), "长文必须复用原帖页");
+}
+
+#[cfg(test)]
+pub(crate) fn serve_replies(listener: &TcpListener, id: &str) {
+    assert!(serve_window(
+        listener,
+        &format!("https://x.com/i/status/{id}"),
+        &Value::Null
+    ));
+}
+
+fn serve_window(listener: &TcpListener, expected: &str, fixture: &Value) -> bool {
+    let mut replies = false;
+    let mut url = expected.to_owned();
+    let mut row = fixture.clone();
     let (mut http, _) = listener.accept().unwrap();
     for line in BufReader::new(&http).lines() {
         if line.unwrap().is_empty() {
@@ -74,7 +90,10 @@ pub fn serve_tab(listener: &TcpListener, url: &str, row: Value) {
         let result = match method {
             "Target.createTarget" => {
                 assert_eq!(params["url"], "about:blank");
-                assert_eq!(params["background"], false);
+                replies = params["newWindow"] == true;
+                if !replies {
+                    assert_eq!(params["background"], false);
+                }
                 json!({"targetId":"owned"})
             }
             "Target.attachToTarget" => {
@@ -83,16 +102,33 @@ pub fn serve_tab(listener: &TcpListener, url: &str, row: Value) {
             }
             "Network.enable" => {
                 assert!(
-                    url.ends_with("/articles")
+                    replies
+                        || url.ends_with("/articles")
                         || url.starts_with("https://x.com/") && url.contains("/status/")
                 );
                 watching = true;
                 json!({})
             }
             "Page.navigate" => {
-                assert_eq!(params["url"], url);
+                if replies || url.contains("/status/") && row.get("article_response").is_none() {
+                    if !replies {
+                        assert_eq!(params["url"], url);
+                    }
+                    url = params["url"].as_str().unwrap().to_owned();
+                    let id = url.rsplit('/').next().unwrap();
+                    if fixture.is_null() {
+                        assert_eq!(url, expected);
+                    }
+                    let reply = json!({"rest_id":"9011","legacy":{"conversation_id_str":id,"in_reply_to_status_id_str":id,"created_at":"Wed Jan 01 00:00:01 +0000 2025","full_text":"测试回帖"},"core":{"user_results":{"result":{"core":{"screen_name":"Reader","name":"读者"}}}}});
+                    row["article_response"] = json!({"data":{"threaded_conversation_with_injections_v2":{"instructions":[
+                        {"type":"TimelineAddEntries","entries":[{"content":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":{"rest_id":id,"legacy":{"reply_count":8}}}}}},{"content":{"items":[{"item":{"itemContent":{"itemType":"TimelineTweet","tweet_results":{"result":reply}}}}]}}]},
+                        {"type":"TimelineTerminateTimeline","direction":"Bottom"}
+                    ]}}});
+                } else {
+                    assert_eq!(params["url"], url);
+                }
                 navigations += 1;
-                if let Some(body) = row.get("article_response") {
+                if let Some(body) = row.get("article_response").filter(|_| watching || replies) {
                     assert!(watching, "watch detail responses before navigation");
                     response = Some(body.to_string());
                     let post = url.rsplit('/').next().unwrap();
@@ -135,7 +171,7 @@ pub fn serve_tab(listener: &TcpListener, url: &str, row: Value) {
                     }
                     let page = if scrolled { &row["after_scroll"] } else { &row };
                     if let Some((api, body)) =
-                        column_response(url, page, scrolled).filter(|_| response.is_none())
+                        column_response(&url, page, scrolled).filter(|_| response.is_none())
                     {
                         response = Some(body);
                         for (event, mut params) in [
@@ -200,4 +236,5 @@ pub fn serve_tab(listener: &TcpListener, url: &str, row: Value) {
         }
     }
     assert_eq!(navigations, 1);
+    replies
 }

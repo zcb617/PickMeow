@@ -12,6 +12,7 @@ use axum::{
 use connection::{PlaybackConnection, PlaybackListener};
 use futures_util::stream;
 use social_service::services::archive::video_playback::VideoPlayback;
+use social_service::services::archive::{article_service, ArticleService};
 use std::{io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
@@ -57,7 +58,7 @@ impl ArticleVideoServer {
                 let mut timer = tokio::time::interval(Duration::from_secs(60));
                 loop {
                     timer.tick().await;
-                    playback.expire();
+                    article_service().expire(&playback);
                 }
             };
             tokio::select! { result = serve => result, () = expire => unreachable!() }
@@ -78,7 +79,7 @@ impl ArticleVideoServer {
     }
 
     pub async fn shutdown(&self) {
-        self.playback().stop_all();
+        article_service().stop_all(self.playback());
         self.stop.send_replace(true);
         if let Some(mut task) = self.task.lock().await.take() {
             if tokio::time::timeout(Duration::from_secs(2), &mut task)
@@ -105,7 +106,7 @@ async fn serve(
     {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Some(video) = state.playback.open(&id) else {
+    let Some(video) = article_service().open(&state.playback, &id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let len = video.byte_len();
