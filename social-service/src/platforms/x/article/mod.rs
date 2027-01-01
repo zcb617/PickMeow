@@ -36,6 +36,7 @@ async fn read(tab: &mut Tab, handle: &str, url: &str) -> ImportResult<Capture> {
     tab.watch_optional_responses(move |src| video_slots::matches(src, &watched_id));
     tab.navigate(url).await?;
     let mut slots = Vec::<video_slots::Slot>::new();
+    let mut empty_content_state: Option<bool> = None;
     let mut previous = None;
     let mut stalled = 0;
     let mut stable = None;
@@ -44,17 +45,29 @@ async fn read(tab: &mut Tab, handle: &str, url: &str) -> ImportResult<Capture> {
         sleep(Duration::from_millis(500)).await;
         // Video metadata is best effort: slow/missing Network.getResponseBody must
         // not disrupt Markdown, images, or existing CDP page verification.
-        for (_, body) in tab.responses().await {
+        for (src, body) in tab.responses().await {
             let parsed = body
                 .as_ref()
                 .filter(|body| body.len() <= 8 * MIB)
                 .and_then(|body| serde_json::from_str::<Value>(body).ok());
-            if let Some(found) = parsed.as_ref().and_then(|v| video_slots::slots(v, id)) {
-                if found.len() >= slots.len() {
-                    slots = found;
+            if let Some(v) = parsed.as_ref() {
+                if let Some(found) = video_slots::slots(v, id) {
+                    if found.len() >= slots.len() {
+                        slots = found;
+                    }
+                }
+                if video_slots::is_article_detail_response(&src) {
+                    match video_slots::content_state_empty(v, id) {
+                        Some(false) => empty_content_state = Some(false),
+                        Some(true) if empty_content_state != Some(false) => {
+                            empty_content_state = Some(true);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
+        let allow_empty_body = empty_content_state == Some(true);
         let hints: Vec<_> = slots
             .iter()
             .map(|slot| (&slot.key, slot.urls.len()))
@@ -62,7 +75,7 @@ async fn read(tab: &mut Tab, handle: &str, url: &str) -> ImportResult<Capture> {
         let script = format!(
             "({})({}, ({}), ({}), ({}))",
             include_str!("read.js"),
-            json!({"handle":handle,"detail":url,"videoSlots":hints}),
+            json!({"handle":handle,"detail":url,"videoSlots":hints,"allowEmptyBody":allow_empty_body}),
             include_str!("dom.js"),
             include_str!("layout.js"),
             include_str!("format.js")
@@ -104,17 +117,20 @@ async fn read(tab: &mut Tab, handle: &str, url: &str) -> ImportResult<Capture> {
         }
         let mut item: Capture = serde_json::from_value(value)
             .map_err(|_| "页面格式发生变化，未读到完整长文，本次未入库，请稍后重试")?;
+        let empty_body = item.body.trim().is_empty();
         if item.url != url
             || !item.complete
             || item.title.trim().is_empty()
-            || item.body.trim().is_empty()
+            || (empty_body && !(allow_empty_body && item.blocks.is_empty()))
             || chrono::DateTime::parse_from_rfc3339(&item.published).is_err()
         {
             return Err("原帖链接、发布时间或正文不完整，本次未入库，请检查原帖后重试".into());
         }
+        item.empty_body = empty_body;
         // Wait for a second consistent reading after scrolling/lazy loading.
         let state = (
             item.body.clone(),
+            item.cover.clone(),
             item.blocks
                 .iter()
                 .map(|b| (b.kind.clone(), b.url.clone()))

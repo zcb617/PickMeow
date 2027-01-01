@@ -69,6 +69,23 @@ fn best_variant(info: &Value) -> Option<String> {
         .map(|(_, url)| url.into())
 }
 
+pub(super) fn is_article_detail_response(src: &str) -> bool {
+    Url::parse(src).ok().is_some_and(|url| {
+        url.path().ends_with("/TweetResultByRestId") || url.path().ends_with("/TweetDetail")
+    })
+}
+
+pub(super) fn content_state_empty(response: &Value, post_id: &str) -> Option<bool> {
+    let article = target(&response["data"], post_id)?;
+    let content = article.get("content_state")?;
+    let blocks = content.get("blocks")?.as_array()?;
+    let entities = content
+        .get("entityMap")
+        .or_else(|| content.get("entity_map"))?
+        .as_array()?;
+    Some(blocks.is_empty() && entities.is_empty())
+}
+
 pub(super) fn slots(response: &Value, post_id: &str) -> Option<Vec<Slot>> {
     let article = target(&response["data"], post_id)?;
     let content = &article["content_state"];
@@ -130,4 +147,86 @@ pub(super) fn slots(response: &Value, post_id: &str) -> Option<Vec<Slot>> {
         }
     }
     Some(slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn content_state_empty_requires_explicit_empty_arrays_for_target_post() {
+        assert!(is_article_detail_response(
+            "https://x.com/i/api/graphql/abc/TweetResultByRestId?variables=%7B%22tweetId%22%3A%22123%22%7D"
+        ));
+        assert!(is_article_detail_response(
+            "https://x.com/i/api/graphql/abc/TweetDetail?variables=%7B%22focalTweetId%22%3A%22123%22%7D"
+        ));
+        assert!(!is_article_detail_response(
+            "https://x.com/i/api/graphql/abc/UserArticlesTweets?variables=%7B%22tweetId%22%3A%22123%22%7D"
+        ));
+
+        let empty = json!({
+            "data": {
+                "tweetResult": {
+                    "result": {
+                        "rest_id": "123",
+                        "article": {
+                            "article_results": {
+                                "result": {
+                                    "content_state": { "blocks": [], "entityMap": [] }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(content_state_empty(&empty, "123"), Some(true));
+        assert_eq!(content_state_empty(&empty, "999"), None);
+
+        let non_empty_blocks = json!({
+            "data": {
+                "tweetResult": {
+                    "result": {
+                        "rest_id": "123",
+                        "article": {
+                            "article_results": {
+                                "result": {
+                                    "content_state": { "blocks": [{"key":"a"}], "entityMap": [] }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(content_state_empty(&non_empty_blocks, "123"), Some(false));
+
+        let non_empty_entities = json!({
+            "data": {
+                "tweetResult": {
+                    "result": {
+                        "rest_id": "123",
+                        "article": {
+                            "article_results": {
+                                "result": {
+                                    "content_state": { "blocks": [], "entity_map": [{"key":"0"}] }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(content_state_empty(&non_empty_entities, "123"), Some(false));
+
+        for incomplete in [
+            json!({"data":{"tweetResult":{"result":{"rest_id":"123","article":{"article_results":{"result":{}}}}}}}),
+            json!({"data":{"tweetResult":{"result":{"rest_id":"123","article":{"article_results":{"result":{"content_state":{"blocks":[]}}}}}}}}),
+            json!({"data":{"tweetResult":{"result":{"rest_id":"123","article":{"article_results":{"result":{"content_state":{"blocks":[],"entityMap":{}}}}}}}}}),
+        ] {
+            assert_eq!(content_state_empty(&incomplete, "123"), None);
+        }
+    }
 }

@@ -53,4 +53,6 @@ pub struct Capture {
     pub missing: Vec<String>,
     #[serde(skip)]
     pub restricted: bool,
+    #[serde(skip)]
+    pub empty_body: bool,
 }

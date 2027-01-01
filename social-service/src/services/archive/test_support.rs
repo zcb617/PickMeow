@@ -132,7 +132,12 @@ fn serve_window(listener: &TcpListener, expected: &str, fixture: &Value) -> bool
                     assert!(watching, "watch detail responses before navigation");
                     response = Some(body.to_string());
                     let post = url.rsplit('/').next().unwrap();
-                    let api = format!("https://x.com/i/api/graphql/key/TweetDetail?variables=%7B%22focalTweetId%22%3A%22{post}%22%7D");
+                    let api = row["article_response_url"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            format!("https://x.com/i/api/graphql/key/TweetDetail?variables=%7B%22focalTweetId%22%3A%22{post}%22%7D")
+                        });
                     for (method, params) in [
                         (
                             "Network.requestWillBeSent",

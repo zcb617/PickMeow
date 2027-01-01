@@ -127,7 +127,7 @@ pub(super) async fn collect_one(
     }
     if item.url != target.url
         || !item.complete
-        || item.body.trim().is_empty()
+        || (item.body.trim().is_empty() && !item.empty_body)
         || item.title.trim().is_empty()
     {
         return Err("未读到完整的原帖正文，本次未入库，请稍后重试".into());
@@ -202,9 +202,14 @@ pub(super) async fn resync_one(
         }),
     )
     .await?;
+    let existing_has_body = !existing.body.trim().is_empty()
+        || existing
+            .blocks
+            .iter()
+            .any(|b| b.kind != "text" || b.text.as_deref().is_some_and(|t| !t.trim().is_empty()));
     if item.url != target.url
         || !item.complete
-        || item.body.trim().is_empty()
+        || (item.body.trim().is_empty() && (!item.empty_body || existing_has_body))
         || item.title.trim().is_empty()
     {
         return Err("未读到完整的原帖正文，已保留原有版本，请稍后重试".into());

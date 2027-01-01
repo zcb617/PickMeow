@@ -251,7 +251,8 @@ pub fn parse(root: &Path, relative: &str) -> ImportResult<(Article, Option<Snaps
         return Err("摘录与原始数据的帖子 ID 不一致".into());
     }
     item.url = raw.url;
-    if !raw.title.trim().is_empty() {
+    let has_raw_title = !raw.title.trim().is_empty();
+    if has_raw_title {
         item.title = raw.title;
     }
     item.published = raw.published.filter(|s| !s.is_empty());
@@ -293,7 +294,7 @@ pub fn parse(root: &Path, relative: &str) -> ImportResult<(Article, Option<Snaps
         .filter_map(|b| b.text.as_deref())
         .collect::<Vec<_>>()
         .join("\n");
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && !(raw.complete == Some(true) && has_raw_title) {
         return Err("原始数据.json 和原文.md 均无可读正文".into());
     }
     item.body = if raw.body.trim().is_empty() {

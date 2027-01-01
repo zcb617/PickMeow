@@ -1,5 +1,5 @@
 // 移植自 claw_info/x_long.py 的 DOM，仅用于单篇文章。
-({handle, detail, scope, metricsOnly}) => {
+({handle, detail, scope, metricsOnly, allowEmptyBody}) => {
  const main=document.querySelector('main [data-testid=primaryColumn]');
  const rows=[], result={rows,y:Math.round(window.scrollY)};
  const visible=e=>e && e.checkVisibility() && e.getBoundingClientRect().height>0;
@@ -56,7 +56,7 @@
        e.origin==='https://x.com' && e.pathname.toLowerCase()===profile+'/superfollows/subscribe')) {
      return {...result,paywall:true};
    }
-   if (!(article || (heading && rich))) continue;
+   if (!(article || (heading && (rich || allowEmptyBody)))) continue;
    const bodyEl=rich || (article!==a ? article : null);
    if (metricsOnly) return {rows:[{url, metrics:readMetrics().metrics}]};
    let body=bodyEl ? withoutAds(bodyEl).trim() : '';
@@ -108,9 +108,12 @@
      }
      pictures.push({e:anchor,url:cache.get(anchor.pathname)||''});
    }
-   const cover=bodyEl && pictures.find(p=>!bodyEl.contains(p.e) &&
+   const cover=pictures.find(p=>(!rich || !rich.contains(p.e)) &&
        (p.e.closest('[data-testid=article-cover-image]') ||
-        (p.e.compareDocumentPosition(bodyEl)&Node.DOCUMENT_POSITION_FOLLOWING)) &&
+        (bodyEl && !bodyEl.contains(p.e) &&
+          (p.e.compareDocumentPosition(bodyEl)&Node.DOCUMENT_POSITION_FOLLOWING)) ||
+        (!rich && heading && !heading.contains(p.e) &&
+          (p.e.compareDocumentPosition(heading)&Node.DOCUMENT_POSITION_FOLLOWING))) &&
        (!p.url || /^https:\/\/pbs\.twimg\.com\/(media|card_img)\//.test(p.url)));
    if (cover) pictures.splice(pictures.indexOf(cover),1);
    if (scope && body && bodyEl) {
@@ -150,9 +153,13 @@
    const avatar=outside('img').find(e=>e.src.startsWith('https://pbs.twimg.com/profile_images/'))?.src;
    const nickname=author.innerText.split('\n').map(s=>s.trim()).find(s=>s&&!s.startsWith('@'));
    const links=[...new Set(all('a[href]').filter(e=>bodyEl?.contains(e) && !e.pathname.toLowerCase().startsWith(mediaPath) && /^https?:$/.test(e.protocol) && !e.username && !e.password).map(e=>e.href))];
-   const end=outside('[data-testid=reply]')[0] || group || bodyEl;
-   const complete=!!body && !first('[data-testid=tweet-text-show-more-link]') &&
-     Math.max(bodyEl.getBoundingClientRect().bottom,end.getBoundingClientRect().bottom)<innerHeight+1; // 页面滚动取整，末尾允许不足一像素的误差。
+   const end=outside('[data-testid=reply]')[0] || group || bodyEl || heading || article;
+   const bottom=Math.max(
+     bodyEl ? bodyEl.getBoundingClientRect().bottom : 0,
+     end ? end.getBoundingClientRect().bottom : 0,
+   );
+   const complete=(!!body || !!allowEmptyBody) && !!end && !first('[data-testid=tweet-text-show-more-link]') &&
+     bottom<innerHeight+1; // 页面滚动取整，末尾允许不足一像素的误差。
    rows.push({url,published,title:heading?.innerText.trim()||'',body,metrics,complete,links,nickname,avatar,cover:cover?.url});
  }
  if (!metricsOnly && !rows.length && alerts) {

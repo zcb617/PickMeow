@@ -15,10 +15,13 @@
   if (view.paywall) return { paywall: true };
   const row = view.rows[0];
   if (entry.metricsOnly) return row || {waiting:true};
-  if (!row?.body || !row.title || !row.published) return { waiting: true };
+  if ((!row?.body && !entry.allowEmptyBody) || !row?.title || !row.published) return { waiting: true };
   if (!row.complete) {
     window.scrollBy(0, Math.floor(innerHeight * 0.8));
     return { y: view.y };
+  }
+  if (!row.body && entry.allowEmptyBody) {
+    return { ...row, blocks: [] };
   }
   const scope = dom({ ...entry, scope: true });
   const result = layout(scope, row, entry.videoSlots, format);

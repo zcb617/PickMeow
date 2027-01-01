@@ -170,6 +170,19 @@ class XDom(unittest.TestCase):
                     {'type': 'image', 'url': 'https://pbs.twimg.com/media/photo.jpg'},
                     {'type': 'text', 'text': 'Same title follows'}])
 
+    def test_empty_body_article_requires_explicit_opt_in_and_keeps_cover(self):
+        cover = '<div data-testid="article-cover-image">' + IMAGE + '</div>'
+        for body_html in ['', '<div data-testid="twitterArticleRichTextView"></div>']:
+            with self.subTest(body_html=body_html):
+                self.render(f'<div data-testid="twitterArticleReadView">{cover}{TITLE}{body_html}</div>')
+                self.assertEqual(self.page.evaluate(READ_FORMAT, ENTRY), {'waiting': True})
+                article = self.page.evaluate(READ_FORMAT, {**ENTRY, 'allowEmptyBody': True})
+                self.assertEqual(article['title'], 'Same title')
+                self.assertEqual(article['body'], '')
+                self.assertEqual(article['blocks'], [])
+                self.assertEqual(article['cover'], 'https://pbs.twimg.com/media/photo.jpg')
+                self.assertTrue(article['complete'])
+
 
 if __name__ == '__main__':
     unittest.main()

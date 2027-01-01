@@ -8,6 +8,7 @@ use std::fs;
 
 mod batch;
 mod batch_media;
+mod empty_body;
 mod metrics_review;
 mod paywall;
 mod repair_media;
