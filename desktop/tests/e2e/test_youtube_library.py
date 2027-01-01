@@ -87,6 +87,14 @@ class TestYoutubeLibrary(AppTest):
         '''))
         return accounts
 
+    def open_youtube_library(self):
+        button = self._wait('YouTube 全部视频', lambda: self._js('''
+            const group = [...document.querySelectorAll('aside nav > details')]
+                .find(d => d.firstElementChild.textContent.trim() === 'YouTube');
+            return group?.querySelector('button') ?? null;
+        '''))
+        self._call(f"/element/{button['element-6066-11e4-a52e-4f735466cecf']}/click", {})
+
     def favorite_total(self, expected):
         return self._js(r'''
             return [...document.querySelectorAll('button')].find(button =>
@@ -137,7 +145,7 @@ class TestYoutubeLibrary(AppTest):
                 const img = document.querySelector(arguments[0] + ' img.avatar');
                 return img && img.src === arguments[1] && img.naturalWidth === 1;
             ''', selector, avatar))
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         local_avatar('.tile')
         self.click_prefix('我的收藏')
         self.click('YouTube 2')
@@ -168,7 +176,7 @@ class TestYoutubeLibrary(AppTest):
 
         for width, collapse_x in [(1200, False), (900, True)]:
             self.resize_window(width, 640)
-            self.click_prefix('全部视频')
+            self.open_youtube_library()
             self._js('''
                 const nav = document.querySelector('aside nav');
                 nav.querySelector('details').open = !arguments[0];
@@ -184,10 +192,13 @@ class TestYoutubeLibrary(AppTest):
     def test_directory_arrows_match_in_x_and_youtube(self):
         self.seed_library()
         for label in ('全部文章', '全部视频'):
-            self.click_prefix(label)
+            if label == '全部视频':
+                self.open_youtube_library()
+            else:
+                self.click_prefix(label)
             self._wait(label + '目录箭头', lambda: self._js('''
                 const items = [...document.querySelectorAll('aside nav summary')];
-                return items.length === 6 && items.every(item => {
+                return items.length === 9 && items.every(item => {
                     const arrow = getComputedStyle(item, '::before');
                     return getComputedStyle(item).listStyleType === 'none'
                         && arrow.borderRightStyle === 'solid'
@@ -205,7 +216,7 @@ class TestYoutubeLibrary(AppTest):
             db.execute('INSERT INTO youtube_channel_profiles VALUES (?,?,NULL)', (CHANNEL, 'Seven科技生活'))
             db.execute("UPDATE youtube_videos SET title='实力评测' WHERE video_id='video000000'")
             db.execute("UPDATE youtube_videos SET transcript='实力评测' WHERE video_id='video000001'")
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         for term in ('实力', 'shili', 'sl', 'shiL', 'kej shili'):
             with self.observe('list_youtube_videos') as search:
                 self.fill('搜索本地视频素材', term)
@@ -231,7 +242,7 @@ class TestYoutubeLibrary(AppTest):
             db.executemany('''INSERT INTO youtube_videos (video_id,channel_id,channel_name,title,
                 published_date,source_url,transcript,segments) VALUES (?,?,'样例',?,?,'url','text','[]')''',
                 [(f'video{i:06}', CHANNEL, '长标题' * (1 + i % 11), PUBLISHED) for i in range(24, 87)])
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self._wait('刷新到 88 条', lambda: self._js(r'''
             return [...document.querySelectorAll('nav button')].some(b => /全部视频\s+88/.test(b.innerText));
         '''))
@@ -288,7 +299,7 @@ class TestYoutubeLibrary(AppTest):
     def test_search_filter_sort_cover_and_return_to_same_scroll_position(self):
         self.resize_window(1040, 700)
         self.seed_library()
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.wait_text('归档版本 23', '互动回归样本')
         self.assertIsNone(self._find('打开原视频 ↗', 'button'))
@@ -357,7 +368,7 @@ class TestYoutubeLibrary(AppTest):
 
     def test_reader_plays_in_place_only_on_request(self):
         self.seed_library()
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.wait_text('00:00:01.250')
@@ -393,7 +404,7 @@ class TestYoutubeLibrary(AppTest):
             '''))
             self.click('关闭视频小窗')
             self.assertIsNone(self._js("return document.querySelector('.youtube-playback iframe')"))
-            self.click_prefix('全部视频')
+            self.open_youtube_library()
             self.scroll_to_end()
             self.click('阅读逐字稿：归档版本 23')
 
@@ -449,7 +460,7 @@ class TestYoutubeLibrary(AppTest):
         self.resize_window(1100, 750)
         self.seed_library()
         self._install_playable_frame()
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.click('播放视频')
@@ -474,7 +485,11 @@ class TestYoutubeLibrary(AppTest):
             const frame = originalFrame.getBoundingClientRect();
             return ['x','y','width','height'].every(k => Math.abs(area[k] - frame[k]) < 1);
         '''))
-        self._js("[...document.querySelectorAll('aside nav details.branch')].at(-1).open = true")
+        self._js("""
+            const youtube = [...document.querySelectorAll('aside nav > details')]
+                .find(d => d.firstElementChild.textContent.trim() === 'YouTube');
+            [...youtube.querySelectorAll('details.branch')].at(-1).open = true;
+        """)
         self.click_prefix('互动作业')
         self._wait('换博主后媒体未加载第二次且进度递增', lambda: self._js('''
             return !!originalFrame.closest('.floating') && !originalVideo.paused &&
@@ -600,21 +615,21 @@ class TestYoutubeLibrary(AppTest):
             policy.content = "frame-src 'none'";
             document.head.append(policy);
         ''')
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self.click('播放视频')
         self.assertIsNotNone(self._js('return document.querySelector(".youtube-playback:not(.floating) iframe")'))
         self.click_prefix('关注管理')
         self.assertIsNone(self._js('return document.querySelector(".youtube-playback iframe")'))
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.click('阅读逐字稿：归档版本 23')
         self._wait('重新打开详情仍为封面', lambda: self._find('播放视频', 'button', True))
 
     def test_metrics_history_and_failed_explicit_actions_keep_archive(self):
         self.seed_library()
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self.scroll_to_end()
         self.click('阅读逐字稿：互动回归样本')
         self.wait_text('无时间戳原文。', '数据更新于：', '暂无封面')
@@ -828,7 +843,7 @@ class TestYoutubeLibrary(AppTest):
         self._wait('我的收藏总数为 4', lambda: self.favorite_total(4))
         self._js('location.reload()')
         self._wait('重新加载后总数仍为 4', lambda: self.favorite_total(4))
-        self.click_prefix('全部视频')
+        self.open_youtube_library()
         self._wait('取消收藏的视频仍在素材库', lambda: 'video000023' in self.filtered_ids())
         self.scroll_to_end()
         self.click('收藏 归档版本 23')

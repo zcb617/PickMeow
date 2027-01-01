@@ -252,6 +252,42 @@ fn ipc_youtube_cookie_selection() {
     assert_eq!(std::fs::read_to_string(file).unwrap(), "replacement");
 }
 
+// Bilibili selection is a separate draft: replace and clear only take effect on save.
+#[test]
+fn ipc_bilibili_cookie_selection_is_independent_and_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("bilibili.cookies");
+    std::fs::write(&file, "synthetic-bilibili").unwrap();
+    let app = crate::mock_ipc()
+        .manage(DataRoot(dir.path().to_owned()))
+        .manage(crate::commands::CookieSelection(Some(file.clone())))
+        .build(test::mock_context(test::noop_assets()))
+        .unwrap();
+    let view = WebviewWindowBuilder::new(&app, "main", Default::default())
+        .build()
+        .unwrap();
+    let read = || invoke_json(&view, "collection_settings", json!({})).unwrap();
+    assert_eq!(
+        invoke_json(&view, "select_bilibili_cookies", json!({})).unwrap(),
+        "bilibili.cookies"
+    );
+    assert!(read()["bilibiliCookieName"].is_null());
+    let mut args = read();
+    args["plan"]["bilibiliCookieAction"] = json!("replace");
+    invoke_json(&view, "save_collection_settings", args.clone()).unwrap();
+    assert_eq!(read()["bilibiliCookieName"], "bilibili.cookies");
+    assert!(read()["cookieName"].is_null());
+    assert!(!read().to_string().contains(dir.path().to_str().unwrap()));
+    args["plan"]["bilibili"]["enabled"] = json!(true);
+    args["plan"]["bilibiliCookieAction"] = json!("clear");
+    assert!(invoke_json(&view, "save_collection_settings", args.clone()).is_err());
+    assert_eq!(read()["bilibiliCookieName"], "bilibili.cookies");
+    args["plan"]["bilibili"]["enabled"] = json!(false);
+    invoke_json(&view, "save_collection_settings", args).unwrap();
+    assert!(read()["bilibiliCookieName"].is_null());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "synthetic-bilibili");
+}
+
 #[test]
 fn ipc_collection_settings_keep_payload_keys_and_validation() {
     let dir = tempfile::tempdir().unwrap();
@@ -270,7 +306,8 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
         json!({"settings":default,"plan":{
             "enabled":false,"times":[],"scope":["Articles","post"],
             "post":{"enabled":false,"interval":1,"unit":"hours","collector":"fxembed","batchSize":20},
-            "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
+            "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false},
+            "bilibili":{"enabled":false,"times":[],"useGpu":false}
         }})
     );
     let settings = json!({"active":"docker","localUrl":"http://127.0.0.1:9222","dockerUrl":"http://127.0.0.1:9223"});
@@ -284,7 +321,8 @@ fn ipc_collection_settings_keep_payload_keys_and_validation() {
     let saved = json!({"settings":settings,"plan":{
         "enabled":true,"times":["05:00","17:00"],"scope":["post"],
         "post":{"enabled":true,"interval":15,"unit":"minutes","collector":"fxembed","batchSize":20},
-        "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false}
+        "youtube":{"enabled":false,"times":[],"poToken":false,"useGpu":false},
+        "bilibili":{"enabled":false,"times":[],"useGpu":false}
     }});
     assert_eq!(call("collection_settings", json!({})).unwrap(), saved);
     assert_eq!(call("browser_settings", json!({})).unwrap(), settings);

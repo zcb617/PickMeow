@@ -2,6 +2,8 @@ use super::*;
 use crate::db::{connect, startup, target, MIGRATIONS};
 use tempfile::tempdir;
 
+mod bilibili;
+
 fn seed(dir: &Path, at: usize) -> DbResult<Connection> {
     let db = connect(dir)?;
     for (index, (_, sql)) in MIGRATIONS[..at].iter().enumerate() {

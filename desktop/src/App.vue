@@ -25,6 +25,10 @@ import XSourceTable from './library/XSourceTable.vue';
 import ShortPostReader from './library/ShortPostReader.vue';
 import { displayHandle, shortPostRow, type LibraryRow } from './library/shortPostView';
 import YoutubeLibrary from './library/YoutubeLibrary.vue';
+import BilibiliLibrary from './library/BilibiliLibrary.vue';
+import BilibiliIcon from './library/BilibiliIcon.vue';
+import { useBilibiliLibrary } from './library/useBilibiliLibrary';
+import { bilibiliChannelId } from './api/bilibili';
 import YoutubePlayback from './library/YoutubePlayback.vue';
 import { provideYoutubePlayback } from './library/useYoutubePlayback';
 import { updateWindowSettings, windowSettings } from './api/window';
@@ -40,14 +44,17 @@ import type { CollectionKind } from './api/collection';
 const runtime = new URLSearchParams(location.search).get('runtime');
 const logo = runtime === 'dev' || runtime === 'test' ? devLogo : releaseLogo;
 const desktop = isTauri();
-const view = ref<'library' | 'youtube' | 'tasks' | 'follows' | 'api' | 'settings'>('library');
+const view = ref<'library' | 'youtube' | 'bilibili' | 'tasks' | 'follows' | 'api' | 'settings'>(
+  'library',
+);
 const libraryTabs = { articles: '长文', posts: '短文' } as const;
 type LibraryTab = keyof typeof libraryTabs;
-type FavoriteSource = LibraryTab | 'youtube';
+type FavoriteSource = LibraryTab | 'youtube' | 'bilibili';
 const libraryTab = ref<LibraryTab>('articles');
 const favoriteSource = ref<FavoriteSource | null>(null);
 const favorites = computed(() => favoriteSource.value !== null);
 const youtubeFavorites = computed(() => favoriteSource.value === 'youtube');
+const bilibiliFavorites = computed(() => favoriteSource.value === 'bilibili');
 const xFavorites = computed(
   () => favoriteSource.value === 'articles' || favoriteSource.value === 'posts',
 );
@@ -61,6 +68,8 @@ const apiStatus = ref<ApiServiceStatus>('stopped');
 const tasks = ref<InstanceType<typeof BatchTasks>>();
 const followCount = ref('—');
 const taskBadge = ref('');
+const bilibiliTaskPlatform = ref(false);
+const bilibiliFollowPlatform = ref(false);
 const collectNotice = ref('');
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 const favoriteToast = ref(false);
@@ -70,9 +79,60 @@ const collectionLayout = computed(
     view.value === 'follows' ||
     view.value === 'tasks' ||
     view.value === 'youtube' ||
+    view.value === 'bilibili' ||
     (view.value === 'library' && xFavorites.value),
 );
 const youtube = useYoutubeLibrary(youtubeFavorites);
+const bilibili = useBilibiliLibrary(bilibiliFavorites);
+const {
+  catalog: bilibiliCatalog,
+  catalogReady: bilibiliCatalogReady,
+  days: bilibiliDays,
+  channels: bilibiliChannels,
+  filters: bilibiliFilters,
+} = bilibili;
+const bilibiliVideoNotice = ref('');
+const bilibiliProfileRevision = ref(0);
+function openBilibiliLibrary(channelId = '', day = '') {
+  favoriteSource.value = null;
+  bilibiliVideoNotice.value = '';
+  bilibili.selected.value = '';
+  bilibili.resetFilters(channelId, day);
+  view.value = 'bilibili';
+}
+async function openBilibiliVideos(accountId: number) {
+  try {
+    const channelId = await bilibiliChannelId(accountId);
+    if (channelId) openBilibiliLibrary(channelId);
+  } catch (reason) {
+    openBilibiliLibrary();
+    bilibiliVideoNotice.value = `无法打开该 UP 主素材：${reason}`;
+  }
+}
+async function openBilibiliTasks() {
+  view.value = 'tasks';
+  await nextTick();
+  tasks.value?.selectPlatform('bilibili');
+}
+async function collectBilibili(accountId: number) {
+  await openBilibiliTasks();
+  tasks.value?.openCollect({ platform: 'bilibili', accountId });
+}
+async function openBilibiliSettings() {
+  await openBilibiliTasks();
+  tasks.value?.openBilibiliSettings();
+}
+function bilibiliProfileChanged() {
+  bilibiliProfileRevision.value++;
+  bilibili.refresh();
+}
+function openBilibiliVideo(id: string, notice?: string) {
+  openBilibiliLibrary();
+  const [bvid, part] = id.split('_p');
+  bilibili.selected.value = bvid;
+  bilibili.selectedPart.value = part ? Number(part) : 1;
+  bilibiliVideoNotice.value = notice ?? '';
+}
 const playback = provideYoutubePlayback();
 const { session: youtubePlayback, anchor: youtubeAnchor } = playback;
 const inlineYoutubePlayback = computed(
@@ -206,10 +266,13 @@ const favoriteCounts = computed(() => ({
       ? null
       : posts.value.filter(post => post.favorite).length,
   youtube: youtubeFavoriteCount.value,
+  bilibili: bilibili.favoriteCount.value,
 }));
 const totalFavorites = computed(() => {
-  const { articles, posts, youtube } = favoriteCounts.value;
-  return articles === null || posts === null || youtube === null ? '—' : articles + posts + youtube;
+  const { articles, posts, youtube, bilibili } = favoriteCounts.value;
+  return articles === null || posts === null || youtube === null || bilibili === null
+    ? '—'
+    : articles + posts + youtube + bilibili;
 });
 const xFavoriteCount = computed(() => favoriteCounts.value[xTab.value]);
 const selected = ref('');
@@ -421,11 +484,16 @@ function moveLibraryTab(event: KeyboardEvent) {
 }
 
 let resetYoutubeFavoriteFilters = true;
+let resetBilibiliFavoriteFilters = true;
 function selectFavoriteSource(source: FavoriteSource) {
   const alreadyInFavorites =
-    favorites.value && (view.value === 'library' || view.value === 'youtube');
+    favorites.value &&
+    (view.value === 'library' || view.value === 'youtube' || view.value === 'bilibili');
   const switched = !alreadyInFavorites || source !== favoriteSource.value;
-  if (!alreadyInFavorites) resetYoutubeFavoriteFilters = true;
+  if (!alreadyInFavorites) {
+    resetYoutubeFavoriteFilters = true;
+    resetBilibiliFavoriteFilters = true;
+  }
   favoriteSource.value = source;
   if (source === 'youtube') {
     youtubeVideoNotice.value = '';
@@ -436,6 +504,15 @@ function selectFavoriteSource(source: FavoriteSource) {
     }
     view.value = 'youtube';
     if (youtubeFavoriteCount.value === null) youtube.refresh();
+  } else if (source === 'bilibili') {
+    bilibiliVideoNotice.value = '';
+    bilibili.selected.value = '';
+    if (resetBilibiliFavoriteFilters) {
+      bilibili.resetFilters();
+      resetBilibiliFavoriteFilters = false;
+    }
+    view.value = 'bilibili';
+    if (bilibili.favoriteCount.value === null) bilibili.refresh();
   } else {
     if (switched) {
       clearFilters();
@@ -448,7 +525,13 @@ function selectFavoriteSource(source: FavoriteSource) {
 }
 function openFavorites() {
   selectFavoriteSource(
-    view.value === 'youtube' ? 'youtube' : view.value === 'library' ? xTab.value : 'articles',
+    view.value === 'bilibili'
+      ? 'bilibili'
+      : view.value === 'youtube'
+        ? 'youtube'
+        : view.value === 'library'
+          ? xTab.value
+          : 'articles',
   );
 }
 
@@ -637,6 +720,7 @@ onMounted(() => {
     void refreshPosts();
     void loadWindowPreferences();
     youtube.refresh();
+    bilibili.refresh();
   }
   window.addEventListener('keydown', keydown);
 });
@@ -649,7 +733,17 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="workspace" :class="{ desk: collectionLayout, 'task-layout': view === 'tasks' }">
+  <div
+    class="workspace"
+    :class="{
+      desk: collectionLayout,
+      'task-layout': view === 'tasks',
+      'bilibili-layout':
+        view === 'bilibili' ||
+        (view === 'tasks' && bilibiliTaskPlatform) ||
+        (view === 'follows' && bilibiliFollowPlatform),
+    }"
+  >
     <aside>
       <header>
         <img :src="logo" width="32" height="32" alt="" />
@@ -754,11 +848,59 @@ onUnmounted(() => {
             </button>
           </details>
         </details>
+        <details v-if="desktop" open>
+          <summary><BilibiliIcon /> B 站</summary>
+          <button
+            class="node"
+            :aria-pressed="
+              view === 'bilibili' &&
+              !bilibiliFavorites &&
+              !bilibiliFilters.day &&
+              !bilibiliFilters.channelId
+            "
+            @click="openBilibiliLibrary()"
+          >
+            全部视频 <span>{{ bilibiliCatalogReady ? bilibiliCatalog.length : '—' }}</span>
+          </button>
+          <details class="branch">
+            <summary>按时间</summary>
+            <button
+              v-for="[day, count] in bilibiliDays"
+              :key="day"
+              class="node"
+              :aria-pressed="
+                view === 'bilibili' && !bilibiliFavorites && bilibiliFilters.day === day
+              "
+              @click="openBilibiliLibrary('', day)"
+            >
+              {{ day }} <span>{{ count }}</span>
+            </button>
+          </details>
+          <details class="branch">
+            <summary>按作者</summary>
+            <button
+              v-for="channel in bilibiliChannels"
+              :key="channel.id"
+              class="node"
+              :aria-pressed="
+                view === 'bilibili' &&
+                !bilibiliFavorites &&
+                bilibiliFilters.channelId === channel.id
+              "
+              :title="channel.name"
+              @click="openBilibiliLibrary(channel.id)"
+            >
+              <span>{{ channel.name }}</span><span>{{ channel.count }}</span>
+            </button>
+          </details>
+        </details>
       </nav>
       <div class="side">
         <button
           class="node"
-          :aria-pressed="(view === 'library' || view === 'youtube') && favorites"
+          :aria-pressed="
+            (view === 'library' || view === 'youtube' || view === 'bilibili') && favorites
+          "
           @click="openFavorites"
         >
           我的收藏 <span>{{ totalFavorites }}</span>
@@ -818,7 +960,9 @@ onUnmounted(() => {
       </button>
       <button
         class="tab"
-        :class="{ on: favorites && (view === 'library' || view === 'youtube') }"
+        :class="{
+          on: favorites && (view === 'library' || view === 'youtube' || view === 'bilibili'),
+        }"
         @click="openFavorites"
       >
         我的收藏 {{ totalFavorites }}
@@ -834,6 +978,9 @@ onUnmounted(() => {
       @updated="updateBatchRows"
       @posts-changed="refreshPosts(true)"
       @youtube-changed="youtube.refresh"
+      @bilibili-changed="bilibili.refresh"
+      @platform-changed="bilibiliTaskPlatform = $event === 'bilibili'"
+      @bilibili-collected="openBilibiliVideo"
       @youtube-collected="openYoutubeVideo"
       @article="showCollected"
       @collected="handleCollected"
@@ -852,6 +999,11 @@ onUnmounted(() => {
       @open-youtube-videos="openYoutubeVideos"
       @open-youtube-settings="openYoutubeSettings"
       @youtube-profile-changed="youtubeProfileChanged"
+      @collect-bilibili="collectBilibili"
+      @open-bilibili-videos="openBilibiliVideos"
+      @open-bilibili-settings="openBilibiliSettings"
+      @bilibili-profile-changed="bilibiliProfileChanged"
+      @platform-changed="bilibiliFollowPlatform = $event === 'bilibili'"
     />
     <ApiServiceView
       v-if="desktop"
@@ -878,6 +1030,18 @@ onUnmounted(() => {
         <FavoriteSources source="youtube" :counts="favoriteCounts" @select="selectFavoriteSource" />
       </template>
     </YoutubeLibrary>
+    <BilibiliLibrary
+      v-if="desktop"
+      :active="view === 'bilibili'"
+      :library="bilibili"
+      :video-notice="bilibiliVideoNotice"
+      :profile-revision="bilibiliProfileRevision"
+      @tasks="openBilibiliTasks"
+    >
+      <template #favorites
+        ><FavoriteSources source="bilibili" :counts="favoriteCounts" @select="selectFavoriteSource"
+      /></template>
+    </BilibiliLibrary>
     <main v-if="xFavorites" v-show="view === 'library'">
       <FavoriteSources :source="xTab" :counts="favoriteCounts" @select="selectFavoriteSource" />
       <div class="bar">
@@ -1215,4 +1379,5 @@ onUnmounted(() => {
 <style>
 @import './workspace.css';
 @import './collection-layout.css';
+@import './bilibili.css';
 </style>

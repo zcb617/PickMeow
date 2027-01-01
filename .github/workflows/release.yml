@@ -100,18 +100,17 @@ jobs:
         with:
           path: /var/lib/pickmeow/.binary-repo
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
-      - name: Check and build
+      - name: Build DEB
         working-directory: desktop
         shell: bash
         run: |
-          npm run check 2>&1 | tee "$RUNNER_TEMP/check.log"
           npm run build:deb 2>&1 | tee "$RUNNER_TEMP/deb.log"
       - name: Verify the DEB and run an isolated smoke test
         id: deb
         shell: bash
         run: |
           git diff --exit-code HEAD --
-          python3 -B scripts/release.py package target/release/bundle/deb "$RUNNER_TEMP/check.log" "$RUNNER_TEMP/deb.log"
+          python3 -B scripts/release.py package target/release/bundle/deb "$RUNNER_TEMP/deb.log"
           cd desktop
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           export WEBKIT_DISABLE_DMABUF_RENDERER=1

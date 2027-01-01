@@ -186,7 +186,17 @@ pub(super) fn youtube_configuration(
     Ok((schedule.plan.youtube, schedule.youtube_cookies))
 }
 
-pub(super) fn validate_youtube_cookies(path: &Path) -> ImportResult<()> {
+pub(super) fn bilibili_configuration(
+    data: &Path,
+) -> ImportResult<(
+    crate::models::schedule::BilibiliPlan,
+    Option<std::path::PathBuf>,
+)> {
+    let (_, schedule) = configuration(data)?;
+    Ok((schedule.plan.bilibili, schedule.bilibili_cookies))
+}
+
+pub(super) fn validate_cookies(path: &Path) -> ImportResult<()> {
     if !settings::readable_file(path) {
         return Err("Cookies 文件不存在或不可读，请重新选择".into());
     }
@@ -212,7 +222,7 @@ pub(super) fn update_schedule(
 pub(super) fn save_configuration(
     dir: &Path,
     settings: Settings,
-    apply_plan: impl FnOnce(&mut Schedule),
+    apply_plan: impl FnOnce(&mut Schedule) -> ImportResult<()>,
 ) -> ImportResult<()> {
     browser::validate_endpoint(&settings.local_url).map_err(|e| format!("日常浏览器：{e}"))?;
     if settings.active == Browser::Docker || !settings.docker_url.is_empty() {
@@ -221,7 +231,7 @@ pub(super) fn save_configuration(
     }
     settings::update(dir, |current, schedule| {
         *current = settings;
-        apply_plan(schedule);
+        apply_plan(schedule)?;
         Ok(true)
     })?;
     Ok(())

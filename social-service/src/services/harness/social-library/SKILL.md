@@ -1,8 +1,8 @@
 ---
 name: social-library
-description: 从本地「内容工作台」素材库检索并读取已归档文章、YouTube 视频逐字稿和可用互动数据，用于写作、学习与分析。
+description: 从本地「内容工作台」素材库检索并读取已归档文章、YouTube 与 B 站视频逐字稿和可用互动数据，用于写作、学习与分析。
 ---
-<!-- social-library-version: 3 -->
+<!-- social-library-version: 4 -->
 
 ## 读取边界
 
@@ -15,6 +15,8 @@ description: 从本地「内容工作台」素材库检索并读取已归档文�
 3. 按需读取：单篇用 `get_article`，多篇用 `get_articles_batch`，只取最新正文、图片与视频索引和元数据，默认为 Markdown。需要查看配图或封面图时，按 `images`（或 Markdown 中的 `[图片 position=N]`）调用 `get_article_image` 按需读取 `available: true` 的图片。需要查看视频画面时，按 `videos`（或 `[视频 position=N]`）先用 `get_article_video_info` 了解时长与分辨率，再用 `get_article_video_frames` 概览抽帧或按秒精看。分析传播表现时再用 `get_article_metrics` 获取最新一条互动快照。引用文章时附作者、标题与原文链接。
 
 查找 YouTube 素材时，用 `list_youtube_videos` 按标题、频道名或逐字稿关键词搜索本地归档，再将命中项的 `id` 传给 `get_youtube_video` 读取原文和已有时间戳。概述时引用标题、频道及 `summary.url`，不要把检索结果的元数据视为逐字稿，也不要据此宣称在线找遍了 YouTube。
+
+查找 B 站素材时，用 `list_bilibili_videos` 搜索已采集的单视频或分集，再将命中项的 `videoId` 传给 `get_bilibili_video` 的 `id`。多 P 每个已采分集单独返回，纯占位稿件和未采分集不会进入检索或正文结果。引用标题、UP 主、分集标题及 `sourceUrl`，不要将本地检索描述为全站搜索。
 
 ## 工具与参数
 
@@ -29,6 +31,9 @@ description: 从本地「内容工作台」素材库检索并读取已归档文�
 
 - `list_youtube_videos`：可选 `keyword`、原生 `channelId`、`fromDate`、`toDate`（发布日期为 `YYYY-MM-DD`，含上下界；不是时间戳）。`sort` 支持 `published`（默认）、`views`、`likes`、`comments`，均倒序。不指定 `limit` 时返回全部匹配项；可用 `offset` 和正整数 `limit` 翻页。结果的 `items` 只含元数据。互动计数用十进制字符串，`null` 表示未知，不是 0。
 - `get_youtube_video`：传字符串 `id`。返回 `summary` 和 `transcript`：`summary.publishedDate` 只有发布日期，不含时分；`text` 是已归档的逐字稿全文，`language` 或时间信息可能缺失。`segments` 为已有时间戳片段（`startMs`、`endMs` 为相对视频起点的毫秒），不会补造缺失时间。两项 YouTube 工具均不联网、不触发采集。
+
+- `list_bilibili_videos`：可选 `keyword`（标题、分集标题、UP 主或逐字稿）、`channelId`（UP 主数字 UID 字符串）、`fromDate`、`toDate`（本地自然日 `YYYY-MM-DD`，含上下界）、`sort`（`published` 默认，或 `views`、`likes`、`comments`，均倒序）、`offset`（默认 0）、`limit`（正整数，省略返回全部）。`items` 仅含已采分集元数据：`videoId`、`bvid`、`part`、`partTitle`、`title`、`channelId`、`channelName`、`publishedDate`、`sourceUrl`、`durationMs`、`collectedMs` 与三项互动。`collectedMs` 为 Unix 毫秒，时长为毫秒，互动为十进制字符串或 `null`（未知，不是 0）。
+- `get_bilibili_video`：传字符串 `id`，使用列表返回的 `videoId`（`<BV>` 或 `<BV>_p<N>`，不要自行拼接猜测分集 ID）。返回 `summary` 和 `transcript`，包含原文 `text`、原有 `language`、`segments`（`startMs`、`endMs`、`offsets[].offsetMs` 均为相对视频起点的毫秒，可缺失，不补造），不翻译、不润色、不改写。不存在或未采集的分集返回结构化错误。两项 B 站工具只读本地，不联网、不触发采集，不提供封面下载或收藏等写操作。
 
 ## 异常处理
 

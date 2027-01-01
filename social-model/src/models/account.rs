@@ -6,6 +6,7 @@ use serde::Serialize;
 pub enum Platform {
     X,
     Youtube,
+    Bilibili,
 }
 
 impl Platform {
@@ -13,6 +14,7 @@ impl Platform {
         match self {
             Self::X => "x",
             Self::Youtube => "youtube",
+            Self::Bilibili => "bilibili",
         }
     }
 }

@@ -4,6 +4,257 @@ use reqwest::{header, Client, RequestBuilder};
 use serde_json::{json, Value};
 use social_service::services::{api_config, archive::seed_api_fixture};
 use tempfile::TempDir;
+
+const BILI_SINGLE: &str = "BV0000000001";
+const BILI_MULTI: &str = "BV0000000002";
+const BILI_PLACEHOLDER: &str = "BV0000000003";
+const BILI_TEXT: &str = "稀有逐字稿短语\n 原样保留 ÄÖ！";
+fn seed_bilibili(s: &TestServer) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(s._dir.path().join("library.sqlite")).unwrap();
+    for (bv, count, title, date) in [
+        (BILI_SINGLE, 1, "已采单视频", "2026-05-02"),
+        (BILI_MULTI, 3, "已采选集", "2026-05-01"),
+        (BILI_PLACEHOLDER, 2, "仅占位关键词", "2026-05-03"),
+    ] {
+        db.execute("INSERT INTO bilibili_videos(bvid,channel_id,channel_name,title,published_date,source_url,duration_ms,part_count) VALUES(?1,'123','合成UP主',?2,?3,?4,9000,?5)", rusqlite::params![bv,title,date,format!("https://www.bilibili.com/video/{bv}"),count]).unwrap();
+        for part in 1..=count {
+            let collected = bv == BILI_SINGLE || bv == BILI_MULTI && part == 2;
+            let id = if part == 1 {
+                bv.to_owned()
+            } else {
+                format!("{bv}_p{part}")
+            };
+            db.execute("INSERT INTO bilibili_video_parts(bvid,part,video_id,part_title,source_url,duration_ms,transcript,language,segments,collected_ms) VALUES(?1,?2,?3,?4,?5,1000,?6,?7,?8,?9)", rusqlite::params![bv,part,id,format!("分集{part}"),format!("https://www.bilibili.com/video/{bv}?p={part}"),collected.then_some(BILI_TEXT),collected.then_some("zh"),collected.then_some(r#"[{"start_ms":123,"end_ms":null,"text":"原文","append":true,"offsets":[{"offset_ms":4,"text":"原"}]}]"#),collected.then_some(3000)]).unwrap();
+        }
+    }
+    db.execute("INSERT INTO bilibili_metrics(bvid,observed_ms,views,likes,comments) VALUES(?1,4000,9223372036854775807,0,NULL)", [BILI_SINGLE]).unwrap();
+    db.execute("INSERT INTO bilibili_metrics(bvid,observed_ms,views,likes,comments) VALUES(?1,4000,17,9,3)", [BILI_MULTI]).unwrap();
+    db
+}
+fn tool_args(name: &str, arguments: Value) -> Value {
+    json!({"name":name,"arguments":arguments})
+}
+fn tool_json(result: Value) -> Value {
+    assert_eq!(result["isError"], false, "{result}");
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn bilibili_rest_and_mcp_read_same_collected_single_and_multi_parts() {
+    let s = TestServer::new().await;
+    let _db = seed_bilibili(&s);
+    let page = s.get("bilibili/videos", 200).await;
+    assert_eq!(
+        page,
+        tool_json(
+            s.rpc("tools/call", tool_args("list_bilibili_videos", json!({})))
+                .await
+        )
+    );
+    assert!(page["limit"].is_null());
+    assert_eq!(page["offset"], 0);
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    let first = &page["items"][0];
+    assert_eq!(
+        first,
+        &json!({"videoId":BILI_SINGLE,"bvid":BILI_SINGLE,"part":1,"partTitle":"分集1","title":"已采单视频","channelId":"123","channelName":"合成UP主","publishedDate":"2026-05-02","sourceUrl":format!("https://www.bilibili.com/video/{BILI_SINGLE}?p=1"),"durationMs":1000,"collectedMs":3000,"views":i64::MAX.to_string(),"likes":"0","comments":null})
+    );
+    let second = &page["items"][1];
+    assert_eq!(second["videoId"], format!("{BILI_MULTI}_p2"));
+    assert_eq!(second["part"], 2);
+    assert_eq!(second["views"], "17");
+    assert_eq!(second["likes"], "9");
+    assert_eq!(second["comments"], "3");
+    for summary in page["items"].as_array().unwrap() {
+        assert!(summary.get("transcript").is_none());
+        let id = summary["videoId"].as_str().unwrap();
+        let rest = s.get(&format!("bilibili/videos/{id}"), 200).await;
+        assert_eq!(
+            rest,
+            tool_json(
+                s.rpc(
+                    "tools/call",
+                    tool_args("get_bilibili_video", json!({"id":id}))
+                )
+                .await
+            )
+        );
+        assert_eq!(&rest["summary"], summary);
+        assert_eq!(
+            rest["transcript"],
+            json!({"text":BILI_TEXT,"language":"zh","segments":[{"startMs":123,"endMs":null,"text":"原文","append":true,"offsets":[{"offsetMs":4,"text":"原"}]}]})
+        );
+    }
+    for (query, args, expected) in [
+        (
+            "?keyword=稀有逐字稿短语",
+            json!({"keyword":"稀有逐字稿短语"}),
+            2,
+        ),
+        (
+            "?channelId=123&fromDate=2026-05-02&toDate=2026-05-02",
+            json!({"channelId":"123","fromDate":"2026-05-02","toDate":"2026-05-02"}),
+            1,
+        ),
+        ("?channelId=456", json!({"channelId":"456"}), 0),
+        ("?keyword=分集2", json!({"keyword":"分集2"}), 1),
+        (
+            "?limit=1&offset=1&sort=views",
+            json!({"limit":1,"offset":1,"sort":"views"}),
+            1,
+        ),
+        ("?sort=likes", json!({"sort":"likes"}), 2),
+        ("?sort=comments", json!({"sort":"comments"}), 2),
+    ] {
+        let rest = s.get(&format!("bilibili/videos{query}"), 200).await;
+        assert_eq!(
+            rest,
+            tool_json(
+                s.rpc("tools/call", tool_args("list_bilibili_videos", args))
+                    .await
+            )
+        );
+        assert_eq!(rest["items"].as_array().unwrap().len(), expected);
+    }
+    s.listener.stop().await;
+}
+
+#[tokio::test]
+async fn bilibili_ai_excludes_matching_placeholders_and_rejects_uncollected_or_missing_parts() {
+    let s = TestServer::new().await;
+    let db = seed_bilibili(&s);
+    let rest = s.get("bilibili/videos?keyword=仅占位关键词", 200).await;
+    assert_eq!(rest["items"], json!([]));
+    assert_eq!(
+        rest,
+        tool_json(
+            s.rpc(
+                "tools/call",
+                tool_args("list_bilibili_videos", json!({"keyword":"仅占位关键词"}))
+            )
+            .await
+        )
+    );
+    for id in [
+        BILI_PLACEHOLDER.to_owned(),
+        format!("{BILI_PLACEHOLDER}_p2"),
+        BILI_MULTI.to_owned(),
+        format!("{BILI_MULTI}_p3"),
+        "missing".into(),
+    ] {
+        assert!(s.get(&format!("bilibili/videos/{id}"), 404).await.is_null());
+        let response = s
+            .rpc(
+                "tools/call",
+                tool_args("get_bilibili_video", json!({"id":id})),
+            )
+            .await;
+        assert_eq!(response["isError"], true);
+        assert!(response.to_string().contains("未找到已归档的 B 站逐字稿"));
+        assert!(!response.to_string().contains("library.sqlite"));
+    }
+    for (query, args) in [
+        ("?favoritesOnly=true", json!({"favoritesOnly":true})),
+        ("?unknown=true", json!({"unknown":true})),
+        ("?limit=0", json!({"limit":0})),
+        ("?offset=-1", json!({"offset":-1})),
+        ("?sort=bookmarks", json!({"sort":"bookmarks"})),
+        ("?fromMs=1", json!({"fromMs":1})),
+    ] {
+        s.get(&format!("bilibili/videos{query}"), 400).await;
+        assert_eq!(
+            s.rpc("tools/call", tool_args("list_bilibili_videos", args))
+                .await["isError"],
+            true
+        );
+    }
+    for args in [
+        json!({"id":7}),
+        json!({"bvid":BILI_SINGLE}),
+        json!({"id":BILI_SINGLE,"extra":true}),
+    ] {
+        assert_eq!(
+            s.rpc("tools/call", tool_args("get_bilibili_video", args))
+                .await["isError"],
+            true
+        );
+    }
+    for tool in [
+        "sync_bilibili_metrics",
+        "set_bilibili_favorite",
+        "collect_bilibili",
+        "get_bilibili_cover",
+    ] {
+        assert_eq!(
+            s.rpc("tools/call", tool_args(tool, json!({"id":BILI_SINGLE})))
+                .await["isError"],
+            true
+        );
+    }
+    for table in [
+        "bilibili_tasks",
+        "bilibili_attempts",
+        "bilibili_channel_sync",
+        "youtube_tasks",
+    ] {
+        assert_eq!(
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM bilibili_video_parts WHERE collected_ms IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM bilibili_metrics", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM bilibili_videos WHERE favorite_ms IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        0
+    );
+    s.listener.stop().await;
+}
+
+#[tokio::test]
+async fn bilibili_read_routes_inherit_auth_and_offer_no_write_routes() {
+    let s = TestServer::new().await;
+    for path in [
+        "/api/v1/bilibili/videos",
+        "/api/v1/bilibili/videos/BV0000000001",
+    ] {
+        check(s.client.get(s.url(path)), 401).await;
+        check(s.client.get(s.url(path)).bearer_auth("incorrect"), 401).await;
+        for method in [
+            reqwest::Method::POST,
+            reqwest::Method::PUT,
+            reqwest::Method::DELETE,
+        ] {
+            check(
+                s.client.request(method, s.url(path)).bearer_auth(TOKEN),
+                405,
+            )
+            .await;
+        }
+    }
+    s.listener.stop().await;
+}
+
 const TOKEN: &str = "fixture-only-12345678";
 struct TestServer {
     _dir: TempDir,
@@ -609,8 +860,13 @@ async fn mcp_protocol_and_tools() {
     assert_eq!(s.rpc("ping", json!({})).await, json!({}));
     let tools = s.rpc("tools/list", json!({})).await;
     let tools = tools["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 10);
-    for name in ["list_youtube_videos", "get_youtube_video"] {
+    assert_eq!(tools.len(), 12);
+    for name in [
+        "list_youtube_videos",
+        "get_youtube_video",
+        "list_bilibili_videos",
+        "get_bilibili_video",
+    ] {
         assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
     }
     for (tool, good, bad, expected) in [

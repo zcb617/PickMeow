@@ -195,6 +195,7 @@ ipc_registry! {
         browser_settings::<tauri::Wry>,
         collection_settings::<tauri::Wry>,
         select_youtube_cookies::<tauri::Wry>,
+        select_bilibili_cookies::<tauri::Wry>,
         test_browser::<tauri::Wry>,
         collect_content::<tauri::Wry>,
         repair_media::<tauri::Wry>,
@@ -219,6 +220,24 @@ ipc_registry! {
         list_x_replies::<tauri::Wry>,
         set_short_post_favorite::<tauri::Wry>,
         get_short_post_media::<tauri::Wry>,
+        preview_bilibili_profile::<tauri::Wry>,
+        refresh_bilibili_profile::<tauri::Wry>,
+        bilibili_avatars::<tauri::Wry>,
+        bilibili_history::<tauri::Wry>,
+        bilibili_details::<tauri::Wry>,
+        bilibili_run_state::<tauri::Wry>,
+        control_bilibili_run,
+        list_bilibili_videos::<tauri::Wry>,
+        bilibili_channels::<tauri::Wry>,
+        bilibili_channel_id::<tauri::Wry>,
+        get_bilibili_video::<tauri::Wry>,
+        get_bilibili_cover::<tauri::Wry>,
+        set_bilibili_favorite::<tauri::Wry>,
+        bilibili_favorite_count::<tauri::Wry>,
+        open_bilibili_source::<tauri::Wry>,
+        open_bilibili_channel::<tauri::Wry>,
+        bilibili_metric_history::<tauri::Wry>,
+        sync_bilibili_metrics::<tauri::Wry>,
         list_youtube_videos::<tauri::Wry>,
         youtube_channel_id::<tauri::Wry>,
         get_youtube_video::<tauri::Wry>,
@@ -1295,14 +1314,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.manage(commands::PendingCookies::default());
             let release = RuntimeConfig::is_release();
             let cache = if release { app.path().app_cache_dir()? } else { data.join("cache") };
-            let updater = services::updates::Updater::new(data.clone(), cache.join("updates"), env!("CARGO_PKG_VERSION"), release);
+            static PRODUCT_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let version = PRODUCT_VERSION.get_or_init(|| app.package_info().version.to_string());
+            let updater = services::updates::Updater::new(data.clone(), cache.join("updates"), version, release);
             if release {
                 tauri::async_runtime::spawn(updater.clone().schedule());
             }
             app.manage(updater);
             article_service().recover(&data).map_err(std::io::Error::other)?;
             short_post_service().recover(&data).map_err(std::io::Error::other)?;
-            services::youtube::recover(&data).map_err(std::io::Error::other)?;
+            services::startup::recover_video_tasks(&data).map_err(std::io::Error::other)?;
             let server = social_api::ApiServerHandle::startup(data.clone());
             app.manage(tauri::async_runtime::block_on(server));
             match tauri::async_runtime::block_on(social_api::ArticleVideoServer::start()) {
@@ -1326,6 +1347,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 })?;
             tauri::async_runtime::spawn(services::replies::run(data.clone(), commands::port_file(app.handle())));
+            let bilibili_data = data.clone();
+            let bilibili_app = app.handle().clone();
+            std::thread::Builder::new().name("bilibili-schedule".into()).spawn(move || {
+                let batch = bilibili_app.state::<services::archive::Batch>();
+                tauri::async_runtime::block_on(services::startup::run_bilibili_scheduler(&bilibili_data,&batch));
+            })?;
             let youtube_data = data.clone();
             let youtube_app = app.handle().clone();
             std::thread::Builder::new()
@@ -1411,7 +1438,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[退出] 等待 X 短文浏览器清理超时");
             }
             if !services::youtube::shutdown_ytd_invocations() {
-                eprintln!("[退出] 等待 YouTube ytd 清理超时");
+                eprintln!("[退出] 等待 YouTube / B 站 ytd 清理超时");
             }
             if let Some(server) = app.try_state::<social_api::ArticleVideoServer>() {
                 tauri::async_runtime::block_on(server.shutdown());

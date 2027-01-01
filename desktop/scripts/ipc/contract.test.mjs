@@ -309,6 +309,9 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
   assert.equal(await browser.selectYoutubeCookies(), null)
   await browser.saveCollectionSettings({ settings, plan }, 'replace')
   await browser.saveCollectionSettings({ settings, plan }, 'clear')
+  assert.equal(await browser.selectBilibiliCookies(), null)
+  await browser.saveCollectionSettings({ settings, plan }, undefined, 'replace')
+  await browser.saveCollectionSettings({ settings, plan }, 'replace', 'clear')
   assert.equal(await browser.testBrowser(settings), '已连接')
   assert.deepEqual(await accounts.listFollows(), [follow])
   assert.deepEqual(await accounts.parseProfile(profile.url), profile)
@@ -327,10 +330,19 @@ test('follow and settings wrappers keep flat arguments and rejection', async t =
     ['select_youtube_cookies', {}],
     ['save_collection_settings', { settings, plan: { ...plan, cookieAction: 'replace' } }],
     ['save_collection_settings', { settings, plan: { ...plan, cookieAction: 'clear' } }],
+    ['select_bilibili_cookies', {}],
+    ['save_collection_settings', { settings, plan: { ...plan, bilibiliCookieAction: 'replace' } }],
+    [
+      'save_collection_settings',
+      { settings, plan: { ...plan, cookieAction: 'replace', bilibiliCookieAction: 'clear' } },
+    ],
     ['test_browser', { settings }],
     ['list_follows', {}],
     ['parse_profile', { url: profile.url }],
-    ['follow', { url: profile.url, name: '示例', notes: '', youtubeEnabled: null }],
+    [
+      'follow',
+      { url: profile.url, name: '示例', notes: '', youtubeEnabled: null, bilibiliEnabled: null },
+    ],
     ['refresh_youtube_profile', { id: 7 }],
     ['youtube_avatars', {}],
     ['edit_follow', { id: 7, name: '示例', notes: '备注' }],
@@ -677,6 +689,127 @@ test('short post wrappers keep quote-slot addressing and validate binary data', 
     ['get_short_post_media', { id: '7', depth: 1, position: 0, preview: false }],
     ['get_short_post_media', { id: '7', depth: 1, position: 1, preview: false }],
   ])
+})
+
+test('Bilibili wrappers use BV/task/UID keys and retain nullable, empty and raw responses', async t => {
+  const mockIPC = await mockFrontend(t)
+  const bili = await import('../../src/api/bilibili.ts')
+  const accounts = await import('../../src/api/accounts.ts')
+  const calls = []
+  const raw = new ArrayBuffer(4)
+  const profile = { channelId: '123', name: '合成UP主', url: 'https://space.bilibili.com/123' }
+  const metrics = { latest: { views: null, likes: null, comments: null }, snapshots: [] }
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args])
+    switch (cmd) {
+      case 'preview_bilibili_profile':
+        return success(profile)
+      case 'bilibili_avatars':
+        return success({ 123: 'data:image/png;base64,AA==' })
+      case 'bilibili_run_state':
+      case 'bilibili_channel_id':
+        return success(null)
+      case 'bilibili_channels':
+      case 'bilibili_history':
+      case 'list_bilibili_videos':
+        return success([])
+      case 'bilibili_details':
+        return success({ task: { id: args.taskId }, attempts: [], run: null })
+      case 'get_bilibili_video':
+        return success({ summary: { bvid: args.bvid }, parts: [] })
+      case 'get_bilibili_cover':
+        return raw
+      case 'bilibili_metric_history':
+      case 'sync_bilibili_metrics':
+        return success(metrics)
+      case 'bilibili_favorite_count':
+        return success(0)
+      default:
+        return success(null)
+    }
+  })
+  assert.deepEqual(await accounts.previewBilibiliProfile(profile.url), profile)
+  assert.equal(await accounts.refreshBilibiliProfile(7), undefined)
+  assert.deepEqual(await accounts.bilibiliAvatars(), { 123: 'data:image/png;base64,AA==' })
+  assert.deepEqual(await bili.bilibiliHistory(), [])
+  assert.deepEqual(await bili.bilibiliDetails(7), { task: { id: 7 }, attempts: [], run: null })
+  assert.equal(await bili.bilibiliRunState(), null)
+  assert.equal(await bili.bilibiliRunState(7), null)
+  assert.equal(await bili.controlBilibiliRun(7, 'continue'), undefined)
+  assert.deepEqual(await bili.listBilibiliVideos({ favoritesOnly: true, sort: 'likes' }), [])
+  assert.deepEqual(await bili.bilibiliChannels(), [])
+  assert.equal(await bili.bilibiliChannelId(7), null)
+  assert.deepEqual(await bili.getBilibiliVideo('BV0000000001'), {
+    summary: { bvid: 'BV0000000001' },
+    parts: [],
+  })
+  assert.equal(await bili.getBilibiliCover('BV0000000001'), raw)
+  assert.equal(await bili.setBilibiliFavorite('BV0000000001', false), undefined)
+  assert.equal(await bili.bilibiliFavoriteCount(), 0)
+  assert.equal(await bili.openBilibiliSource('BV0000000001'), undefined)
+  assert.equal(await bili.openBilibiliSource('BV0000000001', 2), undefined)
+  assert.equal(await bili.openBilibiliChannel('123'), undefined)
+  assert.deepEqual(await bili.bilibiliMetricHistory('BV0000000001'), metrics)
+  assert.deepEqual(await bili.syncBilibiliMetrics('BV0000000001'), metrics)
+  assert.deepEqual(calls, [
+    ['preview_bilibili_profile', { url: profile.url }],
+    ['refresh_bilibili_profile', { id: 7 }],
+    ['bilibili_avatars', {}],
+    ['bilibili_history', {}],
+    ['bilibili_details', { taskId: 7 }],
+    ['bilibili_run_state', { taskId: null }],
+    ['bilibili_run_state', { taskId: 7 }],
+    ['control_bilibili_run', { taskId: 7, action: 'continue' }],
+    ['list_bilibili_videos', { query: { favoritesOnly: true, sort: 'likes' } }],
+    ['bilibili_channels', {}],
+    ['bilibili_channel_id', { accountId: 7 }],
+    ['get_bilibili_video', { bvid: 'BV0000000001' }],
+    ['get_bilibili_cover', { bvid: 'BV0000000001' }],
+    ['set_bilibili_favorite', { bvid: 'BV0000000001', enabled: false }],
+    ['bilibili_favorite_count', {}],
+    ['open_bilibili_source', { bvid: 'BV0000000001', part: null }],
+    ['open_bilibili_source', { bvid: 'BV0000000001', part: 2 }],
+    ['open_bilibili_channel', { channelId: '123' }],
+    ['bilibili_metric_history', { bvid: 'BV0000000001' }],
+    ['sync_bilibili_metrics', { bvid: 'BV0000000001' }],
+  ])
+})
+
+test('Bilibili wrappers reject JSON covers and preserve structured business errors', async t => {
+  const mockIPC = await mockFrontend(t)
+  const bili = await import('../../src/api/bilibili.ts')
+  const accounts = await import('../../src/api/accounts.ts')
+  mockIPC((cmd, args) => {
+    if (cmd === 'get_bilibili_cover') {
+      if (args.bvid === 'empty') return new ArrayBuffer(0)
+      if (args.bvid === 'json') return []
+      return Promise.reject('封面不可用')
+    }
+    return Promise.reject(failure('B 站业务拒绝'))
+  })
+  assert.equal((await bili.getBilibiliCover('empty')).byteLength, 0)
+  await assert.rejects(bili.getBilibiliCover('json'), TypeError)
+  await assert.rejects(bili.getBilibiliCover('failure'), e => e === '封面不可用')
+  for (const call of [
+    () => bili.bilibiliHistory(),
+    () => bili.bilibiliDetails(7),
+    () => bili.bilibiliRunState(7),
+    () => bili.controlBilibiliRun(7, 'pause'),
+    () => bili.listBilibiliVideos(),
+    () => bili.bilibiliChannels(),
+    () => bili.bilibiliChannelId(7),
+    () => bili.getBilibiliVideo('missing'),
+    () => bili.setBilibiliFavorite('missing', true),
+    () => bili.bilibiliFavoriteCount(),
+    () => bili.openBilibiliSource('missing'),
+    () => bili.openBilibiliChannel('123'),
+    () => bili.bilibiliMetricHistory('missing'),
+    () => bili.syncBilibiliMetrics('missing'),
+    () => accounts.previewBilibiliProfile('bad'),
+    () => accounts.refreshBilibiliProfile(7),
+    () => accounts.bilibiliAvatars(),
+  ])
+    await assert.rejects(call(), { code: 500, message: 'B 站业务拒绝' })
 })
 
 test('YouTube wrappers preserve nullable channel IDs, task keys and raw covers', async t => {

@@ -4,7 +4,7 @@ use crate::{
         archive::{filename, Account, Interruption},
         ImportResult,
     },
-    platforms::{browser, x, youtube},
+    platforms::{bilibili, browser, x, youtube},
     repositories::account::Accounts,
 };
 use percent_encoding::percent_decode_str;
@@ -45,7 +45,11 @@ pub fn parse_profile(input: &str) -> ImportResult<Profile> {
             let (handle, url) = youtube::profile(&path)?;
             (Platform::Youtube, handle, url)
         }
-        _ => return Err("目前仅支持 X 和 YouTube 账号主页".into()),
+        Some("space.bilibili.com") => {
+            let (uid, url) = bilibili::profile(input)?;
+            (Platform::Bilibili, uid, url)
+        }
+        _ => return Err("目前仅支持 X、YouTube 和 B 站账号主页".into()),
     };
     Ok(Profile {
         platform,
@@ -84,6 +88,9 @@ pub fn follow_with_youtube(
     youtube_enabled: Option<bool>,
 ) -> ImportResult<i64> {
     let profile = parse_profile(url)?;
+    if profile.platform == Platform::Bilibili {
+        return Err("B 站关注请使用资料预览与平台关注入口".into());
+    }
     let name = if name.trim().is_empty() {
         &profile.handle
     } else {
@@ -93,12 +100,14 @@ pub fn follow_with_youtube(
     let enabled = match profile.platform {
         Platform::X => true,
         Platform::Youtube => youtube_enabled.unwrap_or(false),
+        Platform::Bilibili => false,
     };
     Accounts::open(data)?
         .follow(&profile, name, notes.trim(), enabled)?
         .ok_or_else(|| match profile.platform {
             Platform::X => "已关注该平台账号，请直接编辑".into(),
             Platform::Youtube => "已关注该频道，请直接编辑。".into(),
+            Platform::Bilibili => "已关注该 UP 主，请直接编辑。".into(),
         })
 }
 
@@ -244,5 +253,124 @@ pub(super) fn bind_youtube_channel(data: &Path, id: i64, channel_id: &str) -> Im
     Accounts::open(data)?.bind_youtube_channel(id, channel_id)
 }
 
+fn bilibili_channel(account: &Follow) -> bool {
+    account.profile.platform == Platform::Bilibili
+}
+
+pub(super) fn all_bilibili_channels(data: &Path) -> ImportResult<Vec<Follow>> {
+    Ok(list(data)?.into_iter().filter(bilibili_channel).collect())
+}
+
+pub fn bilibili_channels(data: &Path, ids: Option<&[i64]>) -> ImportResult<Vec<Follow>> {
+    let channels = match ids {
+        None => all_bilibili_channels(data)?,
+        Some(ids) => {
+            let repo = Accounts::open(data)?;
+            let mut seen = HashSet::new();
+            ids.iter()
+                .filter(|&&id| seen.insert(id))
+                .map(|&id| {
+                    let channel = repo.get(id)?;
+                    if !bilibili_channel(&channel) {
+                        return Err("只能选择已关注的 B 站 频道".into());
+                    }
+                    Ok(channel)
+                })
+                .collect::<ImportResult<Vec<_>>>()?
+        }
+    };
+    if channels.is_empty() {
+        return Err("请至少选择一个已关注的 B 站 频道".into());
+    }
+    Ok(channels)
+}
+
+pub(super) fn bilibili_channel_active(
+    data: &Path,
+    channel: &Follow,
+    scheduled: bool,
+) -> ImportResult<bool> {
+    Ok(Accounts::open(data)?
+        .find(Platform::Bilibili, &channel.profile.handle)?
+        .is_some_and(|current| current.id == channel.id && (!scheduled || current.enabled)))
+}
+
+pub fn scheduled_bilibili_channels(data: &Path, slot_ms: i64) -> ImportResult<Vec<Follow>> {
+    Accounts::open(data)?.bilibili_scheduled(slot_ms)
+}
+
+pub(super) fn bilibili_channel_id(data: &Path, id: i64) -> ImportResult<Option<String>> {
+    let followed = Accounts::open(data)?.get(id)?;
+    if !bilibili_channel(&followed) {
+        return Err("只能选择已关注的 B 站 UP 主".into());
+    }
+    Ok(Some(followed.profile.handle))
+}
+
+/// Preview resolves the numeric UID to the real nickname, without following it.
+pub async fn preview_bilibili_profile(
+    data: &Path,
+    url: &str,
+) -> ImportResult<crate::models::bilibili::ChannelProfile> {
+    let (uid, name, _) =
+        bilibili::preview_channel(url, super::browser::bilibili_configuration(data)?.1).await?;
+    validate(&name, "")?;
+    Ok(crate::models::bilibili::ChannelProfile {
+        channel_id: uid,
+        name,
+        avatar_data_url: None,
+    })
+}
+pub async fn follow_with_platforms(
+    data: &Path,
+    url: &str,
+    name: &str,
+    notes: &str,
+    youtube_enabled: Option<bool>,
+    bilibili_enabled: Option<bool>,
+) -> ImportResult<i64> {
+    let profile = parse_profile(url)?;
+    if profile.platform != Platform::Bilibili {
+        return follow_with_youtube(data, url, name, notes, youtube_enabled);
+    }
+    let (uid, actual_name, avatar) = bilibili::channel_profile(
+        &profile.url,
+        super::browser::bilibili_configuration(data)?.1,
+    )
+    .await?;
+    let name = if name.trim().is_empty() {
+        actual_name.as_str()
+    } else {
+        name.trim()
+    };
+    validate(name, notes.trim())?;
+    let store = Accounts::open(data)?;
+    let id = store
+        .follow(
+            &profile,
+            name,
+            notes.trim(),
+            bilibili_enabled.unwrap_or(false),
+        )?
+        .ok_or("已关注该 UP 主，请直接编辑。")?;
+    store.save_bilibili_profile(id, &uid, &actual_name, avatar.as_deref())?;
+    Ok(id)
+}
+pub async fn refresh_bilibili_profile(data: &Path, id: i64) -> ImportResult<()> {
+    let followed = Accounts::open(data)?.get(id)?;
+    if !bilibili_channel(&followed) {
+        return Err("只能刷新已关注的 B 站 UP 主".into());
+    }
+    let (uid, name, avatar) = bilibili::channel_profile(
+        &followed.profile.url,
+        super::browser::bilibili_configuration(data)?.1,
+    )
+    .await?;
+    validate(&name, "")?;
+    Accounts::open(data)?.save_bilibili_profile(id, &uid, &name, avatar.as_deref())
+}
+pub fn bilibili_avatars(data: &Path) -> ImportResult<std::collections::BTreeMap<String, String>> {
+    Accounts::open(data)?.bilibili_avatars()
+}
 #[cfg(test)]
 mod tests;

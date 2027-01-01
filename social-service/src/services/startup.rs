@@ -5,6 +5,28 @@ use crate::models::{
 use crate::platforms::autostart;
 use std::path::PathBuf;
 
+pub fn recover_video_tasks(data: &std::path::Path) -> crate::models::ImportResult<()> {
+    super::youtube::recover(data)?;
+    super::bilibili::recover(data)
+}
+
+/// Shares only the exit signal with YouTube, not its scheduler or browser lock.
+pub async fn run_bilibili_scheduler(data: &std::path::Path, batch: &super::archive::Batch) {
+    let mut exiting = crate::platforms::ytd::ytd_exit_signal();
+    loop {
+        if *exiting.borrow() {
+            return;
+        }
+        if let Err(error) = super::schedule::tick_bilibili(data, batch).await {
+            batch.bilibili_changed(Some(error.to_string()));
+        }
+        tokio::select! {
+            _ = exiting.wait_for(|exit| *exit) => return,
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => (),
+        }
+    }
+}
+
 pub fn local_env(home: PathBuf, exe: Option<PathBuf>) -> StartupEnv {
     let xdg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     StartupEnv {

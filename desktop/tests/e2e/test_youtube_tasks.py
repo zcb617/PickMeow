@@ -93,7 +93,7 @@ echo '{"ok":true,"data":{"channelId":"UC0000000000000000000000","channelName":"�
         checkbox = '参与 YouTube 定时采集'
         self.assertIsNone(self._find(checkbox, 'input[type=checkbox]'))
         self.fill('主页链接', 'https://example.invalid/@FixtureChannel')
-        self.wait_text('目前仅支持 X 和 YouTube 账号主页')
+        self.wait_text('目前仅支持 X、YouTube 和 B 站账号主页')
         self.assertIsNone(self._find(checkbox, 'input[type=checkbox]'))
         self.fill('主页链接', 'https://www.youtube.com/@FixtureChannel')
         self.wait_text('YouTube · @FixtureChannel')
@@ -211,11 +211,7 @@ echo '{"ok":true,"data":{"channelId":"UC0000000000000000000000","channelName":"�
         select_platform('YouTube')
         self.assertEqual(self.value('视频采集时间'), '1')
         self.assertIsNone(self._find('长文采集时间单位', 'button'))
-        self._js('''
-            const select = document.querySelector('#manual-source');
-            select.value = 'x';
-            select.dispatchEvent(new Event('change', { bubbles: true }));
-        ''')
+        select_platform('X')
         self.assertEqual(self.value('长文采集时间'), '7')
         self.assertEqual(x_layout(), direct)
         units = self._find('长文采集时间单位', 'button')
@@ -356,7 +352,10 @@ echo '{"ok":true,"data":{"channelId":"UC0000000000000000000000","channelName":"�
         def history():
             self.click_prefix('采集任务')
             self.click('YouTube')
-            self.click('历史记录')
+            self.click('当前任务')
+            with self.observe('youtube_history') as loaded:
+                self.click('历史记录')
+            self.assertTrue(loaded.ok, loaded.error)
 
         def detail(task_id, expected_actions):
             with self.observe('youtube_details') as result:

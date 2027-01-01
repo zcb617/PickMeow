@@ -1203,6 +1203,47 @@ fn youtube_restart_marks_claimed_slot_interrupted_without_reclaiming_it() -> Imp
 }
 
 #[test]
+fn existing_save_paths_preserve_bilibili_plan_cursor_and_private_cookie_path() -> ImportResult<()> {
+    use crate::models::schedule::BilibiliPlan;
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let (settings, _) = browser::configuration(data)?;
+    let cookies = std::path::PathBuf::from("/private/synthetic-bilibili-cookies.txt");
+    let cursor = at(19, 7, 0);
+    let bilibili = BilibiliPlan {
+        enabled: true,
+        times: vec!["09:00".into()],
+        use_gpu: true,
+    };
+    browser::save_configuration(data, settings.clone(), |current| {
+        current.plan.bilibili = bilibili.clone();
+        current.bilibili_through = Some(cursor);
+        current.bilibili_cookies = Some(cookies.clone());
+        Ok(())
+    })?;
+    for legacy in [false, true] {
+        let mut draft = plan(&["08:00"]);
+        draft.enabled = false;
+        if legacy {
+            save_legacy(data, settings.clone(), draft)?;
+        } else {
+            save(data, settings.clone(), draft)?;
+        }
+        let (_, saved) = browser::configuration(data)?;
+        assert_eq!(saved.plan.bilibili, bilibili);
+        assert_eq!(saved.bilibili_through, Some(cursor));
+        assert_eq!(saved.bilibili_cookies, Some(cookies.clone()));
+        let response = serde_json::to_value(configuration(data)?)?;
+        assert_eq!(
+            response["bilibiliCookieName"],
+            "synthetic-bilibili-cookies.txt"
+        );
+        assert!(!response.to_string().contains("/private"));
+    }
+    Ok(())
+}
+
+#[test]
 fn youtube_progress_notification_does_not_replace_x_replay() {
     let batch = archive::Batch::default();
     batch.schedule_error("X 长文计划错误".into());

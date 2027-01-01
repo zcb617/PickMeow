@@ -80,6 +80,9 @@ pub enum Event {
     PostsChanged {
         error: Option<String>,
     },
+    BilibiliChanged {
+        error: Option<String>,
+    },
     YoutubeChanged {
         error: Option<String>,
     },

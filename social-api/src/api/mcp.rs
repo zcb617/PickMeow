@@ -136,7 +136,9 @@ fn tools() -> Value {
     {"name":"get_article_video_info","description":"按文章 ID 与视频块 position 获取本地归档视频的时长、分辨率、音轨与大小等元信息（仅 Linux 支持）","inputSchema":video_info},
     {"name":"get_article_video_frames","description":"按文章 ID 与视频块 position 均匀抽帧或按指定秒数抽取视频画面，返回多模态图像列表（仅 Linux 支持）","inputSchema":video_frames},
     {"name":"list_youtube_videos","description":"检索已归档的 YouTube 视频素材（标题、频道、逐字稿），仅返回元数据","inputSchema":video_list},
-    {"name":"get_youtube_video","description":"按视频编号读取已归档的 YouTube 逐字稿全文及原有时间戳","inputSchema":youtube_video}
+    {"name":"get_youtube_video","description":"按视频编号读取已归档的 YouTube 逐字稿全文及原有时间戳","inputSchema":youtube_video},
+    {"name":"list_bilibili_videos","description":"检索本地已采集逐字稿的 B 站单视频与分集，仅返回元数据；排除未采占位，不联网或触发采集","inputSchema":video_list},
+    {"name":"get_bilibili_video","description":"按 id（BV 号或 BV号_pN）读取已采集 B 站逐字稿全文、语言与原有时间戳；未采分集不可读取，不联网","inputSchema":youtube_video}
     ]})
 }
 #[derive(Deserialize)]
@@ -197,6 +199,11 @@ fn invoke(data: Data, call: Call, cancel: &AtomicBool) -> QueryResult<Vec<McpCon
             let detail = youtube::detail(&data, &r.id)
                 .map_err(|_| QueryError::Unavailable("无法读取指定视频的已归档逐字稿"))?;
             text_content(YoutubeVideoDetailDto::try_from(detail).map_err(|_| QueryError::Internal)?)
+        }
+        "list_bilibili_videos" => text_content(super::bilibili::list(&data, decode(args)?)?),
+        "get_bilibili_video" => {
+            let r: social_dto::contracts::bilibili::BilibiliVideoToolRequest = decode(args)?;
+            text_content(super::bilibili::detail(&data, &r.id)?)
         }
         "get_articles_batch" => {
             if args.get("ids").is_none() && args.get("filter").is_none() {

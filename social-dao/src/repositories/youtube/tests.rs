@@ -73,6 +73,7 @@ fn follow(data: &Path, platform: Platform, handle: &str, enabled: bool) -> Impor
                 url: match platform {
                     Platform::X => format!("https://x.com/{handle}"),
                     Platform::Youtube => format!("https://www.youtube.com/@{handle}"),
+                    Platform::Bilibili => format!("https://space.bilibili.com/{handle}"),
                 },
             },
             handle,

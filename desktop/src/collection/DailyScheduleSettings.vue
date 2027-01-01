@@ -86,24 +86,31 @@ function confirm() {
 <template>
   <div class="setting-part">
     <div class="row">
-      <h3>{{ timeLabel }}采集</h3>
+      <h3 v-if="platform !== 'bilibili'">{{ timeLabel }}采集</h3>
       <button
         type="button"
         class="switch"
         :class="{ on: plan.enabled }"
         role="switch"
-        :aria-label="`启用${timeLabel}定时采集`"
+        :aria-label="`启用${platform === 'bilibili' ? ' B 站' : ''}${timeLabel}定时采集`"
         :aria-checked="plan.enabled"
         :disabled="disabled || switchDisabled"
         @click="toggle"
       ></button>
-      <small>{{ plan.enabled ? '每日 · 本机时间 · 24 小时制' : '已关闭 · 仍可手动采集' }}</small>
+      <template v-if="platform === 'bilibili'"
+        ><strong>定时采集</strong
+        ><span class="muted">{{ plan.enabled ? '已开启' : '已关闭' }}</span></template
+      >
+      <small v-else>{{
+        plan.enabled ? '每日 · 本机时间 · 24 小时制' : '已关闭 · 仍可手动采集'
+      }}</small>
     </div>
-    <div class="row">
+    <div class="row" :style="platform === 'bilibili' ? { marginTop: '12px' } : undefined">
+      <span v-if="platform === 'bilibili'" class="muted">普通视频</span>
       <span v-for="time in plan.times" :key="time" class="slot">
         <button
           type="button"
-          :aria-label="`修改${timeLabel}时间 ${time}`"
+          :aria-label="`修改${platform === 'bilibili' ? ' B 站' : ''}${timeLabel}时间 ${time}`"
           :disabled="disabled"
           @click="edit(time)"
         >
@@ -111,7 +118,7 @@ function confirm() {
         </button>
         <button
           type="button"
-          :aria-label="`删除${timeLabel}时间 ${time}`"
+          :aria-label="`删除${platform === 'bilibili' ? ' B 站' : ''}${timeLabel}时间 ${time}`"
           :disabled="disabled"
           @click="remove(time)"
         >
@@ -120,7 +127,13 @@ function confirm() {
       </span>
       <button
         type="button"
-        :aria-label="platform === 'youtube' ? '添加普通视频时间' : undefined"
+        :aria-label="
+          platform === 'bilibili'
+            ? '添加 B 站普通视频时间'
+            : platform === 'youtube'
+              ? '添加普通视频时间'
+              : undefined
+        "
         :disabled="disabled"
         @click="edit()"
       >
@@ -142,7 +155,7 @@ function confirm() {
         </p>
       </div>
     </div>
-    <p :class="{ warn: plan.enabled && !plan.times.length }">
+    <p v-if="platform !== 'bilibili'" :class="{ warn: plan.enabled && !plan.times.length }">
       {{
         plan.enabled
           ? plan.times.length

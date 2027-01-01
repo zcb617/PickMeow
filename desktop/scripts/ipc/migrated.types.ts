@@ -55,6 +55,7 @@ const save: Promise<void> = saveCollectionSettings({
     scope: ['Articles', 'post'],
     post: { enabled: true, interval: 2, unit: 'hours', collector: 'xbrowser', batchSize: 12 },
     youtube: { enabled: false, times: [], poToken: false, useGpu: false },
+    bilibili: { enabled: false, times: [], useGpu: false },
   },
 })
 const batch: Promise<void> = collectBatch(false)
@@ -150,6 +151,50 @@ const videos: Promise<YoutubeVideo[]> = listYoutubeVideos({
   fromDate: '2026-05-01',
   toDate: '2026-05-02',
 })
+import {
+  listBilibiliVideos,
+  getBilibiliVideo,
+  getBilibiliCover,
+  bilibiliDetails,
+  bilibiliRunState,
+  bilibiliChannelId,
+  controlBilibiliRun,
+  openBilibiliSource,
+  type BilibiliVideo,
+  type BilibiliVideoDetail,
+  type BilibiliRunState,
+} from '../../src/api/bilibili'
+import { previewBilibiliProfile, type BilibiliProfile } from '../../src/api/accounts'
+const biliVideos: Promise<BilibiliVideo[]> = listBilibiliVideos({
+  sort: 'comments',
+  favoritesOnly: true,
+})
+const biliDetail: Promise<BilibiliVideoDetail> = getBilibiliVideo('BV0000000001')
+const biliCover: Promise<ArrayBuffer> = getBilibiliCover('BV0000000001')
+const biliState: Promise<BilibiliRunState | null> = bilibiliRunState()
+const biliChannel: Promise<string | null> = bilibiliChannelId(7)
+const biliPreview: Promise<BilibiliProfile> = previewBilibiliProfile(
+  'https://space.bilibili.com/123',
+)
+controlBilibiliRun(7, 'continue')
+openBilibiliSource('BV0000000001', 2)
+collectContent({ mode: 'bilibiliChannels', accountIds: [7], days: 1 }, () => {})
+collectContent({ mode: 'bilibiliRetry', taskId: 7 }, () => {})
+collectContent({ mode: 'bilibiliPart', bvid: 'BV0000000001', part: 2 }, () => {})
+// @ts-expect-error Bilibili task IDs are numbers
+bilibiliDetails('7')
+// @ts-expect-error only pause/continue/stop actions are accepted
+controlBilibiliRun(7, 'resume')
+// @ts-expect-error BV IDs are strings
+getBilibiliVideo(7)
+// @ts-expect-error Bilibili filters use dates, not timestamps
+listBilibiliVideos({ fromMs: 1 })
+// @ts-expect-error transcript belongs to a part, never a card
+const biliTranscript: keyof BilibiliVideo = 'transcript'
+// @ts-expect-error YouTube IDs must not leak into Bilibili card contracts
+const biliYoutubeId: keyof BilibiliVideo = 'id'
+// @ts-expect-error part number is numeric
+openBilibiliSource('BV0000000001', '2')
 const dateOnly: YoutubeVideo['publishedDate'] = '2026-05-02'
 // @ts-expect-error publication time is not an epoch timestamp
 const timestamp: keyof YoutubeVideo = 'publishedMs'

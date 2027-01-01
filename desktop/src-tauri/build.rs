@@ -62,5 +62,6 @@ fn main() {
     let root = manifest.ancestors().nth(2).expect("desktop workspace root");
     let revision = build_revision(root).unwrap_or_default();
     println!("cargo:rustc-env=SOCIAL_BUILD_REVISION={revision}");
+    println!("cargo:rerun-if-changed=../package.json");
     tauri_build::build()
 }

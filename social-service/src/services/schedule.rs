@@ -1,6 +1,6 @@
 use super::{
     archive::{self, ScheduledRun},
-    browser, collection, short_post, youtube,
+    bilibili, browser, collection, short_post, youtube,
 };
 use crate::models::{
     browser::Settings,
@@ -66,13 +66,26 @@ pub enum CookieChange {
     Replace(std::path::PathBuf),
 }
 
+/// None means an old caller omitted the entire platform segment.
+pub struct CookieChanges {
+    pub youtube: Option<CookieChange>,
+    pub bilibili: Option<CookieChange>,
+}
+impl From<CookieChange> for CookieChanges {
+    fn from(change: CookieChange) -> Self {
+        Self {
+            youtube: Some(change),
+            bilibili: None,
+        }
+    }
+}
 pub fn save_with_cookies(
     data: &Path,
     settings: Settings,
     plan: Plan,
-    change: CookieChange,
+    changes: impl Into<CookieChanges>,
 ) -> ImportResult<()> {
-    save_configuration_at(data, settings, plan, true, change, Local::now)
+    save_platforms_at(data, settings, plan, changes.into(), Local::now)
 }
 
 pub fn configuration(data: &Path) -> ImportResult<CollectionSettings> {
@@ -80,6 +93,7 @@ pub fn configuration(data: &Path) -> ImportResult<CollectionSettings> {
     Ok(CollectionSettings {
         settings,
         cookie_name: cookie_name(schedule.youtube_cookies.as_deref()),
+        bilibili_cookie_name: cookie_name(schedule.bilibili_cookies.as_deref()),
         plan: schedule.plan,
     })
 }
@@ -105,23 +119,58 @@ fn save_at(
 fn save_configuration_at(
     data: &Path,
     settings: Settings,
-    mut plan: Plan,
+    plan: Plan,
     includes_youtube: bool,
     cookies: CookieChange,
     now: impl FnOnce() -> DateTime<Local>,
 ) -> ImportResult<()> {
-    validate_times(plan.enabled, &mut plan.times)?;
-    if includes_youtube {
-        validate_times(plan.youtube.enabled, &mut plan.youtube.times)
-            .map_err(|err| format!("YouTube：{err}"))?;
-    }
-    post_interval_seconds(&plan.post)?;
-    post_batch_size(&plan.post)?;
-    browser::normalize_collection_scope(&mut plan.scope)?;
-    if let CookieChange::Replace(path) = &cookies {
-        browser::validate_youtube_cookies(path)?;
-    }
+    save_platforms_at(
+        data,
+        settings,
+        plan,
+        CookieChanges {
+            youtube: includes_youtube.then_some(cookies),
+            bilibili: None,
+        },
+        now,
+    )
+}
+
+fn save_platforms_at(
+    data: &Path,
+    settings: Settings,
+    mut plan: Plan,
+    changes: CookieChanges,
+    now: impl FnOnce() -> DateTime<Local>,
+) -> ImportResult<()> {
+    let includes_youtube = changes.youtube.is_some();
+    let includes_bilibili = changes.bilibili.is_some();
+    let cookies = changes.youtube.unwrap_or(CookieChange::Keep);
+    let bilibili_cookies = changes.bilibili.unwrap_or(CookieChange::Keep);
     browser::save_configuration(data, settings, |current| {
+        validate_times(plan.enabled, &mut plan.times)?;
+        if includes_youtube {
+            validate_times(plan.youtube.enabled, &mut plan.youtube.times)
+                .map_err(|err| format!("YouTube：{err}"))?;
+        }
+        if includes_bilibili {
+            validate_times(plan.bilibili.enabled, &mut plan.bilibili.times)
+                .map_err(|err| format!("B 站：{err}"))?;
+        }
+        post_interval_seconds(&plan.post)?;
+        post_batch_size(&plan.post)?;
+        browser::normalize_collection_scope(&mut plan.scope)?;
+        if let CookieChange::Replace(path) = &cookies {
+            browser::validate_cookies(path)?;
+        }
+        if let CookieChange::Replace(path) = &bilibili_cookies {
+            browser::validate_cookies(path).map_err(|err| format!("B 站：{err}"))?;
+        }
+        match bilibili_cookies {
+            CookieChange::Keep => (),
+            CookieChange::Clear => current.bilibili_cookies = None,
+            CookieChange::Replace(path) => current.bilibili_cookies = Some(path),
+        }
         match cookies {
             CookieChange::Keep => (),
             CookieChange::Clear => current.youtube_cookies = None,
@@ -153,7 +202,18 @@ fn save_configuration_at(
         } else {
             plan.youtube = std::mem::take(&mut current.plan.youtube);
         }
+        if includes_bilibili {
+            current.plan.bilibili.times.sort();
+            if current.plan.bilibili.enabled != plan.bilibili.enabled
+                || current.plan.bilibili.times != plan.bilibili.times
+            {
+                current.bilibili_through = plan.bilibili.enabled.then(|| now.naive_local());
+            }
+        } else {
+            plan.bilibili = std::mem::take(&mut current.plan.bilibili);
+        }
         current.plan = plan;
+        Ok(())
     })
 }
 
@@ -182,6 +242,21 @@ fn youtube_due(schedule: &mut Schedule, now: NaiveDateTime) -> ImportResult<Opti
         now,
         schedule.plan.youtube.enabled,
         &mut schedule.plan.youtube.times,
+    )
+}
+
+fn bilibili_due(
+    schedule: &mut Schedule,
+    now: NaiveDateTime,
+) -> ImportResult<Option<NaiveDateTime>> {
+    if !schedule.plan.bilibili.enabled {
+        return Ok(None);
+    }
+    latest_daily_slot(
+        schedule.bilibili_through,
+        now,
+        schedule.plan.bilibili.enabled,
+        &mut schedule.plan.bilibili.times,
     )
 }
 
@@ -365,6 +440,55 @@ fn claim_youtube(
     Ok(claimed)
 }
 
+/// B 站 uses its own data-directory lease and a daily plan independent of X.
+pub async fn tick_bilibili(data: &Path, batch: &archive::Batch) -> ImportResult<()> {
+    if let Some(task) = claim_bilibili(data, Local::now)? {
+        collection::run(
+            data,
+            None,
+            batch,
+            collection::Job::ScheduledBilibili(task),
+            |_| true,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn claim_bilibili(
+    data: &Path,
+    clock: impl Fn() -> DateTime<Local>,
+) -> ImportResult<Option<bilibili::Prepared>> {
+    if bilibili_due(&mut browser::configuration(data)?.1, clock().naive_local())?.is_none() {
+        return Ok(None);
+    }
+    let Some(lease) = bilibili::try_lease(data)? else {
+        return Ok(None);
+    };
+    let mut claimed = None;
+    let saved = browser::update_schedule(data, |_, current| {
+        let now = clock();
+        let Some(slot) = bilibili_due(current, now.naive_local())? else {
+            return Ok(false);
+        };
+        let slot_ms = slot
+            .and_local_timezone(Local)
+            .earliest()
+            .ok_or("本地 B 站 计划时间无效")?
+            .timestamp_millis();
+        claimed = bilibili::prepare_scheduled(data, lease, now.timestamp_millis(), slot_ms)?;
+        current.bilibili_through = Some(slot);
+        Ok(true)
+    });
+    if let Err(error) = saved {
+        if let Some(task) = claimed {
+            task.abandon(data)?;
+        }
+        return Err(error);
+    }
+    Ok(claimed)
+}
+
 #[cfg(test)]
 fn claim_posts(
     data: &Path,
@@ -423,5 +547,7 @@ fn claim_posts_with_lease(
     Ok(claimed)
 }
 
+#[cfg(test)]
+mod bilibili_tests;
 #[cfg(test)]
 mod tests;

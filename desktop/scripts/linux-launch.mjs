@@ -110,9 +110,9 @@ export async function launchLinux(args) {
   const linux = readConfig('src-tauri/tauri.linux.conf.json')
   const overrides = (values.config ?? []).map(readConfig).reduce(merge, {})
   const config = merge(merge(base, linux), overrides)
-  if (config.version != null) {
+  if (config.version !== '../package.json') {
     throw Error(
-      `Tauri 合并配置 version：实际 ${JSON.stringify(config.version)}，期望不覆盖 Cargo.toml 的产品版本`,
+      `Tauri 合并配置 version：实际 ${JSON.stringify(config.version)}，期望不覆盖 package.json 的产品版本`,
     )
   }
   if (values.config) process.env.TAURI_CONFIG = JSON.stringify(overrides)

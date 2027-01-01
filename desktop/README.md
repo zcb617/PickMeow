@@ -49,7 +49,7 @@ Ubuntu 下执行 `npm run test:e2e`，或用 `npm run test:e2e -- test_settings`
 
 重置或清空前请退出目标工作区的程序并备份需要保留的数据。这两个操作保留本工作区原有的浏览器和定时配置，若已启用定时采集请先关闭。所有写入均仅作用于当前工作区的 `desktop/.local/data/`，不会修改系统日常库。来源是当前用户系统应用数据目录（Linux 遵循 `XDG_DATA_HOME`），不是 Git 中的文件；如正式版使用了自定义环境变量，初始化工作区时也应使用相同设置。SQLite 在线备份允许正式版运行；文件复制和数据库备份不属于同一事务，建议避开采集和补采时段。每个工作区都需要额外的磁盘空间，快照不会自动同步回正式库。
 
-只有暂存的业务源码变更（含删除、移入或移出）触发统一检查：六个 `social-*` 业务工程和 `desktop/src-tauri` 的 `src/` 下的 Rust、`social-service/src/` 下的 JS、`social-dao/src/migrations/` 下的 SQL，以及 `desktop/src/` 下的 Vue、TS、JS、CSS。清单、配置、打包脚本和文档不触发。新增或修改的钩子脚本仍单独对暂存版本执行 `sh -n`，语法错误会阻止提交。钩子使用 `flock` 加锁、`rsync` 按内容同步到仓库外的私有快照目录（按用户和工作区隔离，详见[确定性工程保障](../docs/技术方案/桌面端确定性工程保障.md)），避免继承未暂存的 `.cargo/config.toml`；仅链接当前桌面端的 `node_modules`，业务输出使用原工作区的 `desktop/.local/migration-target/`。在快照中运行 `npm run check -- --staged`，仅数据库迁移专项检查按需触发，其余九项（含默认 Rust 测试）照常执行。未暂存的源码不参与。检查失败时修复后重新 `git add` 再提交。
+只有暂存的业务源码变更（含删除、移入或移出）触发统一检查：六个 `social-*` 业务工程和 `desktop/src-tauri` 的 `src/` 下的 Rust、`social-service/src/` 下的 JS、`social-dao/src/migrations/` 下的 SQL，以及 `desktop/src/` 下的 Vue、TS、JS、CSS。清单、配置、打包脚本和文档不触发。新增或修改的钩子脚本仍单独对暂存版本执行 `sh -n`，语法错误会阻止提交。钩子使用 `flock` 加锁、`rsync` 按内容同步到仓库外的私有快照目录（按用户和工作区隔离，详见[确定性工程保障](../docs/技术方案/桌面端确定性工程保障.md)），避免继承未暂存的 `.cargo/config.toml`；仅链接当前桌面端的 `node_modules`，业务输出使用原工作区的 `desktop/.local/migration-target/`。在快照中运行 `npm run check -- --staged`，跳过全工程 Rust 测试，数据库迁移专项按需触发，其余八项（含接口契约检查）照常执行。未暂存的源码不参与。检查失败时修复后重新 `git add` 再提交。
 
 `--staged` 仅供钩子使用。手动运行 `npm run check` 或 `npm run build` 时检查工作目录中的全部十项。可在 `desktop/` 运行 `node --test scripts/check-staged.test.mjs` 验证钩子行为。
 
@@ -74,7 +74,7 @@ Linux 下，`npm run tauri dev` 由 `scripts/linux-launch.mjs` 启动动态端�
 
 ### 产品版本与更新日志
 
-在 `desktop/` 下执行 `npm run version:show` 查看版本。版本取自 `src-tauri/Cargo.toml` 的 `package.version`。准备发布时按需执行一次 `npm run version:patch`（修复）、`npm run version:minor`（新增功能）或 `npm run version:major`（重大升级）。命令同步修改桌面清单及 npm、Cargo 锁文件，不提交或发布。重复打包无需升版。
+在 `desktop/` 下执行 `npm run version:show` 查看版本。产品版本取自 `package.json` 的 `version`，供关于页面、更新检测、安装包和发布流程使用。`src-tauri/Cargo.toml` 的包版本固定为 `0.3.3`，不随产品升版。准备发布时按需执行一次 `npm run version:patch`（修复）、`npm run version:minor`（新增功能）或 `npm run version:major`（重大升级）。命令只修改 `package.json` 和 `package-lock.json`，不提交或发布。重复打包无需升版。
 
 `npm run version:check` 校验版本格式、清单、锁文件和打包配置；`npm run test:version` 在临时目录验证升版与拒绝路径。系统设置的「关于拾喵」显示版本、构建编号及平台。没有 Git 信息时构建编号显示「未记录」。构建时如有仓库根目录的 `CHANGELOG.md`，更新日志随程序提供，可离线查看。
 

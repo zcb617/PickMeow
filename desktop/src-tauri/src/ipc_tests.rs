@@ -13,6 +13,7 @@ use tauri::{
 
 mod accounts;
 mod batch;
+mod bilibili;
 mod collection;
 mod library;
 mod response;

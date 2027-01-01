@@ -1,5 +1,11 @@
 <script setup lang="ts">
-const labels = { articles: 'X 长文', posts: 'X 短文', youtube: 'YouTube' } as const;
+import BilibiliIcon from './BilibiliIcon.vue';
+const labels = {
+  articles: 'X 长文',
+  posts: 'X 短文',
+  youtube: 'YouTube',
+  bilibili: 'B 站',
+} as const;
 type Source = keyof typeof labels;
 defineProps<{ source: Source; counts: Record<Source, number | null> }>();
 const emit = defineEmits<{ select: [source: Source] }>();
@@ -21,7 +27,7 @@ const emit = defineEmits<{ select: [source: Source] }>();
         <svg v-if="key === 'youtube'" viewBox="0 0 28 20" width="22" height="16" aria-hidden="true">
           <rect width="28" height="20" rx="6" fill="#f03" />
           <path fill="white" d="M11 5.5v9l8-4.5z" /></svg
-        >{{ `${label} `
+        ><BilibiliIcon v-else-if="key === 'bilibili'" />{{ `${label} `
         }}<span
           :id="key === 'articles' ? 'x-total' : key === 'youtube' ? 'video-total' : undefined"
           >{{ counts[key] ?? '—' }}</span

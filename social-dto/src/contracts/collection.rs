@@ -2,7 +2,7 @@ use super::{AuthorProgressDto, AuthorReportDto, JsInteger};
 use crate::models::{
     batch::TaskStatus,
     collection,
-    schedule::{CollectionKind, Plan, PostPlan, YoutubePlan},
+    schedule::{BilibiliPlan, CollectionKind, Plan, PostPlan, YoutubePlan},
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,9 @@ pub struct SaveCollectionPlan {
     #[serde(default)]
     post: PostPlan,
     youtube: Option<YoutubePlan>,
+    bilibili: Option<BilibiliPlan>,
+    #[serde(rename = "bilibiliCookieAction")]
+    pub bilibili_cookie_action: Option<CookieAction>,
     #[serde(rename = "cookieAction")]
     pub cookie_action: Option<CookieAction>,
 }
@@ -33,6 +36,9 @@ fn default_scope() -> Vec<CollectionKind> {
 }
 
 impl SaveCollectionPlan {
+    pub fn includes_bilibili(&self) -> bool {
+        self.bilibili.is_some()
+    }
     pub fn into_plan(self) -> (Plan, bool) {
         let supplied_youtube = self.youtube.is_some();
         (
@@ -42,6 +48,7 @@ impl SaveCollectionPlan {
                 scope: self.scope,
                 post: self.post,
                 youtube: self.youtube.unwrap_or_default(),
+                bilibili: self.bilibili.unwrap_or_default(),
             },
             supplied_youtube,
         )
@@ -85,11 +92,32 @@ pub enum CollectRequest {
         account_ids: Option<Vec<JsInteger>>,
         days: u32,
     },
+    #[serde(rename = "bilibiliChannels")]
+    BilibiliChannels {
+        #[serde(rename = "accountIds")]
+        account_ids: Option<Vec<JsInteger>>,
+        #[serde(default = "default_bilibili_days")]
+        days: u32,
+    },
+    #[serde(rename = "bilibiliRetry")]
+    BilibiliRetry {
+        #[serde(rename = "taskId")]
+        task_id: JsInteger,
+    },
+    #[serde(rename = "bilibiliPart")]
+    BilibiliPart {
+        bvid: String,
+        part: u32,
+    },
     #[serde(rename = "youtubeRetry")]
     YoutubeRetry {
         #[serde(rename = "taskId")]
         task_id: JsInteger,
     },
+}
+
+fn default_bilibili_days() -> u32 {
+    1
 }
 
 impl From<CollectRequest> for collection::Request {
@@ -111,6 +139,14 @@ impl From<CollectRequest> for collection::Request {
                 }),
             },
             CollectRequest::Link { url } => Self::Link(url),
+            CollectRequest::BilibiliChannels { account_ids, days } => Self::BilibiliChannels {
+                account_ids: account_ids.map(|ids| ids.into_iter().map(JsInteger::get).collect()),
+                days,
+            },
+            CollectRequest::BilibiliRetry { task_id } => Self::BilibiliRetry {
+                task_id: task_id.get(),
+            },
+            CollectRequest::BilibiliPart { bvid, part } => Self::BilibiliPart { bvid, part },
             CollectRequest::YoutubeChannels { account_ids, days } => Self::YoutubeChannels {
                 account_ids: account_ids.map(|ids| ids.into_iter().map(JsInteger::get).collect()),
                 days,
@@ -160,6 +196,14 @@ pub enum CollectResult {
         id: String,
         existing: bool,
         warnings: Vec<String>,
+    },
+    Bilibili {
+        #[serde(rename = "taskId")]
+        task_id: JsInteger,
+        status: TaskStatus,
+        #[serde(rename = "videoId")]
+        video_id: Option<String>,
+        existing: Option<bool>,
     },
     Youtube {
         #[serde(rename = "taskId")]
@@ -228,6 +272,17 @@ impl TryFrom<collection::ManualResult> for CollectResult {
                 existing,
                 warnings,
             },
+            collection::ManualResult::Bilibili {
+                task_id,
+                status,
+                video_id,
+                existing,
+            } => Self::Bilibili {
+                task_id: task_id.try_into()?,
+                status,
+                video_id,
+                existing,
+            },
             collection::ManualResult::Youtube {
                 task_id,
                 status,
@@ -242,3 +297,6 @@ impl TryFrom<collection::ManualResult> for CollectResult {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

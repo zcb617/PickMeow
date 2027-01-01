@@ -14,8 +14,8 @@ use crate::{
         ImportResult,
     },
     services::{
-        account, archive, browser, collection, harness as agents, schedule, startup, sync_settings,
-        window, youtube,
+        account, archive, bilibili, browser, collection, harness as agents, schedule, startup,
+        sync_settings, window, youtube,
     },
 };
 use social_service::services::archive::{article_service, ArticleService};
@@ -37,6 +37,11 @@ use self::contracts::api::{
     HarnessSyncRequest, SaveApiServiceRequest,
 };
 use self::contracts::article_video::ArticleVideoPlaybackDto;
+use self::contracts::bilibili::{
+    BilibiliChannelDto, BilibiliMetricHistoryDto, BilibiliProfileDto, BilibiliRunStateDto,
+    BilibiliTaskDetailsDto, BilibiliTaskDto, BilibiliVideoDetailDto, BilibiliVideoDto,
+    BilibiliVideoQuery,
+};
 use self::contracts::collection::{
     CollectRequest, CollectResult, CollectionProgress, SaveCollectionPlan,
 };
@@ -85,10 +90,10 @@ pub async fn run_update<R: tauri::Runtime>(
 }
 
 #[tauri::command]
-pub fn about_info() -> CommandResult<AboutInfo> {
+pub fn about_info(updater: tauri::State<'_, Updater>) -> CommandResult<AboutInfo> {
     let revision = env!("SOCIAL_BUILD_REVISION");
     Ok(ApiResponse::success(AboutInfo {
-        version: env!("CARGO_PKG_VERSION"),
+        version: updater.current_version(),
         revision: (!revision.is_empty()).then_some(revision),
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
@@ -288,13 +293,17 @@ pub async fn collection_settings<R: tauri::Runtime>(
 }
 
 #[derive(Default)]
-pub(crate) struct PendingCookies(std::sync::Mutex<Option<PathBuf>>);
+pub(crate) struct PendingCookies(
+    std::sync::Mutex<Option<PathBuf>>,
+    std::sync::Mutex<Option<PathBuf>>,
+);
 
 #[cfg(test)]
 pub(crate) struct CookieSelection(pub Option<PathBuf>);
 
 fn pick_cookie_file<R: tauri::Runtime>(
     window: &tauri::WebviewWindow<R>,
+    title: &str,
 ) -> Option<tauri_plugin_dialog::FilePath> {
     #[cfg(test)]
     if let Some(selection) = window.try_state::<CookieSelection>() {
@@ -304,7 +313,7 @@ fn pick_cookie_file<R: tauri::Runtime>(
         .dialog()
         .file()
         .set_parent(window)
-        .set_title("选择 YouTube Cookies 文件")
+        .set_title(title)
         .blocking_pick_file()
 }
 
@@ -314,7 +323,7 @@ pub async fn select_youtube_cookies<R: tauri::Runtime>(
 ) -> CommandResult<Option<String>> {
     ApiResponse::from_result(
         background(window.app_handle().clone(), move |_| {
-            let Some(file) = pick_cookie_file(&window) else {
+            let Some(file) = pick_cookie_file(&window, "选择 YouTube Cookies 文件") else {
                 return Ok(None);
             };
             let path = file.into_path()?;
@@ -324,6 +333,28 @@ pub async fn select_youtube_cookies<R: tauri::Runtime>(
                 .to_string_lossy()
                 .into_owned();
             *window.state::<PendingCookies>().0.lock().unwrap() = Some(path);
+            Ok(Some(name))
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn select_bilibili_cookies<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+) -> CommandResult<Option<String>> {
+    ApiResponse::from_result(
+        background(window.app_handle().clone(), move |_| {
+            let Some(file) = pick_cookie_file(&window, "选择 B 站 Cookies 文件") else {
+                return Ok(None);
+            };
+            let path = file.into_path()?;
+            let name = path
+                .file_name()
+                .ok_or("请选择 Cookies 文件")?
+                .to_string_lossy()
+                .into_owned();
+            *window.state::<PendingCookies>().1.lock().unwrap() = Some(path);
             Ok(Some(name))
         })
         .await,
@@ -367,9 +398,17 @@ pub async fn follow<R: tauri::Runtime>(
     name: String,
     notes: String,
     youtube_enabled: Option<bool>,
+    bilibili_enabled: Option<bool>,
 ) -> CommandResult<JsInteger> {
     let id = background(app, move |data| {
-        account::follow_with_youtube(data, &url, &name, &notes, youtube_enabled)
+        tauri::async_runtime::block_on(account::follow_with_platforms(
+            data,
+            &url,
+            &name,
+            &notes,
+            youtube_enabled,
+            bilibili_enabled,
+        ))
     })
     .await?;
     ApiResponse::from_result(
@@ -450,11 +489,25 @@ pub async fn save_collection_settings<R: tauri::Runtime>(
 ) -> CommandResult<()> {
     use self::contracts::collection::CookieAction;
     let action = plan.cookie_action;
+    let supplied_bilibili = plan.includes_bilibili();
+    let bilibili_action = plan.bilibili_cookie_action;
     let pending = app.state::<PendingCookies>().0.lock().unwrap().clone();
+    let bilibili_pending = app.state::<PendingCookies>().1.lock().unwrap().clone();
     let (plan, supplied_youtube) = plan.into_plan();
     ApiResponse::from_result(
         background(app, move |dir| {
-            if supplied_youtube {
+            if supplied_youtube || supplied_bilibili {
+                let bilibili = if supplied_bilibili {
+                    Some(match bilibili_action {
+                        None => schedule::CookieChange::Keep,
+                        Some(CookieAction::Clear) => schedule::CookieChange::Clear,
+                        Some(CookieAction::Replace) => schedule::CookieChange::Replace(
+                            bilibili_pending.ok_or("请重新选择 B 站 Cookies 文件")?,
+                        ),
+                    })
+                } else {
+                    None
+                };
                 let change = match action {
                     None => schedule::CookieChange::Keep,
                     Some(CookieAction::Clear) => schedule::CookieChange::Clear,
@@ -462,7 +515,15 @@ pub async fn save_collection_settings<R: tauri::Runtime>(
                         schedule::CookieChange::Replace(pending.ok_or("请重新选择 Cookies 文件")?)
                     }
                 };
-                schedule::save_with_cookies(dir, settings, plan, change)
+                schedule::save_with_cookies(
+                    dir,
+                    settings,
+                    plan,
+                    schedule::CookieChanges {
+                        youtube: supplied_youtube.then_some(change),
+                        bilibili,
+                    },
+                )
             } else {
                 schedule::save_legacy(dir, settings, plan)
             }
@@ -874,6 +935,225 @@ pub async fn get_short_post_media<R: tauri::Runtime>(
         .await
         .map(Response::new)
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn preview_bilibili_profile<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    url: String,
+) -> CommandResult<BilibiliProfileDto> {
+    let profile = background(app, move |data| {
+        tauri::async_runtime::block_on(account::preview_bilibili_profile(data, &url))
+    })
+    .await?;
+    Ok(ApiResponse::success(profile.into()))
+}
+
+#[tauri::command]
+pub async fn refresh_bilibili_profile<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    id: JsInteger,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            tauri::async_runtime::block_on(account::refresh_bilibili_profile(data, id.get()))
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn bilibili_avatars<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<std::collections::BTreeMap<String, String>> {
+    ApiResponse::from_result(background(app, account::bilibili_avatars).await)
+}
+
+#[tauri::command]
+pub async fn bilibili_history<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<Vec<BilibiliTaskDto>> {
+    let tasks = background(app, bilibili::history).await?;
+    Ok(ApiResponse::success(
+        tasks
+            .into_iter()
+            .map(BilibiliTaskDto::try_from)
+            .collect::<Result<_, _>>()?,
+    ))
+}
+
+#[tauri::command]
+pub async fn bilibili_details<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    task_id: JsInteger,
+) -> CommandResult<BilibiliTaskDetailsDto> {
+    let details = background(app, move |data| {
+        Ok((
+            bilibili::details(data, task_id.get())?,
+            bilibili::run_state(data, task_id.get()),
+        ))
+    })
+    .await?;
+    Ok(ApiResponse::success(details.try_into()?))
+}
+
+#[tauri::command]
+pub async fn bilibili_run_state<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    task_id: Option<JsInteger>,
+) -> CommandResult<Option<BilibiliRunStateDto>> {
+    let run = background(app, move |data| {
+        Ok(bilibili::current_run_state(
+            data,
+            task_id.map(JsInteger::get),
+        ))
+    })
+    .await?;
+    Ok(ApiResponse::success(
+        run.map(BilibiliRunStateDto::try_from).transpose()?,
+    ))
+}
+
+#[tauri::command]
+pub fn control_bilibili_run(
+    data: tauri::State<'_, DataRoot>,
+    batch: tauri::State<'_, archive::Batch>,
+    task_id: JsInteger,
+    action: batch::Control,
+) -> CommandResult<()> {
+    bilibili::control(&data.0, task_id.get(), action).map_err(|e| e.to_string())?;
+    batch.bilibili_changed(None);
+    Ok(ApiResponse::success(()))
+}
+
+#[tauri::command]
+pub async fn list_bilibili_videos<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    query: BilibiliVideoQuery,
+) -> CommandResult<Vec<BilibiliVideoDto>> {
+    let query = query.try_into()?;
+    let videos = background(app, move |data| bilibili::list_cards(data, &query)).await?;
+    Ok(ApiResponse::success(
+        videos
+            .into_iter()
+            .map(BilibiliVideoDto::try_from)
+            .collect::<Result<_, _>>()?,
+    ))
+}
+
+#[tauri::command]
+pub async fn bilibili_channels<R: tauri::Runtime>(
+    app: AppHandle<R>,
+) -> CommandResult<Vec<BilibiliChannelDto>> {
+    Ok(ApiResponse::success(
+        background(app, bilibili::channels)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+    ))
+}
+
+#[tauri::command]
+pub async fn bilibili_channel_id<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    account_id: JsInteger,
+) -> CommandResult<Option<String>> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            bilibili::followed_channel_id(data, account_id.get())
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn get_bilibili_video<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+) -> CommandResult<BilibiliVideoDetailDto> {
+    let detail = background(app, move |data| bilibili::video_detail(data, &bvid)).await?;
+    Ok(ApiResponse::success(detail.try_into()?))
+}
+
+#[tauri::command]
+pub async fn get_bilibili_cover<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+) -> Result<Response, String> {
+    background(app, move |data| {
+        Ok(Response::new(
+            bilibili::cover(data, &bvid)?.unwrap_or_default(),
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_bilibili_favorite<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+    enabled: bool,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| {
+            bilibili::set_favorite(data, &bvid, enabled)
+        })
+        .await,
+    )
+}
+
+#[tauri::command]
+pub async fn bilibili_favorite_count<R: tauri::Runtime>(app: AppHandle<R>) -> CommandResult<u32> {
+    ApiResponse::from_result(background(app, bilibili::favorite_count).await)
+}
+
+#[tauri::command]
+pub async fn open_bilibili_source<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+    part: Option<u32>,
+) -> CommandResult<()> {
+    ApiResponse::from_result(
+        background(app, move |data| bilibili::open_source(data, &bvid, part)).await,
+    )
+}
+
+#[tauri::command]
+pub async fn open_bilibili_channel<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    channel_id: String,
+) -> CommandResult<()> {
+    ApiResponse::from_result(background(app, move |_| bilibili::open_channel(&channel_id)).await)
+}
+
+#[tauri::command]
+pub async fn bilibili_metric_history<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+) -> CommandResult<BilibiliMetricHistoryDto> {
+    let history = background(app, move |data| bilibili::metric_history(data, &bvid)).await?;
+    Ok(ApiResponse::success(history.try_into()?))
+}
+
+#[tauri::command]
+pub async fn sync_bilibili_metrics<R: tauri::Runtime>(
+    app: AppHandle<R>,
+    bvid: String,
+) -> CommandResult<BilibiliMetricHistoryDto> {
+    let source = app.clone();
+    let history = background(app, move |data| {
+        let changed = || source.state::<archive::Batch>().bilibili_changed(None);
+        let result = tauri::async_runtime::block_on(bilibili::sync_metrics(data, &bvid, &changed));
+        changed();
+        result
+    })
+    .await?;
+    ApiResponse::from_result(
+        history
+            .try_into()
+            .map_err(|e| format!("互动已同步，{e}。请刷新历史核对，勿重复同步")),
+    )
 }
 
 #[tauri::command]

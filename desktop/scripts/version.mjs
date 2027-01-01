@@ -8,6 +8,7 @@ const cargoLock = 'Cargo.lock'
 const npmManifest = 'desktop/package.json'
 const npmLock = 'desktop/package-lock.json'
 const desktopPackage = 'social-desktop'
+const rustVersion = '0.3.3'
 const versionFormat = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 function read(path, parse) {
@@ -33,7 +34,7 @@ function versionParts(version) {
     typeof version === 'string' ? versionFormat.exec(version)?.slice(1).map(Number) : null
   if (!parts?.every(Number.isSafeInteger)) {
     throw new Error(
-      `${cargoManifest} package.version：实际 ${display(version)}，期望无前导零的三段非负整数版本`,
+      `${npmManifest} version：实际 ${display(version)}，期望无前导零的三段非负整数版本`,
     )
   }
   return parts
@@ -43,9 +44,9 @@ function noTauriVersionOverride(location, config) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error(`${location}：实际 ${display(config)}，期望 Tauri 配置对象`)
   }
-  if (config.version != null) {
+  if ('version' in config) {
     throw new Error(
-      `${location} version：实际 ${display(config.version)}，期望不覆盖 ${cargoManifest} 的产品版本`,
+      `${location} version：实际 ${display(config.version)}，期望不覆盖 ${npmManifest} 的产品版本`,
     )
   }
 }
@@ -53,7 +54,7 @@ function noTauriVersionOverride(location, config) {
 function checkTauriConfigs() {
   const dir = 'desktop/src-tauri/'
   const base = dir + 'tauri.conf.json'
-  noTauriVersionOverride(base, read(base, JSON.parse).data)
+  expect(`${base} version`, read(base, JSON.parse).data.version, '../package.json')
   for (const name of readdirSync(new URL(dir, root)).sort()) {
     if (name === 'tauri.conf.json') continue
     if (
@@ -73,18 +74,6 @@ function checkTauriConfigs() {
   if (process.env.TAURI_CONFIG) {
     noTauriVersionOverride('TAURI_CONFIG', JSON.parse(process.env.TAURI_CONFIG))
   }
-}
-
-function replaceTomlVersion({ text }, header, index, previous, next, path) {
-  const sections = text.split(/^(?=[\t ]*\[)/m)
-  const i = sections.map((s, i) => (header.test(s) ? i : -1)).filter(i => i >= 0)[index]
-  const field = /^([\t ]*version[\t ]*=[\t ]*)(["'])([^"'\r\n]*)\2/gm
-  const matches = i === undefined ? [] : [...sections[i].matchAll(field)]
-  if (matches.length !== 1 || matches[0][3] !== previous) {
-    throw new Error(`${path}：无法就地更新 ${desktopPackage} 的版本字段`)
-  }
-  sections[i] = sections[i].replace(field, (_, prefix, quote) => `${prefix}${quote}${next}${quote}`)
-  return sections.join('')
 }
 
 function overwrite(fd, bytes) {
@@ -131,25 +120,25 @@ function writeVersions(outputs) {
 }
 
 function main(command) {
-  const cargo = read(cargoManifest, parseToml)
-  expect(`${cargoManifest} package.name`, cargo.data.package?.name, desktopPackage)
-  const version = cargo.data.package.version
+  const npm = read(npmManifest, JSON.parse).data
+  const version = npm.version
   const parts = versionParts(version)
   if (command === 'show') return console.log(version)
   const bump = ['major', 'minor', 'patch'].indexOf(command)
   if (bump < 0 && command !== 'check')
     throw new Error('用法：version.mjs show|check|patch|minor|major')
 
-  const lock = read(cargoLock, parseToml)
-  const desktopRecords = (lock.data.package ?? [])
-    .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => entry.name === desktopPackage && entry.source === undefined)
+  expect(`${npmManifest} name`, npm.name, desktopPackage)
+  const cargo = read(cargoManifest, parseToml).data
+  expect(`${cargoManifest} package.name`, cargo.package?.name, desktopPackage)
+  expect(`${cargoManifest} package.version`, cargo.package.version, rustVersion)
+  const lock = read(cargoLock, parseToml).data
+  const desktopRecords = (lock.package ?? []).filter(
+    entry => entry.name === desktopPackage && entry.source === undefined,
+  )
   expect(`${cargoLock} 本地 ${desktopPackage} 记录数`, desktopRecords.length, 1)
-  const { entry, index } = desktopRecords[0]
-  const npm = read(npmManifest, JSON.parse).data
+  expect(`${cargoLock} ${desktopPackage}.version`, desktopRecords[0].version, rustVersion)
   const npmLocked = read(npmLock, JSON.parse).data
-  expect(`${cargoLock} ${desktopPackage}.version`, entry.version, version)
-  expect(`${npmManifest} version`, npm.version, version)
   expect(`${npmLock} version`, npmLocked.version, version)
   expect(`${npmLock} packages[""].version`, npmLocked.packages?.['']?.version, version)
   checkTauriConfigs()
@@ -160,14 +149,6 @@ function main(command) {
   const next = parts.join('.')
   versionParts(next)
   const outputs = [
-    [
-      cargoManifest,
-      replaceTomlVersion(cargo, /^[\t ]*\[package\]/, 0, version, next, cargoManifest),
-    ],
-    [
-      cargoLock,
-      replaceTomlVersion(lock, /^[\t ]*\[\[package\]\]/, index, version, next, cargoLock),
-    ],
     [npmManifest, JSON.stringify({ ...npm, version: next }, null, 2) + '\n'],
     [
       npmLock,

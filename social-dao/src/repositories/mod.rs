@@ -1,6 +1,7 @@
 pub mod account;
 pub mod api_config;
 pub mod archive;
+pub mod bilibili;
 pub mod browser;
 pub mod harness;
 pub mod replies;

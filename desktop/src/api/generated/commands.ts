@@ -38,6 +38,7 @@ export const commands = {
 	browserSettings: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Settings>>("browser_settings", undefined, options),
 	collectionSettings: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<CollectionSettings_Serialize>>("collection_settings", undefined, options),
 	selectYoutubeCookies: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("select_youtube_cookies", undefined, options),
+	selectBilibiliCookies: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("select_bilibili_cookies", undefined, options),
 	testBrowser: (settings: Settings, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string>>("test_browser", { settings }, options),
 	collectContent: (request: CollectRequest_Deserialize, progress: Channel<CollectionProgress>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<CollectResult_Serialize>>("collect_content", { request, progress }, options),
 	repairMedia: (id: string, progress: Channel<RepairProgressDto>, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<MediaRepairDto>>("repair_media", { id, progress }, options),
@@ -45,7 +46,7 @@ export const commands = {
 	collectionAccounts: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Account[]>>("collection_accounts", undefined, options),
 	listFollows: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<FollowDto_Serialize[]>>("list_follows", undefined, options),
 	parseProfile: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<Profile>>("parse_profile", { url }, options),
-	follow: (url: string, name: string, notes: string, youtubeEnabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<JsInteger>>("follow", { url, name, notes, youtubeEnabled }, options),
+	follow: (url: string, name: string, notes: string, youtubeEnabled: boolean | null, bilibiliEnabled: boolean | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<JsInteger>>("follow", { url, name, notes, youtubeEnabled, bilibiliEnabled }, options),
 	refreshYoutubeProfile: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("refresh_youtube_profile", { id }, options),
 	youtubeAvatars: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<{ [key in string]: string }>>("youtube_avatars", undefined, options),
 	editFollow: (id: JsInteger, name: string, notes: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("edit_follow", { id, name, notes }, options),
@@ -62,6 +63,24 @@ export const commands = {
 	listXReplies: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<ReplyListDto_Serialize>>("list_x_replies", { id }, options),
 	setShortPostFavorite: (id: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_short_post_favorite", { id, enabled }, options),
 	getShortPostMedia: (id: string, depth: number, position: number, preview: boolean, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_short_post_media", { id, depth, position, preview }, options),
+	previewBilibiliProfile: (url: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliProfileDto>>("preview_bilibili_profile", { url }, options),
+	refreshBilibiliProfile: (id: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("refresh_bilibili_profile", { id }, options),
+	bilibiliAvatars: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<{ [key in string]: string }>>("bilibili_avatars", undefined, options),
+	bilibiliHistory: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliTaskDto_Serialize[]>>("bilibili_history", undefined, options),
+	bilibiliDetails: (taskId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliTaskDetailsDto_Serialize>>("bilibili_details", { taskId }, options),
+	bilibiliRunState: (taskId: JsInteger | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliRunStateDto_Serialize | null>>("bilibili_run_state", { taskId }, options),
+	controlBilibiliRun: (taskId: JsInteger, action: Control, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("control_bilibili_run", { taskId, action }, options),
+	listBilibiliVideos: (query: BilibiliVideoQuery_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliVideoDto_Serialize[]>>("list_bilibili_videos", { query }, options),
+	bilibiliChannels: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliChannelDto[]>>("bilibili_channels", undefined, options),
+	bilibiliChannelId: (accountId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("bilibili_channel_id", { accountId }, options),
+	getBilibiliVideo: (bvid: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliVideoDetailDto_Serialize>>("get_bilibili_video", { bvid }, options),
+	getBilibiliCover: (bvid: string, options?: InvokeOptions) => __TAURI_INVOKE<unknown>("get_bilibili_cover", { bvid }, options),
+	setBilibiliFavorite: (bvid: string, enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("set_bilibili_favorite", { bvid, enabled }, options),
+	bilibiliFavoriteCount: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<number>>("bilibili_favorite_count", undefined, options),
+	openBilibiliSource: (bvid: string, part: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_bilibili_source", { bvid, part }, options),
+	openBilibiliChannel: (channelId: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_bilibili_channel", { channelId }, options),
+	bilibiliMetricHistory: (bvid: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliMetricHistoryDto_Serialize>>("bilibili_metric_history", { bvid }, options),
+	syncBilibiliMetrics: (bvid: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<BilibiliMetricHistoryDto_Serialize>>("sync_bilibili_metrics", { bvid }, options),
 	listYoutubeVideos: (query: YoutubeVideoQuery_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeVideoDto_Serialize[]>>("list_youtube_videos", { query }, options),
 	youtubeChannelId: (accountId: JsInteger, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<string | null>>("youtube_channel_id", { accountId }, options),
 	getYoutubeVideo: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YoutubeVideoDetailDto_Serialize>>("get_youtube_video", { id }, options),
@@ -447,9 +466,9 @@ export type BatchAuthorCounts = {
 
 export type BatchEvent = BatchEvent_Serialize | BatchEvent_Deserialize;
 
-export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "youtubechanged"; error?: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Deserialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress?: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message?: string | null; report?: AuthorReportDto_Deserialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error?: string | null } | { type: "bilibilichanged"; error?: string | null } | { type: "youtubechanged"; error?: string | null } | { type: "progresserror"; message: string };
 
-export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "youtubechanged"; error: string | null } | { type: "progresserror"; message: string };
+export type BatchEvent_Serialize = { type: "start"; trigger: Trigger; specified: boolean; handles: string[]; to: JsInteger; browser: Browser } | { type: "working"; handle: string; retry: boolean; progress: AuthorProgressDto | null } | { type: "attempt"; handle: string; retry: boolean; outcome: Outcome; message: string | null; report: AuthorReportDto_Serialize | null } | { type: "review"; progress: BatchReview } | { type: "paused"; reason: string } | { type: "browserwaiting"; waiting: boolean } | { type: "postsbrowserwaiting"; waiting: boolean } | { type: "finished"; summary: BatchSummary } | { type: "aborted"; message: string } | { type: "scheduleerror"; message: string } | { type: "postschanged"; error: string | null } | { type: "bilibilichanged"; error: string | null } | { type: "youtubechanged"; error: string | null } | { type: "progresserror"; message: string };
 
 export type BatchHistory = BatchHistory_Serialize | BatchHistory_Deserialize;
 
@@ -582,6 +601,381 @@ export type BatchSummary = {
 	failed: JsInteger,
 };
 
+export type BilibiliAttemptDto = BilibiliAttemptDto_Serialize | BilibiliAttemptDto_Deserialize;
+
+export type BilibiliAttemptDto_Deserialize = {
+	restrictions: BilibiliRestrictionEventDto[],
+	sequence: JsInteger,
+	target: BilibiliAttemptTargetDto_Deserialize,
+	result: BilibiliAttemptResultDto_Deserialize,
+	resolved: boolean,
+};
+
+export type BilibiliAttemptDto_Serialize = {
+	restrictions: BilibiliRestrictionEventDto[],
+	sequence: JsInteger,
+	target: BilibiliAttemptTargetDto_Serialize,
+	result: BilibiliAttemptResultDto_Serialize,
+	resolved: boolean,
+};
+
+export type BilibiliAttemptResultDto = BilibiliAttemptResultDto_Serialize | BilibiliAttemptResultDto_Deserialize;
+
+export type BilibiliAttemptResultDto_Deserialize = {
+	status: BilibiliAttemptStatus,
+	added: number,
+	placeholdersAdded: number,
+	completeScan: boolean,
+	failures: BilibiliVideoFailureDto[],
+	reason?: string | null,
+};
+
+export type BilibiliAttemptResultDto_Serialize = {
+	status: BilibiliAttemptStatus,
+	added: number,
+	placeholdersAdded: number,
+	completeScan: boolean,
+	failures: BilibiliVideoFailureDto[],
+	reason: string | null,
+};
+
+export type BilibiliAttemptStage = "channel" | "transcript" | "metrics";
+
+export type BilibiliAttemptStatus = "skipped" | "pending" | "running" | "success" | "partial" | "failed" | "interrupted";
+
+export type BilibiliAttemptTargetDto = BilibiliAttemptTargetDto_Serialize | BilibiliAttemptTargetDto_Deserialize;
+
+export type BilibiliAttemptTargetDto_Deserialize = {
+	stage: BilibiliAttemptStage,
+	accountId?: JsInteger | null,
+	channelId?: string | null,
+	videoId?: string | null,
+	name: string,
+	window?: BilibiliWindowDto | null,
+	automaticRetry: boolean,
+};
+
+export type BilibiliAttemptTargetDto_Serialize = {
+	stage: BilibiliAttemptStage,
+	accountId: JsInteger | null,
+	channelId: string | null,
+	videoId: string | null,
+	name: string,
+	window: BilibiliWindowDto | null,
+	automaticRetry: boolean,
+};
+
+export type BilibiliChannelDto = {
+	id: string,
+	name: string,
+};
+
+export type BilibiliLatestMetricsDto = BilibiliLatestMetricsDto_Serialize | BilibiliLatestMetricsDto_Deserialize;
+
+export type BilibiliLatestMetricsDto_Deserialize = {
+	views?: BilibiliMetricValueDto | null,
+	likes?: BilibiliMetricValueDto | null,
+	comments?: BilibiliMetricValueDto | null,
+};
+
+export type BilibiliLatestMetricsDto_Serialize = {
+	views: BilibiliMetricValueDto | null,
+	likes: BilibiliMetricValueDto | null,
+	comments: BilibiliMetricValueDto | null,
+};
+
+export type BilibiliMetricCountsDto = BilibiliMetricCountsDto_Serialize | BilibiliMetricCountsDto_Deserialize;
+
+export type BilibiliMetricCountsDto_Deserialize = {
+	views?: string | null,
+	likes?: string | null,
+	comments?: string | null,
+};
+
+export type BilibiliMetricCountsDto_Serialize = {
+	views: string | null,
+	likes: string | null,
+	comments: string | null,
+};
+
+export type BilibiliMetricHistoryDto = BilibiliMetricHistoryDto_Serialize | BilibiliMetricHistoryDto_Deserialize;
+
+export type BilibiliMetricHistoryDto_Deserialize = {
+	latest: BilibiliLatestMetricsDto_Deserialize,
+	snapshots: BilibiliMetricSnapshotDto_Deserialize[],
+};
+
+export type BilibiliMetricHistoryDto_Serialize = {
+	latest: BilibiliLatestMetricsDto_Serialize,
+	snapshots: BilibiliMetricSnapshotDto_Serialize[],
+};
+
+export type BilibiliMetricSnapshotDto = BilibiliMetricSnapshotDto_Serialize | BilibiliMetricSnapshotDto_Deserialize;
+
+export type BilibiliMetricSnapshotDto_Deserialize = {
+	observedMs: JsInteger,
+	values: BilibiliMetricCountsDto_Deserialize,
+};
+
+export type BilibiliMetricSnapshotDto_Serialize = {
+	observedMs: JsInteger,
+	values: BilibiliMetricCountsDto_Serialize,
+};
+
+export type BilibiliMetricValueDto = {
+	count: string,
+	observedMs: JsInteger,
+};
+
+export type BilibiliPartDto = BilibiliPartDto_Serialize | BilibiliPartDto_Deserialize;
+
+export type BilibiliPartDto_Deserialize = {
+	part: number,
+	videoId: string,
+	partTitle: string,
+	sourceUrl: string,
+	durationMs?: JsInteger | null,
+	/**  Unix milliseconds; null means this part has not been collected. */
+	collectedMs?: JsInteger | null,
+	collected: boolean,
+	transcript?: string | null,
+	language?: string | null,
+	segments: BilibiliTranscriptSegmentDto_Deserialize[],
+};
+
+export type BilibiliPartDto_Serialize = {
+	part: number,
+	videoId: string,
+	partTitle: string,
+	sourceUrl: string,
+	durationMs: JsInteger | null,
+	/**  Unix milliseconds; null means this part has not been collected. */
+	collectedMs: JsInteger | null,
+	collected: boolean,
+	transcript: string | null,
+	language: string | null,
+	segments: BilibiliTranscriptSegmentDto_Serialize[],
+};
+
+export type BilibiliPlan = BilibiliPlan_Serialize | BilibiliPlan_Deserialize;
+
+export type BilibiliPlan_Deserialize = {
+	enabled: boolean,
+	times: string[],
+	useGpu?: boolean,
+};
+
+export type BilibiliPlan_Serialize = {
+	enabled: boolean,
+	times: string[],
+	useGpu: boolean,
+};
+
+/**  Preview resolves a UID without following or downloading an avatar. */
+export type BilibiliProfileDto = {
+	channelId: string,
+	name: string,
+	url: string,
+};
+
+export type BilibiliRestriction = "http412" | "http429" | "rateLimit" | "humanVerification" | "loginRequired" | "unknown";
+
+export type BilibiliRestrictionEventDto = {
+	atMs: JsInteger,
+	reason: BilibiliRestriction,
+	paused: boolean,
+};
+
+export type BilibiliRunPhase = "running" | "cooldown" | "pausing" | "paused" | "stopping";
+
+/**  Read-only run state. The cooldown deadline is Unix milliseconds, never a guessed UI timer. */
+export type BilibiliRunStateDto = BilibiliRunStateDto_Serialize | BilibiliRunStateDto_Deserialize;
+
+/**  Read-only run state. The cooldown deadline is Unix milliseconds, never a guessed UI timer. */
+export type BilibiliRunStateDto_Deserialize = {
+	phase: BilibiliRunPhase,
+	restricted: boolean,
+	restriction?: BilibiliRestriction | null,
+	videos?: BilibiliVideoProgress | null,
+	cooldownUntilMs?: JsInteger | null,
+};
+
+/**  Read-only run state. The cooldown deadline is Unix milliseconds, never a guessed UI timer. */
+export type BilibiliRunStateDto_Serialize = {
+	phase: BilibiliRunPhase,
+	restricted: boolean,
+	restriction: BilibiliRestriction | null,
+	videos: BilibiliVideoProgress | null,
+	cooldownUntilMs: JsInteger | null,
+};
+
+export type BilibiliSort = "published" | "views" | "likes" | "comments";
+
+export type BilibiliTaskDetailsDto = BilibiliTaskDetailsDto_Serialize | BilibiliTaskDetailsDto_Deserialize;
+
+export type BilibiliTaskDetailsDto_Deserialize = {
+	task: BilibiliTaskDto_Deserialize,
+	attempts: BilibiliAttemptDto_Deserialize[],
+	run?: BilibiliRunStateDto_Deserialize | null,
+};
+
+export type BilibiliTaskDetailsDto_Serialize = {
+	task: BilibiliTaskDto_Serialize,
+	attempts: BilibiliAttemptDto_Serialize[],
+	run: BilibiliRunStateDto_Serialize | null,
+};
+
+export type BilibiliTaskDto = BilibiliTaskDto_Serialize | BilibiliTaskDto_Deserialize;
+
+export type BilibiliTaskDto_Deserialize = {
+	id: JsInteger,
+	kind: BilibiliTaskKind,
+	trigger: BilibiliTaskTrigger,
+	sourceTaskId?: JsInteger | null,
+	plannedMs?: JsInteger | null,
+	startedMs: JsInteger,
+	endedMs?: JsInteger | null,
+	status: BilibiliTaskStatus,
+	stopped: boolean,
+	added: number,
+	placeholdersAdded: number,
+	error?: string | null,
+	unresolved: number,
+	resolved: boolean,
+};
+
+export type BilibiliTaskDto_Serialize = {
+	id: JsInteger,
+	kind: BilibiliTaskKind,
+	trigger: BilibiliTaskTrigger,
+	sourceTaskId: JsInteger | null,
+	plannedMs: JsInteger | null,
+	startedMs: JsInteger,
+	endedMs: JsInteger | null,
+	status: BilibiliTaskStatus,
+	stopped: boolean,
+	added: number,
+	placeholdersAdded: number,
+	error: string | null,
+	unresolved: number,
+	resolved: boolean,
+};
+
+export type BilibiliTaskKind = "channels" | "link" | "part" | "metrics";
+
+export type BilibiliTaskStatus = "running" | "success" | "partial" | "failed" | "interrupted" | "skipped";
+
+export type BilibiliTaskTrigger = "manual" | "scheduled" | "retry";
+
+export type BilibiliTranscriptSegmentDto = BilibiliTranscriptSegmentDto_Serialize | BilibiliTranscriptSegmentDto_Deserialize;
+
+export type BilibiliTranscriptSegmentDto_Deserialize = {
+	startMs?: JsInteger | null,
+	endMs?: JsInteger | null,
+	text: string,
+	append: boolean,
+	offsets: BilibiliTranscriptWordOffsetDto[],
+};
+
+export type BilibiliTranscriptSegmentDto_Serialize = {
+	startMs: JsInteger | null,
+	endMs: JsInteger | null,
+	text: string,
+	append: boolean,
+	offsets: BilibiliTranscriptWordOffsetDto[],
+};
+
+export type BilibiliTranscriptWordOffsetDto = {
+	offsetMs: JsInteger,
+	text: string,
+};
+
+export type BilibiliVideoDetailDto = BilibiliVideoDetailDto_Serialize | BilibiliVideoDetailDto_Deserialize;
+
+export type BilibiliVideoDetailDto_Deserialize = {
+	summary: BilibiliVideoDto_Deserialize,
+	/**  Complete directory, including uncollected parts, in ascending part order. */
+	parts: BilibiliPartDto_Deserialize[],
+};
+
+export type BilibiliVideoDetailDto_Serialize = {
+	summary: BilibiliVideoDto_Serialize,
+	/**  Complete directory, including uncollected parts, in ascending part order. */
+	parts: BilibiliPartDto_Serialize[],
+};
+
+export type BilibiliVideoDto = BilibiliVideoDto_Serialize | BilibiliVideoDto_Deserialize;
+
+export type BilibiliVideoDto_Deserialize = {
+	bvid: string,
+	partCount: number,
+	collectedParts: number,
+	channelSpans: ([JsInteger, JsInteger])[],
+	titleSpans: ([JsInteger, JsInteger])[],
+	channelId: string,
+	channelName: string,
+	title: string,
+	url: string,
+	publishedDate: string,
+	durationMs?: JsInteger | null,
+	favorite: boolean,
+	hasCover: boolean,
+	metrics: BilibiliLatestMetricsDto_Deserialize,
+};
+
+export type BilibiliVideoDto_Serialize = {
+	bvid: string,
+	partCount: number,
+	collectedParts: number,
+	channelSpans: ([JsInteger, JsInteger])[],
+	titleSpans: ([JsInteger, JsInteger])[],
+	channelId: string,
+	channelName: string,
+	title: string,
+	url: string,
+	publishedDate: string,
+	durationMs: JsInteger | null,
+	favorite: boolean,
+	hasCover: boolean,
+	metrics: BilibiliLatestMetricsDto_Serialize,
+};
+
+export type BilibiliVideoFailureDto = {
+	videoId: string,
+	reason: string,
+};
+
+export type BilibiliVideoProgress = { phase: "scan"; found: number } | { phase: "process"; done: number; total: number };
+
+export type BilibiliVideoQuery = BilibiliVideoQuery_Serialize | BilibiliVideoQuery_Deserialize;
+
+export type BilibiliVideoQuery_Deserialize = {
+	keyword?: string | null,
+	channelId?: string | null,
+	fromDate?: string | null,
+	toDate?: string | null,
+	favoritesOnly?: boolean,
+	sort?: BilibiliSort | null,
+	limit?: number | null,
+	offset?: number | null,
+};
+
+export type BilibiliVideoQuery_Serialize = {
+	keyword: string | null,
+	channelId: string | null,
+	fromDate: string | null,
+	toDate: string | null,
+	favoritesOnly: boolean,
+	sort: BilibiliSort | null,
+	limit: number | null,
+	offset: number | null,
+};
+
+export type BilibiliWindowDto = {
+	fromDate: string,
+	toDate: string,
+};
+
 export type BlockKind = "text" | "image" | "video";
 
 export type Browser = "local" | "docker";
@@ -590,15 +984,15 @@ export type CollectAuthors = string | string[];
 
 export type CollectRequest = CollectRequest_Serialize | CollectRequest_Deserialize;
 
-export type CollectRequest_Deserialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes?: number | null; postMinutes?: number | null; author?: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds?: JsInteger[] | null; days: number } | { mode: "youtubeRetry"; taskId: JsInteger };
+export type CollectRequest_Deserialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes?: number | null; postMinutes?: number | null; author?: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds?: JsInteger[] | null; days: number } | { mode: "bilibiliChannels"; accountIds?: JsInteger[] | null; days?: number } | { mode: "bilibiliRetry"; taskId: JsInteger } | { mode: "bilibiliPart"; bvid: string; part: number } | { mode: "youtubeRetry"; taskId: JsInteger };
 
-export type CollectRequest_Serialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes: number | null; postMinutes: number | null; author: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds: JsInteger[] | null; days: number } | { mode: "youtubeRetry"; taskId: JsInteger };
+export type CollectRequest_Serialize = { mode: "authors"; platform: CollectionPlatform; content: CollectionKind[]; articleMinutes: number | null; postMinutes: number | null; author: CollectAuthors | null } | { mode: "link"; url: string } | { mode: "youtubeChannels"; accountIds: JsInteger[] | null; days: number } | { mode: "bilibiliChannels"; accountIds: JsInteger[] | null; days: number } | { mode: "bilibiliRetry"; taskId: JsInteger } | { mode: "bilibiliPart"; bvid: string; part: number } | { mode: "youtubeRetry"; taskId: JsInteger };
 
 export type CollectResult = CollectResult_Serialize | CollectResult_Deserialize;
 
-export type CollectResult_Deserialize = { mode: "authors"; articles?: ArticleCollection_Deserialize | null; posts?: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId?: string | null; existing?: boolean | null };
+export type CollectResult_Deserialize = { mode: "authors"; articles?: ArticleCollection_Deserialize | null; posts?: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "bilibili"; taskId: JsInteger; status: TaskStatus; videoId?: string | null; existing?: boolean | null } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId?: string | null; existing?: boolean | null };
 
-export type CollectResult_Serialize = { mode: "authors"; articles: ArticleCollection_Serialize | null; posts: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId: string | null; existing: boolean | null };
+export type CollectResult_Serialize = { mode: "authors"; articles: ArticleCollection_Serialize | null; posts: PostCollection | null } | { mode: "link"; content: CollectionKind; id: string; existing: boolean; warnings: string[] } | { mode: "bilibili"; taskId: JsInteger; status: TaskStatus; videoId: string | null; existing: boolean | null } | { mode: "youtube"; taskId: JsInteger; status: TaskStatus; videoId: string | null; existing: boolean | null };
 
 export type CollectionKind = "Articles" | "post";
 
@@ -610,12 +1004,14 @@ export type CollectionSettings = CollectionSettings_Serialize | CollectionSettin
 
 export type CollectionSettings_Deserialize = {
 	cookieName?: string | null,
+	bilibiliCookieName?: string | null,
 	settings: Settings,
 	plan: Plan_Deserialize,
 };
 
 export type CollectionSettings_Serialize = {
 	cookieName?: string,
+	bilibiliCookieName?: string,
 	settings: Settings,
 	plan: Plan_Serialize,
 };
@@ -765,6 +1161,7 @@ export type Plan_Deserialize = {
 	scope?: CollectionKind[],
 	post?: PostPlan_Deserialize,
 	youtube?: YoutubePlan_Deserialize,
+	bilibili?: BilibiliPlan_Deserialize,
 };
 
 export type Plan_Serialize = {
@@ -773,9 +1170,10 @@ export type Plan_Serialize = {
 	scope: CollectionKind[],
 	post: PostPlan_Serialize,
 	youtube: YoutubePlan_Serialize,
+	bilibili: BilibiliPlan_Serialize,
 };
 
-export type Platform = "x" | "youtube";
+export type Platform = "x" | "youtube" | "bilibili";
 
 export type PostAuthorRecordDto = PostAuthorRecordDto_Serialize | PostAuthorRecordDto_Deserialize;
 
@@ -947,6 +1345,8 @@ export type SaveCollectionPlan_Deserialize = {
 	scope?: CollectionKind[],
 	post?: PostPlan_Deserialize,
 	youtube?: YoutubePlan_Deserialize | null,
+	bilibili?: BilibiliPlan_Deserialize | null,
+	bilibiliCookieAction?: CookieAction | null,
 	cookieAction?: CookieAction | null,
 };
 
@@ -956,6 +1356,8 @@ export type SaveCollectionPlan_Serialize = {
 	scope: CollectionKind[],
 	post: PostPlan_Serialize,
 	youtube: YoutubePlan_Serialize | null,
+	bilibili: BilibiliPlan_Serialize | null,
+	bilibiliCookieAction: CookieAction | null,
 	cookieAction: CookieAction | null,
 };
 

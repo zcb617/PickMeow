@@ -235,9 +235,9 @@ class TestCollect(AppTest):
             return self._js('return document.querySelector(".collect-dialog").getBoundingClientRect().height')
 
         self.click('平台')
-        self._wait('X 和 YouTube 平台选项', lambda: self._js('''
+        self._wait('X、YouTube 和 B 站平台选项', lambda: self._js('''
             const options = [...document.querySelectorAll('[role="listbox"][aria-label="平台"] [role="option"]')];
-            return options.map(el => el.querySelector('.text').innerText).join('|') === 'X|YouTube' &&
+            return options.map(el => el.querySelector('.text').innerText).join('|') === 'X|YouTube|B 站' &&
                    options[0].getAttribute('aria-selected') === 'true';
         '''))
         self.screenshot('platform')

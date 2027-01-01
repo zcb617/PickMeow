@@ -146,8 +146,8 @@ dialog.yt-collect {
   .end {
     justify-content: flex-end;
   }
-  button,
-  input,
+  button:where(:not(.trigger)),
+  input:where(:not(.choice-control)),
   select,
   textarea {
     color: inherit;
@@ -159,12 +159,12 @@ dialog.yt-collect {
     padding: 4px 10px;
     min-width: 0;
   }
-  input,
+  input:where(:not(.choice-control)),
   select {
     height: 32px;
   }
-  input[type='radio'],
-  input[type='checkbox'] {
+  input[type='radio']:where(:not(.choice-control)),
+  input[type='checkbox']:where(:not(.choice-control)) {
     height: auto;
     min-height: 0;
     accent-color: var(--blue);

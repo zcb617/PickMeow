@@ -44,6 +44,18 @@ export function selfTest(config) {
       'use social_service::services::account; fn check() { account::list(); }',
   }
   assert.deepEqual(checkRust(good, config), [])
+  assert.deepEqual(
+    checkRust(
+      {
+        '../social-service/src/platforms/youtube.rs': 'fn run() { super::ytd::invoke(); }',
+        '../social-service/src/platforms/bilibili.rs': 'fn run() { super::ytd::invoke(); }',
+        '../social-service/src/platforms/ytd/mod.rs':
+          'fn invoke() { std::process::Command::new("ytd"); }',
+      },
+      config,
+    ),
+    [],
+  )
 
   const bad = checkRust(
     {
@@ -154,6 +166,22 @@ fn bad() { let sql = "SELECT * FROM articles"; }`,
   expect(bad, 'ARCH-006', 'models/batch.rs', 1)
   for (const line of [1, 2, 3, 4, 5, 6]) expect(bad, 'ARCH-012', 'api/http.rs', line)
   for (const line of [1, 2]) expect(bad, 'ARCH-012', 'middleware/auth.rs', line)
+
+  const sharedYtd = checkRust(
+    {
+      '../social-service/src/platforms/ytd/mod.rs': `fn bad() { super::youtube::run(); }
+fn storage() { social_dao::repositories::account::list(); }
+fn service() { crate::services::account::list(); }`,
+      '../social-service/src/platforms/youtube.rs': 'fn run() { super::bilibili::run(); }',
+      '../social-service/src/platforms/bilibili.rs': 'fn run() { super::youtube::run(); }',
+    },
+    config,
+  )
+  expect(sharedYtd, 'ARCH-010', 'platforms/ytd/mod.rs', 1)
+  expect(sharedYtd, 'ARCH-009', 'platforms/ytd/mod.rs', 2)
+  expect(sharedYtd, 'ARCH-012', 'platforms/ytd/mod.rs', 3)
+  expect(sharedYtd, 'ARCH-010', 'platforms/youtube.rs', 1)
+  expect(sharedYtd, 'ARCH-010', 'platforms/bilibili.rs', 1)
 
   checkBuildScripts({ 'src-tauri/build.rs': 'fn main() { tauri_build::build() }' })
   assert.throws(

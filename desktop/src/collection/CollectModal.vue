@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { collectionAccounts, type Account } from '../api/browser';
 import { listFollows, type Platform } from '../api/accounts';
 import type { CollectionKind, CollectRequest } from '../api/collection';
@@ -9,9 +9,16 @@ import { isExplicitUnsupportedYoutubeLink } from './youtubeView';
 export type CollectMode = 'authors' | 'link';
 export type CollectSelection = { request: CollectRequest; name?: string };
 export type CollectOptions = { mode?: CollectMode } & (
-  { platform?: 'x'; handle?: string } | { platform: 'youtube'; accountId?: number }
+  | { platform?: 'x'; handle?: string }
+  | { platform: 'youtube'; accountId?: number }
+  | { platform: 'bilibili'; accountId?: number }
 );
-const props = defineProps<{ articlesBusy: boolean; postsBusy: boolean; youtubeBusy: boolean }>();
+const props = defineProps<{
+  articlesBusy: boolean;
+  postsBusy: boolean;
+  youtubeBusy: boolean;
+  bilibiliBusy?: boolean;
+}>();
 const emit = defineEmits<{ submit: [selection: CollectSelection] }>();
 
 const dialog = ref<HTMLDialogElement>();
@@ -23,9 +30,12 @@ const content = ref<CollectionKind[]>(['Articles']);
 const platformOptions = [
   { value: 'x', label: 'X' },
   { value: 'youtube', label: 'YouTube' },
+  { value: 'bilibili', label: 'B 站' },
 ];
 const platform = ref<Platform>('x');
 const youtube = computed(() => platform.value === 'youtube');
+const bilibili = computed(() => platform.value === 'bilibili');
+const videoPlatform = computed(() => youtube.value || bilibili.value);
 const durationLabels = { articleMinutes: '长文采集时间', postMinutes: '短文采集时间' };
 const videoDays = ref<number | string>(1);
 const durationUnits = [
@@ -37,7 +47,10 @@ const maxU32 = 0xffff_ffff;
 const durationInputs = ref(defaultDurations());
 const authorScope = ref<'all' | 'specified'>('all');
 type AuthorOption = Pick<Account, 'handle' | 'name' | 'syllables'> &
-  ({ platform: 'x'; id: string } | { platform: 'youtube'; id: number; enabled: boolean });
+  (
+    | { platform: 'x'; id: string }
+    | { platform: 'youtube' | 'bilibili'; id: number; enabled: boolean }
+  );
 const accounts = ref<AuthorOption[]>([]);
 const loading = ref(false);
 const error = ref('');
@@ -107,14 +120,14 @@ const youtubeDays = computed(() => {
     : undefined;
 });
 const invalidDuration = computed(() =>
-  youtube.value
+  videoPlatform.value
     ? youtubeDays.value === undefined
     : articleMinutes.value === undefined || postMinutes.value === undefined,
 );
 
 const canSubmit = computed(() => {
   if (mode.value === 'link') return url.value.trim().length > 0;
-  if (loading.value || invalidDuration.value || (!youtube.value && !content.value.length))
+  if (loading.value || invalidDuration.value || (!videoPlatform.value && !content.value.length))
     return false;
   return authorScope.value === 'all' ? !!accounts.value.length : !!selectedIds.value.length;
 });
@@ -143,11 +156,11 @@ async function loadAccounts(source: Platform, preselected?: string | number) {
   query.value = '';
   try {
     const roster: AuthorOption[] =
-      source === 'youtube'
+      source !== 'x'
         ? (await listFollows())
-            .filter(a => a.platform === 'youtube')
+            .filter(a => a.platform === source)
             .map(a => ({
-              platform: 'youtube',
+              platform: source,
               id: a.id,
               handle: a.handle,
               name: a.name,
@@ -157,6 +170,8 @@ async function loadAccounts(source: Platform, preselected?: string | number) {
         : (await collectionAccounts()).map(a => ({ ...a, platform: 'x', id: a.handle }));
     if (token !== requestToken || !dialog.value?.open) return;
     accounts.value = roster;
+    if (source === 'bilibili' && preselected === undefined)
+      selectedIds.value = roster.map(a => a.id);
     if (preselected !== undefined) {
       const account = roster.find(
         a => (a.platform === 'x' ? a.id.toLowerCase() : a.id) === preselected,
@@ -164,9 +179,11 @@ async function loadAccounts(source: Platform, preselected?: string | number) {
       if (account) selectedIds.value = [account.id];
       else
         error.value =
-          source === 'youtube'
-            ? '该频道已不在关注名单中，请先在关注管理中添加。'
-            : '该账号已不在可采集名单中，请先在关注管理中启用。';
+          source === 'bilibili'
+            ? '该 UP 主已不在关注名单中，请先在关注管理中添加。'
+            : source === 'youtube'
+              ? '该频道已不在关注名单中，请先在关注管理中添加。'
+              : '该账号已不在可采集名单中，请先在关注管理中启用。';
     }
   } catch (e) {
     if (token === requestToken && dialog.value?.open) error.value = String(e);
@@ -180,7 +197,8 @@ async function loadAccounts(source: Platform, preselected?: string | number) {
 }
 
 function changePlatform(value: string) {
-  if ((value !== 'x' && value !== 'youtube') || value === platform.value) return;
+  if ((value !== 'x' && value !== 'youtube' && value !== 'bilibili') || value === platform.value)
+    return;
   platform.value = value;
   void loadAccounts(value);
   void nextTick(() =>
@@ -202,7 +220,9 @@ function open(options?: CollectOptions) {
   unsupportedLink.value = false;
   mode.value = options?.mode ?? 'authors';
   const preselected =
-    options?.platform === 'youtube' ? options.accountId : options?.handle?.toLowerCase();
+    options?.platform === 'youtube' || options?.platform === 'bilibili'
+      ? options.accountId
+      : options?.handle?.toLowerCase();
   void nextTick(() => {
     dialog.value?.showModal();
     void loadAccounts(source, preselected);
@@ -221,17 +241,21 @@ function submit() {
       unsupportedLink.value = true;
       return;
     }
+    if (bilibili.value && /\/(?:lists\/|collectiondetail|seriesdetail)/i.test(link)) {
+      error.value = '不支持 B 站合集或系列链接，请粘贴单个视频网址。';
+      return;
+    }
     close();
     emit('submit', { request: { mode: 'link', url: link } });
     return;
   }
   close();
-  if (youtube.value) {
+  if (videoPlatform.value) {
     if (youtubeDays.value === undefined) return;
     const ids = selectedIds.value.filter(id => typeof id === 'number');
     emit('submit', {
       request: {
-        mode: 'youtubeChannels',
+        mode: bilibili.value ? 'bilibiliChannels' : 'youtubeChannels',
         accountIds: authorScope.value === 'specified' ? ids : null,
         days: youtubeDays.value,
       },
@@ -256,6 +280,9 @@ function submit() {
   });
 }
 
+watch(authorScope, scope => {
+  if (bilibili.value && scope === 'all') selectedIds.value = accounts.value.map(a => a.id);
+});
 defineExpose({ open });
 </script>
 
@@ -263,11 +290,11 @@ defineExpose({ open });
   <dialog
     ref="dialog"
     class="collect-dialog"
-    :class="{ 'yt-collect': youtube }"
+    :class="{ 'yt-collect': videoPlatform, 'bili-collect': bilibili }"
     aria-labelledby="collect-modal-title"
   >
     <form @submit.prevent="submit">
-      <template v-if="youtube">
+      <template v-if="videoPlatform">
         <h2 id="collect-modal-title">发起采集</h2>
         <div class="strip" role="tablist" aria-label="采集方式" @keydown="moveTab">
           <button
@@ -305,21 +332,19 @@ defineExpose({ open });
         >
           <div class="row">
             <strong>平台</strong>
-            <select
-              id="manual-source"
+            <SelectBox
+              :model-value="platform"
+              label="平台"
+              :options="platformOptions"
+              class="platform-select"
               data-collect-platform
-              :value="platform"
-              aria-label="平台"
-              @change="changePlatform(($event.target as HTMLSelectElement).value)"
-            >
-              <option v-for="option in platformOptions" :key="option.value" :value="option.value">
-                {{ option.label }}
-              </option>
-            </select>
-            <small>仅普通视频</small>
+              @update:model-value="changePlatform"
+            />
+            <small>{{ bilibili ? '单视频采逐字稿，多 P 仅建占位' : '仅普通视频' }}</small>
           </div>
           <div class="row">
-            <strong>视频采集时间</strong>
+            <strong>{{ bilibili ? '采集范围' : '视频采集时间' }}</strong>
+            <span v-if="bilibili">最近</span>
             <input
               id="amount"
               v-model.number="videoDays"
@@ -327,38 +352,44 @@ defineExpose({ open });
               min="1"
               :max="maxU32"
               step="1"
-              aria-label="视频采集时间"
+              :aria-label="bilibili ? '采集范围' : '视频采集时间'"
               required
             />
-            <select id="unit" aria-label="单位">
+            <span v-if="bilibili">个自然日（含今天）</span>
+            <select v-else id="unit" aria-label="单位">
               <option>天</option>
             </select>
           </div>
-          <div class="row" role="radiogroup" aria-label="频道">
-            <strong>频道</strong>
-            <label
-              ><input v-model="authorScope" type="radio" name="scope" value="all" />全部（{{
-                accounts.length
-              }}）</label
-            >
-            <label
+          <div class="row" role="radiogroup" :aria-label="bilibili ? '采集对象' : '频道'">
+            <strong>{{ bilibili ? '采集对象' : '频道' }}</strong>
+            <label class="choice-line"
               ><input
                 v-model="authorScope"
+                class="choice-control"
+                type="radio"
+                name="scope"
+                value="all"
+              />{{ bilibili ? '全部 B 站 UP 主' : '全部' }}（{{ accounts.length }}）</label
+            >
+            <label class="choice-line"
+              ><input
+                v-model="authorScope"
+                class="choice-control"
                 type="radio"
                 name="scope"
                 value="specified"
-              />手动指定</label
+              />{{ bilibili ? '指定 UP 主' : '手动指定' }}</label
             >
           </div>
-          <template v-if="authorScope === 'specified'">
+          <template v-if="authorScope === 'specified' || bilibili">
             <div class="field">
               <input
                 id="pick-search"
                 ref="searchInput"
                 v-model="query"
                 type="search"
-                aria-label="搜索频道"
-                placeholder="搜索频道名称、@账号"
+                :aria-label="bilibili ? '搜索 UP 主昵称、UID' : '搜索频道'"
+                :placeholder="bilibili ? '搜索 UP 主昵称、UID' : '搜索频道名称、@账号'"
                 autocomplete="off"
                 spellcheck="false"
                 :disabled="loading"
@@ -366,44 +397,80 @@ defineExpose({ open });
             </div>
             <div class="checklist" role="group" aria-label="关注名单" :aria-busy="loading">
               <label v-for="a in filteredAccounts" :key="a.id">
-                <input v-model="selectedIds" type="checkbox" class="pick" :value="a.id" />{{
-                  a.name
-                }}
-                <small>@{{ a.handle }}</small
-                ><small v-if="a.platform === 'youtube' && !a.enabled" class="push"
+                <input
+                  v-model="selectedIds"
+                  type="checkbox"
+                  class="pick choice-control"
+                  :value="a.id"
+                  @change="bilibili && (authorScope = 'specified')"
+                />{{ a.name }}
+                <small>{{ bilibili ? `UID ${a.handle}` : `@${a.handle}` }}</small><small
+                  v-if="a.platform !== 'x' && !a.enabled"
+                  class="push"
                   >定时已暂停</small
                 >
               </label>
-              <p v-if="!filteredAccounts.length && !loading" class="empty">没有匹配的频道</p>
+              <p v-if="!filteredAccounts.length && !loading" class="empty">
+                {{ bilibili ? '没有匹配的 UP 主' : '没有匹配的频道' }}
+              </p>
             </div>
-            <small id="picked" role="status">已选 {{ selectedIds.length }} 个频道</small>
+            <small id="picked" role="status"
+              >已选 {{ selectedIds.length }} 个{{ bilibili ? ' UP 主' : '频道' }}</small
+            >
           </template>
           <p v-if="loading" class="muted" role="status">正在读取关注名单…</p>
           <p v-else-if="authorScope === 'all' && !accounts.length" class="muted">
-            暂无已关注的频道，请先在「关注管理」中添加。
+            {{
+              bilibili
+                ? '暂无已关注的 UP 主，请先在「关注管理」中添加。'
+                : '暂无已关注的频道，请先在「关注管理」中添加。'
+            }}
           </p>
-          <p class="muted">从现在向前回溯。包括已暂停定时采集的频道，不改变定时进度。</p>
+          <p v-if="!bilibili" class="muted">
+            从现在向前回溯。包括已暂停定时采集的频道，不改变定时进度。
+          </p>
+          <p v-if="bilibiliBusy && bilibili" class="muted" role="status">已有 B 站任务正在运行。</p>
           <p v-if="youtubeBusy" class="muted" role="status">已有 YouTube 任务正在运行。</p>
         </div>
         <div v-else id="collect-link-panel" role="tabpanel" aria-labelledby="collect-link-tab">
           <label class="field"
-            >视频链接<input
+            >{{ bilibili ? '视频链接（自动识别 X / YouTube / B 站，无需先关注）' : '视频链接'
+            }}<input
               id="video-link"
               v-model.trim="url"
               type="url"
-              placeholder="https://www.youtube.com/watch?v=…"
+              :placeholder="
+                bilibili
+                  ? 'https://www.bilibili.com/video/BV… 或 b23.tv/…'
+                  : 'https://www.youtube.com/watch?v=…'
+              "
               autocomplete="off"
               spellcheck="false"
               required
-              @input="unsupportedLink = false"
+              @input="
+                unsupportedLink = false;
+                error = '';
+              "
             />
           </label>
-          <p class="muted">只采集这条普通视频，无需关注频道，也不会自动添加关注。</p>
+          <p v-if="bilibili">
+            规则统一：单 P 或带 <code>?p=N</code> 直接采逐字稿；未带 <code>?p=N</code> 的多 P
+            链接仅建立选集占位卡片，由你在选集页按需单集采集。
+          </p>
+          <p v-else class="muted">只采集这条普通视频，无需关注频道，也不会自动添加关注。</p>
         </div>
         <div class="error" role="alert">
           <template v-if="mode === 'authors'">
-            {{ error || (invalidDuration ? '视频采集天数须为有效范围内的正整数。' : '') }}
+            {{
+              error ||
+              (invalidDuration
+                ? bilibili
+                  ? '采集范围必须为正整数天'
+                  : '视频采集天数须为有效范围内的正整数。'
+                : '')
+            }}
           </template>
+          <template v-else-if="error">{{ error }}</template>
           <template v-else-if="unsupportedLink">
             仅支持普通视频，不支持短视频、直播或播放列表。
           </template>

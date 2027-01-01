@@ -56,6 +56,9 @@ pub enum BatchEvent {
     PostsChanged {
         error: Option<String>,
     },
+    BilibiliChanged {
+        error: Option<String>,
+    },
     YoutubeChanged {
         error: Option<String>,
     },
@@ -121,6 +124,7 @@ impl TryFrom<Event> for BatchEvent {
             Event::ScheduleError { message } => Self::ScheduleError { message },
             Event::PostsChanged { error } => Self::PostsChanged { error },
             Event::YoutubeChanged { error } => Self::YoutubeChanged { error },
+            Event::BilibiliChanged { error } => Self::BilibiliChanged { error },
         })
     }
 }

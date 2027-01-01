@@ -74,12 +74,20 @@ impl BoundedClient {
     }
 
     pub async fn get(&self, url: &str, limit: usize) -> ImportResult<Vec<u8>> {
-        let mut response = self
-            .0
-            .get(url)
-            .send()
-            .await
-            .map_err(reqwest::Error::without_url)?;
+        self.get_with_referer(url, limit, None).await
+    }
+
+    pub async fn get_with_referer(
+        &self,
+        url: &str,
+        limit: usize,
+        referer: Option<&str>,
+    ) -> ImportResult<Vec<u8>> {
+        let mut request = self.0.get(url);
+        if let Some(referer) = referer {
+            request = request.header(reqwest::header::REFERER, referer);
+        }
+        let mut response = request.send().await.map_err(reqwest::Error::without_url)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err("媒体请求未返回完整内容".into());
         }
@@ -109,6 +117,40 @@ mod tests {
         net::TcpListener,
         time::Duration,
     };
+
+    #[tokio::test]
+    async fn bounded_http_reader_sends_the_explicit_image_referer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "http://{}/bfs/archive/example.gif",
+            listener.local_addr().unwrap()
+        );
+        let worker = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            assert!(headers
+                .to_lowercase()
+                .contains("referer: https://www.bilibili.com/\r\n"));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nGIF89a").unwrap();
+        });
+        let client = BoundedClient::new(Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            client
+                .get_with_referer(&url, 6, Some("https://www.bilibili.com/"))
+                .await
+                .unwrap(),
+            b"GIF89a"
+        );
+        worker.join().unwrap();
+    }
 
     #[tokio::test]
     async fn bounded_http_reader_rejects_redirects_and_oversize_streams() {

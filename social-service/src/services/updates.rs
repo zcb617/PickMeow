@@ -104,6 +104,10 @@ impl Updater {
         }
     }
 
+    pub fn current_version(&self) -> &'static str {
+        self.current
+    }
+
     pub fn status(&self) -> UpdateStatus {
         self.state.lock().unwrap().status.clone()
     }

@@ -37,6 +37,7 @@ struct Feed {
     post_error: Option<String>,
     posts_waiting: bool,
     youtube_error: Option<String>,
+    bilibili_error: Option<String>,
     observer: Option<Box<dyn Fn(Event) + Send>>,
 }
 
@@ -95,6 +96,11 @@ impl Batch {
                 error: Some(error.clone()),
             });
         }
+        if let Some(error) = &feed.bilibili_error {
+            send(Event::BilibiliChanged {
+                error: Some(error.clone()),
+            });
+        }
         for event in &feed.history {
             send(event.clone());
         }
@@ -124,6 +130,14 @@ impl Batch {
         feed.posts_waiting = waiting;
         if let Some(send) = &feed.observer {
             send(Event::PostsBrowserWaiting { waiting });
+        }
+    }
+
+    pub fn bilibili_changed(&self, error: Option<String>) {
+        let mut feed = self.feed.lock().unwrap();
+        feed.bilibili_error = error.clone();
+        if let Some(send) = &feed.observer {
+            send(Event::BilibiliChanged { error });
         }
     }
 

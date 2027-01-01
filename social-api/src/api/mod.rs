@@ -1,3 +1,4 @@
+mod bilibili;
 mod connection;
 mod http;
 mod mcp;

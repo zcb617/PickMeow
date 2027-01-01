@@ -26,6 +26,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Follow> {
     let platform = match row.get::<_, String>(1)?.as_str() {
         "x" => Platform::X,
         "youtube" => Platform::Youtube,
+        "bilibili" => Platform::Bilibili,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     Ok(Follow {
@@ -51,13 +52,15 @@ fn insert(
 ) -> ImportResult<Option<i64>> {
     Ok(db.query_row(
         "INSERT INTO followed_accounts(platform,handle,handle_key,display_name,profile_url,notes,
-            is_following,collection_enabled,youtube_enabled_ms)
+            is_following,collection_enabled,youtube_enabled_ms,bilibili_enabled_ms,platform_user_id)
          VALUES(?1,?2,?3,?4,?5,?6,1,?7,
-            CASE WHEN ?1='youtube' AND ?7 THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END)
+            CASE WHEN ?1='youtube' AND ?7 THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+            CASE WHEN ?1='bilibili' AND ?7 THEN CAST(unixepoch('subsec') * 1000 AS INTEGER) END,
+            CASE WHEN ?1='bilibili' THEN ?2 END)
          ON CONFLICT(platform,handle_key) DO UPDATE SET handle=excluded.handle,
             display_name=excluded.display_name,profile_url=excluded.profile_url,notes=excluded.notes,
             is_following=1,collection_enabled=excluded.collection_enabled,updated_ms=excluded.updated_ms,
-            youtube_enabled_ms=excluded.youtube_enabled_ms
+            youtube_enabled_ms=excluded.youtube_enabled_ms,bilibili_enabled_ms=excluded.bilibili_enabled_ms
          WHERE is_following=0 RETURNING id",
         params![profile.platform.key(), profile.handle, profile.handle.to_lowercase(), name, profile.url, notes, enabled],
         |row| row.get(0),
@@ -120,6 +123,8 @@ impl Accounts {
             "UPDATE followed_accounts SET is_following=?2,collection_enabled=?3,
             youtube_enabled_ms=CASE WHEN platform='youtube' AND ?3 THEN
                 coalesce(youtube_enabled_ms,CAST(unixepoch('subsec') * 1000 AS INTEGER)) END,
+            bilibili_enabled_ms=CASE WHEN platform='bilibili' AND ?3 THEN
+                coalesce(bilibili_enabled_ms,CAST(unixepoch('subsec') * 1000 AS INTEGER)) END,
             updated_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER) WHERE id=?1 AND is_following=1",
             params![id, following, enabled],
         )?;
@@ -134,6 +139,52 @@ impl Accounts {
             "{FIELDS} AND platform='youtube' AND collection_enabled=1 AND youtube_enabled_ms<?1 ORDER BY id"
         ))?;
         let rows = stmt.query_map([planned_ms], read)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn bilibili_scheduled(&self, planned_ms: i64) -> ImportResult<Vec<Follow>> {
+        let mut stmt = self.0.prepare(&format!(
+            "{FIELDS} AND platform='bilibili' AND collection_enabled=1 AND bilibili_enabled_ms<?1 ORDER BY id"
+        ))?;
+        let rows = stmt.query_map([planned_ms], read)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_bilibili_profile(
+        &self,
+        id: i64,
+        channel_id: &str,
+        name: &str,
+        avatar: Option<&str>,
+    ) -> ImportResult<()> {
+        let tx = self.0.unchecked_transaction()?;
+        let matches = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM followed_accounts WHERE id=?1 AND platform='bilibili'
+                AND is_following=1 AND platform_user_id=?2 AND handle=?2)",
+            params![id, channel_id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !matches {
+            return Err("该 UP 主已不在 B 站关注名单中或 UID 不符".into());
+        }
+        tx.execute(
+            "UPDATE followed_accounts SET display_name=?2,updated_ms=CAST(unixepoch('subsec') * 1000 AS INTEGER)
+             WHERE id=?1 AND (display_name=handle OR display_name=(SELECT name FROM bilibili_channel_profiles WHERE channel_id=?3))",
+            params![id, name, channel_id],
+        )?;
+        tx.execute(
+            "INSERT INTO bilibili_channel_profiles(channel_id,name,avatar_data_url) VALUES(?1,?2,?3)
+             ON CONFLICT(channel_id) DO UPDATE SET name=excluded.name,
+             avatar_data_url=coalesce(excluded.avatar_data_url,bilibili_channel_profiles.avatar_data_url)",
+            params![channel_id, name, avatar],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn bilibili_avatars(&self) -> ImportResult<std::collections::BTreeMap<String, String>> {
+        let mut stmt = self.0.prepare("SELECT channel_id,avatar_data_url FROM bilibili_channel_profiles WHERE avatar_data_url IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

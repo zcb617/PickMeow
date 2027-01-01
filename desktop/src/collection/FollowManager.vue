@@ -6,6 +6,9 @@ import {
   listFollows,
   openProfile,
   parseProfile,
+  previewBilibiliProfile,
+  refreshBilibiliProfile,
+  type BilibiliProfile,
   refreshYoutubeProfile,
   setCollectionEnabled,
   unfollow,
@@ -15,6 +18,8 @@ import {
 } from '../api/accounts';
 import { collectionSettings, type SchedulePlan } from '../api/browser';
 import SelectBox from '../SelectBox.vue';
+import { openBilibiliChannel } from '../api/bilibili';
+import { bilibiliScheduleSummary } from './bilibiliView';
 import { youtubeScheduleSummary } from './youtubeView';
 
 const props = defineProps<{ active: boolean }>();
@@ -25,6 +30,11 @@ const emit = defineEmits<{
   openYoutubeVideos: [accountId: number];
   openYoutubeSettings: [];
   youtubeProfileChanged: [];
+  collectBilibili: [accountId: number];
+  openBilibiliVideos: [accountId: number];
+  openBilibiliSettings: [];
+  bilibiliProfileChanged: [];
+  platformChanged: [platform: Platform | 'all'];
   count: [label: string];
 }>();
 const rosterEl = ref<HTMLElement>();
@@ -42,18 +52,23 @@ watch(feedback, (message, _, cleanup) => {
 });
 const query = ref('');
 const platform = ref<Platform | 'all'>('all');
+watch(platform, value => emit('platformChanged', value));
 const status = ref('');
 const statusOptions = [
   { value: '', label: '全部状态' },
   { value: '已启用', label: '已启用' },
   { value: '已暂停', label: '已暂停' },
 ];
-const labels = { all: '全部', x: 'X', youtube: 'YouTube' };
-const tabs = ['all', 'x', 'youtube'] as const;
+const labels = { all: '全部', x: 'X', youtube: 'YouTube', bilibili: 'B 站' };
+const tabs = ['all', 'x', 'youtube', 'bilibili'] as const;
 const count = (key: typeof platform.value) =>
   key === 'all' ? rows.value.length : rows.value.filter(a => a.platform === key).length;
 const state = (a: Follow) => (a.enabled ? '已启用' : '已暂停');
 const youtubePlan = ref<SchedulePlan['youtube']>();
+const bilibiliPlan = ref<SchedulePlan['bilibili']>();
+const enabledBilibili = computed(
+  () => rows.value.filter(a => a.platform === 'bilibili' && a.enabled).length,
+);
 const enabledChannels = computed(
   () => rows.value.filter(a => a.platform === 'youtube' && a.enabled).length,
 );
@@ -94,7 +109,10 @@ watch(
     youtubePlan.value = undefined;
     try {
       const data = await collectionSettings();
-      if (!stale) youtubePlan.value = data.plan.youtube;
+      if (!stale) {
+        youtubePlan.value = data.plan.youtube;
+        bilibiliPlan.value = data.plan.bilibili;
+      }
     } catch {
       // The configuration page provides the actionable error; keep roster actions available.
     }
@@ -107,20 +125,36 @@ const url = ref('');
 const name = ref('');
 const notes = ref('');
 const youtubeEnabled = ref(false);
+const bilibiliEnabled = ref(false);
+const bilibiliPreview = ref<BilibiliProfile>();
+const previewLoading = ref(false);
+const previewRevision = ref(0);
 const preview = ref<Profile>();
 const parseError = ref('');
-watch(url, (value, _, cleanup) => {
+watch([url, previewRevision], ([value], _, cleanup) => {
   preview.value = undefined;
+  bilibiliPreview.value = undefined;
   youtubeEnabled.value = false;
+  bilibiliEnabled.value = false;
   parseError.value = '';
+  previewLoading.value = /space\.bilibili\.com/i.test(value);
   if (!value) return;
   let stale = false;
   const timer = setTimeout(async () => {
     try {
       const parsed = await parseProfile(value);
-      if (!stale) preview.value = parsed;
+      if (stale) return;
+      if (parsed.platform === 'bilibili') {
+        previewLoading.value = true;
+        const profile = await previewBilibiliProfile(value);
+        if (stale) return;
+        bilibiliPreview.value = profile;
+      }
+      preview.value = parsed;
     } catch (e) {
       if (!stale) parseError.value = String(e);
+    } finally {
+      if (!stale) previewLoading.value = false;
     }
   }, 180);
   cleanup(() => {
@@ -146,14 +180,28 @@ async function refreshProfile(id: number, added = false) {
   refreshing.value = id;
   profileError.value = undefined;
   feedback.value = '';
+  const bilibili = rows.value.find(row => row.id === id)?.platform === 'bilibili';
   try {
-    await refreshYoutubeProfile(id);
-    emit('youtubeProfileChanged');
-    feedback.value = added ? '已添加到本地关注名单' : '已刷新频道资料';
+    if (bilibili) {
+      await refreshBilibiliProfile(id);
+      emit('bilibiliProfileChanged');
+    } else {
+      await refreshYoutubeProfile(id);
+      emit('youtubeProfileChanged');
+    }
+    feedback.value = added
+      ? '已添加到本地关注名单'
+      : bilibili
+        ? '已刷新 UP 主资料与本地头像'
+        : '已刷新频道资料';
   } catch (e) {
     profileError.value = {
       id,
-      message: (added ? '已添加关注，' : '') + '频道资料获取失败：' + e + '。请点击「刷新」重试。',
+      message:
+        (added ? '已添加关注，' : '') +
+        (bilibili ? 'UP 主资料获取失败：' : '频道资料获取失败：') +
+        e +
+        '。请点击「刷新」重试。',
     };
   } finally {
     refreshing.value = undefined;
@@ -174,19 +222,26 @@ async function save() {
         name.value,
         notes.value,
         youtube ? youtubeEnabled.value : undefined,
+        preview.value?.platform === 'bilibili' ? bilibiliEnabled.value : undefined,
       );
+      if (preview.value?.platform === 'bilibili') {
+        emit('bilibiliProfileChanged');
+        feedback.value = '已添加到本地关注名单，并获取 UP 主资料';
+      }
       if (youtube) await refreshProfile(added, true);
-      platform.value = youtube ? 'youtube' : 'all';
+      platform.value =
+        preview.value?.platform === 'bilibili' ? 'bilibili' : youtube ? 'youtube' : 'all';
       status.value = query.value = '';
     } else if (action.value === 'remove') {
       await unfollow(account.id);
       if (account.platform === 'youtube') feedback.value = '已取消关注，已归档素材保留';
+      if (account.platform === 'bilibili') feedback.value = '已取消关注，已归档素材与选集占位保留';
     } else {
       const youtube = account.platform === 'youtube';
       const nickname = youtube ? name.value.trim() || account.handle : name.value;
       await editFollow(account.id, nickname, notes.value);
-      if (youtube) {
-        platform.value = 'youtube';
+      if (youtube || account.platform === 'bilibili') {
+        platform.value = account.platform;
         status.value = query.value = '';
         feedback.value = '已更新关注信息';
       }
@@ -211,12 +266,18 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
   busy.value = true;
   error.value = feedback.value = '';
   try {
-    if (operation === 'open') await openProfile(account.id);
-    else if (operation === 'refresh') {
+    if (operation === 'open') {
+      if (account.platform === 'bilibili') await openBilibiliChannel(account.handle);
+      else await openProfile(account.id);
+    } else if (operation === 'refresh') {
       await refreshProfile(account.id);
       await reload();
     } else {
       await setCollectionEnabled(account.id, !account.enabled);
+      if (account.platform === 'bilibili')
+        feedback.value = account.enabled
+          ? '仅暂停定时采集，仍可手动采集'
+          : '已启用定时采集，将在下一计划时间执行';
       if (account.platform === 'youtube') {
         feedback.value = account.enabled
           ? '仅暂停定时采集，仍可手动采集'
@@ -237,7 +298,7 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
 </script>
 
 <template>
-  <main class="follows">
+  <main class="follows" :class="{ 'bilibili-follows': platform === 'bilibili' }">
     <header>关注管理<small>/ 本地关注名单</small><span class="push"></span></header>
     <div class="bar">
       <div class="tabs">
@@ -259,17 +320,31 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
         class="push"
         type="search"
         aria-label="搜索关注名单"
-        placeholder="搜索昵称、@账号、备注"
+        :placeholder="
+          platform === 'bilibili' || platform === 'all'
+            ? '搜索昵称、账号 / UID、备注'
+            : '搜索昵称、@账号、备注'
+        "
       />
       <SelectBox v-model="status" label="采集状态" :options="statusOptions" align="right" />
       <button type="button" class="primary" :disabled="busy || loading" @click="showForm('add')">
         ＋ 添加关注
       </button>
     </div>
-    <div v-if="platform !== 'x'" class="hint">
+    <div v-if="platform === 'youtube' || platform === 'all'" class="hint">
       {{
         `YouTube · ${youtubeScheduleSummary(youtubePlan)}　${enabledChannels} 个频道已启用。暂停只影响定时采集。`
       }}<button type="button" class="link" @click="emit('openYoutubeSettings')">采集配置</button>
+    </div>
+    <div v-if="platform === 'bilibili' || platform === 'all'" class="hint">
+      B 站 · {{ bilibiliScheduleSummary(bilibiliPlan) }}　{{ enabledBilibili }} 个 UP
+      主已启用。暂停只影响定时采集。<button
+        type="button"
+        class="link"
+        @click="emit('openBilibiliSettings')"
+      >
+        采集配置
+      </button>
     </div>
     <div v-if="error" role="alert" class="hint danger">
       {{ error }} <button type="button" @click="reload">重试</button>
@@ -281,7 +356,9 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
             <th class="platform">平台</th>
             <th>作者 / 主页</th>
             <th class="notes">备注</th>
-            <th class="status">{{ platform === 'youtube' ? '定时采集' : '采集状态' }}</th>
+            <th class="status">
+              {{ platform === 'youtube' || platform === 'bilibili' ? '定时采集' : '采集状态' }}
+            </th>
             <th class="actions">操作</th>
           </tr>
         </thead>
@@ -297,7 +374,9 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
                 :disabled="busy"
                 @click="perform(a, 'open')"
               >
-                <span class="name">{{ a.name }}</span><small>@{{ a.handle }} ↗</small>
+                <span class="name">{{ a.name }}</span><small
+                  >{{ a.platform === 'bilibili' ? `UID ${a.handle}` : `@${a.handle}` }} ↗</small
+                >
               </button>
               <div v-if="profileError?.id === a.id" role="alert" class="danger">
                 {{ profileError.message }}
@@ -330,6 +409,14 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
                     采集
                   </button>
                 </template>
+                <template v-else-if="a.platform === 'bilibili'">
+                  <button type="button" :disabled="busy" @click="emit('openBilibiliVideos', a.id)">
+                    视频
+                  </button>
+                  <button type="button" :disabled="busy" @click="emit('collectBilibili', a.id)">
+                    采集
+                  </button>
+                </template>
                 <button
                   type="button"
                   :disabled="busy"
@@ -340,10 +427,10 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
                   "
                   @click="perform(a, 'toggle')"
                 >
-                  {{ a.enabled ? '暂停' : a.platform === 'youtube' ? '启用' : '恢复' }}
+                  {{ a.enabled ? '暂停' : a.platform !== 'x' ? '启用' : '恢复' }}
                 </button>
                 <button
-                  v-if="a.platform === 'youtube'"
+                  v-if="a.platform !== 'x'"
                   type="button"
                   :disabled="busy"
                   @click="perform(a, 'refresh')"
@@ -381,7 +468,10 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
           {{ action === 'add' ? '添加关注' : action === 'edit' ? '编辑关注' : '取消关注' }}
         </h2>
         <template v-if="action === 'remove'">
-          <p v-if="current?.platform === 'youtube'">
+          <p v-if="current?.platform === 'bilibili'">
+            将「{{ current.name }}」移出本地关注名单？已归档素材、选集占位、收藏和采集进度均保留。
+          </p>
+          <p v-else-if="current?.platform === 'youtube'">
             将「{{ current.name }}」移出本地关注名单？已归档素材、收藏和采集进度均保留。
           </p>
           <template v-else>
@@ -392,7 +482,8 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
           </template>
         </template>
         <template v-else>
-          <p v-if="current?.platform === 'youtube'">YouTube · @{{ current.handle }}</p>
+          <p v-if="current?.platform === 'bilibili'">B 站 · {{ current.name }}</p>
+          <p v-else-if="current?.platform === 'youtube'">YouTube · @{{ current.handle }}</p>
           <p v-else-if="current">
             {{ labels[current.platform] }} · {{ current.name }} @{{ current.handle }}
           </p>
@@ -405,16 +496,30 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
                 type="url"
                 required
                 :placeholder="
-                  platform === 'youtube'
-                    ? 'https://www.youtube.com/@频道'
-                    : 'https://x.com/账号 或 https://www.youtube.com/@频道'
+                  platform === 'bilibili' || platform === 'all'
+                    ? 'https://space.bilibili.com/UID 或 YouTube / X 主页'
+                    : platform === 'youtube'
+                      ? 'https://www.youtube.com/@频道'
+                      : 'https://x.com/账号 或 https://www.youtube.com/@频道'
                 "
               />
             </label>
-            <small v-if="preview" id="preview" role="status"
-              >{{ labels[preview.platform] }} · @{{ preview.handle }}</small
+            <small v-if="previewLoading" role="status">正在获取 UP 主昵称…</small>
+            <small
+              v-else-if="preview"
+              id="preview"
+              :class="{ ok: preview.platform === 'bilibili' }"
+              role="status"
+              >{{
+                preview.platform === 'bilibili'
+                  ? 'B 站 · ' + bilibiliPreview?.name
+                  : labels[preview.platform] + ' · @' + preview.handle
+              }}</small
             >
-            <small v-else-if="parseError" class="danger" role="alert">{{ parseError }}</small>
+            <small v-else-if="parseError" class="danger" role="alert"
+              >{{ parseError }}
+              <button type="button" class="link" @click="previewRevision++">重试</button></small
+            >
           </template>
           <label class="field"
             >昵称<input
@@ -432,10 +537,24 @@ async function perform(account: Follow, operation: 'open' | 'toggle' | 'refresh'
               :rows="current?.platform === 'x' ? 3 : 2"
             />
           </label>
+          <p v-if="!current && preview?.platform === 'bilibili'">
+            <label class="choice-line"
+              ><input
+                v-model="bilibiliEnabled"
+                class="choice-control"
+                name="bilibili-on"
+                type="checkbox"
+              />参与 B 站定时采集</label
+            >
+          </p>
           <p v-if="!current && preview?.platform === 'youtube'">
-            <label
-              ><input v-model="youtubeEnabled" name="on" type="checkbox" />参与 YouTube
-              定时采集</label
+            <label class="choice-line"
+              ><input
+                v-model="youtubeEnabled"
+                class="choice-control"
+                name="on"
+                type="checkbox"
+              />参与 YouTube 定时采集</label
             >
           </p>
         </template>

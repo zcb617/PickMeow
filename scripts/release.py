@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 
 
-MANIFEST = 'desktop/src-tauri/Cargo.toml'
+MANIFEST = 'desktop/package.json'
 PRODUCT = 'social-desktop'
 WORKFLOW = '.github/workflows/release.yml'
 SHA = re.compile('[0-9a-f]{40}')
@@ -50,7 +50,7 @@ def require_ancestor(old, new):
 
 
 def version_at(sha):
-    package = tomllib.loads(git('show', f'{sha}:{MANIFEST}'))['package']
+    package = json.loads(git('show', f'{sha}:{MANIFEST}'))
     require(package['name'] == PRODUCT, f'{MANIFEST} 缺少 {PRODUCT}')
     version_parts(package['version'])
     return package['version']

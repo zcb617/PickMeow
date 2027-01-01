@@ -13,11 +13,7 @@ use tokio::time::sleep;
 // First-time `--auto-prepare` may clone and build bgutil-ytdlp-pot-provider via npm/tsc.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(300);
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct YtdPolicy {
-    pub(super) provider_url: Option<String>,
-    pub(super) cookies: Option<PathBuf>,
-}
+pub use crate::platforms::ytd::YtdPolicy;
 
 #[derive(Deserialize)]
 struct ReadyInfo {

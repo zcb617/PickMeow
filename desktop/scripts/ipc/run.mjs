@@ -55,6 +55,13 @@ function exportBindings(dir, check) {
       'ipc_follow_youtube_switch_is_independent_of_x_collection',
       'ipc_collection_settings_keep_payload_keys_and_validation',
       'ipc_youtube_cookie_selection',
+      'ipc_bilibili_cards_directory_and_transcript_preserve_distinct_granularity',
+      'ipc_bilibili_cover_is_raw_and_favorites_metrics_are_bv_scoped',
+      'ipc_bilibili_history_details_run_state_and_controls_keep_task_identity',
+      'ipc_bilibili_profiles_and_external_links_reject_wrong_platform_without_side_effects',
+      ...(process.platform === 'win32'
+        ? []
+        : ['ipc_bilibili_preview_refresh_and_metric_sync_use_real_command_bindings']),
       'ipc_youtube_library_keeps_search_metadata_detail_and_cover_distinct',
       'ipc_youtube_follow_opens_previously_archived_videos_without_binding_channel',
       'ipc_youtube_favorite_count_is_independent_of_search_and_pagination',

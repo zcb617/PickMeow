@@ -1,6 +1,6 @@
 //! Entry point shared by on-demand collection and the scheduler. A scheduled
 //! input has already claimed its own slot; manual X posts read only the collector settings.
-use super::{account, archive, browser, short_post, youtube};
+use super::{account, archive, bilibili, browser, short_post, youtube};
 use crate::services::archive::{article_service, ArticleService};
 #[cfg(test)]
 use crate::services::short_post::short_post_service;
@@ -31,6 +31,7 @@ pub enum Job {
     Manual(Request, CollectionSource),
     ScheduledArticles(archive::ScheduledRun),
     ScheduledYoutube(youtube::Prepared),
+    ScheduledBilibili(bilibili::Prepared),
 }
 
 pub async fn run(
@@ -52,6 +53,39 @@ pub async fn run(
             })
             .await?;
             return Ok(None);
+        }
+        Job::ScheduledBilibili(task) => {
+            bilibili::run(data, bilibili::Job::Scheduled(task), || {
+                batch.bilibili_changed(None)
+            })
+            .await?;
+            return Ok(None);
+        }
+        Job::Manual(Request::BilibiliChannels { account_ids, days }, _) => {
+            bilibili::run(data, bilibili::Job::Channels { account_ids, days }, || {
+                batch.bilibili_changed(None)
+            })
+            .await?
+        }
+        Job::Manual(Request::BilibiliRetry { task_id }, _) => {
+            bilibili::run(data, bilibili::Job::Retry(task_id), || {
+                batch.bilibili_changed(None)
+            })
+            .await?
+        }
+        Job::Manual(Request::BilibiliPart { bvid, part }, _) => {
+            bilibili::run(data, bilibili::Job::Part { bvid, part }, || {
+                batch.bilibili_changed(None)
+            })
+            .await?
+        }
+        Job::Manual(Request::Link(url), _)
+            if crate::platforms::bilibili::is_bilibili_link(&url) =>
+        {
+            bilibili::run(data, bilibili::Job::Link(url), || {
+                batch.bilibili_changed(None)
+            })
+            .await?
         }
         Job::Manual(Request::YoutubeChannels { account_ids, days }, _) => {
             youtube::run(data, youtube::Job::Channels { account_ids, days }, || {

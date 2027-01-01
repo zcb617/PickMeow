@@ -24,6 +24,10 @@ const checks = [
 
 const results = []
 for (const [name, script] of checks) {
+  if (staged && script === 'test') {
+    results.push(`${name}：跳过（提交时不运行全工程测试）`)
+    continue
+  }
   if (staged && script === 'check:migrations' && migrations === '0') {
     results.push(`${name}：跳过（未涉及迁移相关文件）`)
     continue

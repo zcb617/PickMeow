@@ -18,11 +18,18 @@ export const browserSettings = () => unwrapResponse(commands.browserSettings())
 export const collectionSettings = () => unwrapResponse(commands.collectionSettings())
 export const selectYoutubeCookies = () =>
   unwrapResponse(commands.selectYoutubeCookies(), 'nullable')
+export const selectBilibiliCookies = () =>
+  unwrapResponse(commands.selectBilibiliCookies(), 'nullable')
 export async function saveCollectionSettings(
   { settings, plan }: CollectionSettings,
   cookieAction?: CookieAction,
+  bilibiliCookieAction?: CookieAction,
 ) {
-  const input = cookieAction ? { ...plan, cookieAction } : plan
+  const input = {
+    ...plan,
+    ...(cookieAction ? { cookieAction } : {}),
+    ...(bilibiliCookieAction ? { bilibiliCookieAction } : {}),
+  }
   await unwrapResponse(commands.saveCollectionSettings(settings, input), 'empty')
 }
 export const testBrowser = (settings: BrowserSettings) =>

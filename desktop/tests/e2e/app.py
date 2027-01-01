@@ -256,6 +256,11 @@ class AppTest(unittest.TestCase):
 
     def screenshot(self, name):
         self.assertRegex(name, r'^[a-zA-Z0-9_-]+$')
+        # IPC/DOM can settle before WebKit presents the new platform or decoded image.
+        self._call('/execute/async', {
+            'args': [],
+            'script': 'requestAnimationFrame(() => requestAnimationFrame(() => arguments[0](true)))',
+        })
         folder = DESKTOP / '.local/e2e-screenshots'
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f'{self.id()}-{name}.png'

@@ -5,6 +5,7 @@ pub mod api;
 pub mod article_video;
 mod author;
 mod batch;
+pub mod bilibili;
 pub mod collection;
 mod library;
 mod media;

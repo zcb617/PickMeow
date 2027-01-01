@@ -1,9 +1,9 @@
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
-import tomllib
 from unittest.mock import patch
 
 from app import AppTest, DESKTOP
@@ -19,7 +19,7 @@ class TestAbout(AppTest):
 
     def test_about_info_local_changelog_and_github(self):
         root = DESKTOP.parent
-        version = tomllib.loads((DESKTOP / 'src-tauri/Cargo.toml').read_text())['package']['version']
+        version = json.loads((DESKTOP / 'package.json').read_text())['version']
         revision = None
         if (root / '.git').exists():
             env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}

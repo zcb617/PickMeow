@@ -8,9 +8,10 @@ use specta::{
 use std::{io, path::Path};
 use tauri_specta::{BuilderConfiguration, LanguageExt};
 
-pub(super) const RAW_COMMANDS: [&str; 9] = [
+pub(super) const RAW_COMMANDS: [&str; 10] = [
     "batch_screenshot",
     "get_article_video_poster",
+    "get_bilibili_cover",
     "get_cover",
     "get_media",
     "get_short_post_media",

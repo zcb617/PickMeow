@@ -1,6 +1,7 @@
 pub mod account;
 pub mod api_config;
 pub mod archive;
+pub mod bilibili;
 pub mod browser;
 pub mod collection;
 pub mod harness;
@@ -11,6 +12,7 @@ pub mod short_post;
 pub mod startup;
 pub mod sync_settings;
 pub mod updates;
+pub(crate) mod video;
 #[cfg(target_os = "linux")]
 pub mod web_server;
 pub mod window;

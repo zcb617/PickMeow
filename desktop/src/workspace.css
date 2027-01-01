@@ -53,6 +53,12 @@ body {
 .workspace,
 body > dialog {
   /* Form controls shared by collection settings and the manual collection dialog. */
+  .choice-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
   .choice-control {
     flex: none;
     margin: 0;

@@ -37,6 +37,8 @@ pub(super) fn router(data: Data, token: Token) -> Router {
         stop: token.clone(),
     };
     Router::new()
+        .route("/api/v1/bilibili/videos", get(bilibili_videos))
+        .route("/api/v1/bilibili/videos/{id}", get(bilibili_video))
         .route("/api/v1/authors", get(authors))
         .route("/api/v1/articles", get(articles))
         .route("/api/v1/articles/{id}", get(article))
@@ -158,6 +160,13 @@ fn query<T: DeserializeOwned>(uri: &Uri) -> QueryResult<T> {
         .map(|q| q.0)
         .map_err(|_| INVALID)
 }
+async fn bilibili_videos(State(s): State<ApiState>, uri: Uri) -> Response {
+    respond(move || super::bilibili::list(&s.data, query(&uri)?)).await
+}
+async fn bilibili_video(State(s): State<ApiState>, path: ArticlePath) -> Response {
+    respond(move || super::bilibili::detail(&s.data, &path.map_err(|_| INVALID)?.0)).await
+}
+
 async fn authors(State(s): State<ApiState>, uri: Uri) -> Response {
     respond(move || article_service().authors(&s.data, query(&uri)?)).await
 }

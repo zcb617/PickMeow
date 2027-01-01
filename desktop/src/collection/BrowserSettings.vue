@@ -10,6 +10,7 @@ import {
   collectionSettings,
   saveCollectionSettings,
   selectYoutubeCookies,
+  selectBilibiliCookies,
   type CookieAction,
   testBrowser,
   type CollectionSettings,
@@ -19,19 +20,27 @@ const props = defineProps<{
   active: boolean;
   platform: Platform;
   channels?: { enabled: number; total: number };
+  bilibiliChannels?: { enabled: number; total: number };
 }>();
 const emit = defineEmits<{ saved: [] }>();
 const scopeLabels = { Articles: '长文', post: '短文' } as const;
 const saved = ref<CollectionSettings>();
 const draft = ref<CollectionSettings>();
 const cookieAction = ref<CookieAction>();
+const bilibiliCookieAction = ref<CookieAction>();
 const pending = ref<'load' | 'test' | 'save' | 'pick' | null>(null);
 const editor = ref<ScheduleEditor>();
 const scroll = ref<HTMLDivElement>();
 const browserSection = ref<HTMLElement>();
 const xSection = ref<HTMLElement>();
 const youtubeSection = ref<HTMLElement>();
-const sections = { browser: browserSection, x: xSection, youtube: youtubeSection };
+const bilibiliSection = ref<HTMLElement>();
+const sections = {
+  browser: browserSection,
+  x: xSection,
+  youtube: youtubeSection,
+  bilibili: bilibiliSection,
+};
 const error = ref<{ text: string; detail?: string }>();
 const version = ref('');
 const feedback = ref<'initial' | 'modified' | 'saved'>('initial');
@@ -51,6 +60,7 @@ function cloneSettings(data: CollectionSettings): CollectionSettings {
       scope: [...data.plan.scope],
       post: { ...data.plan.post },
       youtube: { ...data.plan.youtube, times: [...data.plan.youtube.times] },
+      bilibili: { ...data.plan.bilibili, times: [...data.plan.bilibili.times] },
     },
   };
 }
@@ -66,6 +76,36 @@ const youtubeDaily = computed({
   },
 });
 
+const bilibiliDaily = computed({
+  get: () => ({
+    enabled: draft.value?.plan.bilibili.enabled ?? false,
+    times: draft.value?.plan.bilibili.times ?? [],
+  }),
+  set: value => {
+    if (draft.value) draft.value.plan.bilibili = { ...draft.value.plan.bilibili, ...value };
+  },
+});
+async function chooseBilibiliCookies() {
+  if (!draft.value || pending.value) return;
+  pending.value = 'pick';
+  try {
+    const name = await selectBilibiliCookies();
+    if (name === null) return;
+    draft.value.bilibiliCookieName = name;
+    bilibiliCookieAction.value = 'replace';
+    modified();
+  } catch (e) {
+    error.value = { text: String(e) };
+  } finally {
+    pending.value = null;
+  }
+}
+function clearBilibiliCookies() {
+  if (!draft.value || pending.value) return;
+  delete draft.value.bilibiliCookieName;
+  bilibiliCookieAction.value = 'clear';
+  modified();
+}
 function clearResult() {
   error.value = undefined;
   version.value = '';
@@ -76,7 +116,7 @@ function modified() {
   feedback.value = 'modified';
 }
 
-async function locate(section: keyof typeof sections = props.platform) {
+async function locate(section: keyof typeof sections | Platform = props.platform) {
   await nextTick();
   const box = scroll.value;
   const target = sections[section].value;
@@ -111,6 +151,7 @@ function clearCookies() {
 function discard() {
   if (!saved.value || pending.value === 'save') return;
   cookieAction.value = undefined;
+  bilibiliCookieAction.value = undefined;
   draft.value = cloneSettings(saved.value);
   editor.value = undefined;
   clearResult();
@@ -123,11 +164,11 @@ function cancelEditor(event: KeyboardEvent) {
     !event.defaultPrevented &&
     !event.isComposing &&
     props.active &&
-    editor.value &&
     !document.querySelector('dialog[open]')
   ) {
     event.preventDefault();
-    editor.value = undefined;
+    if (editor.value) editor.value = undefined;
+    else discard();
   }
 }
 
@@ -145,6 +186,7 @@ async function load() {
     const data = await collectionSettings();
     if (token !== loadVersion) return;
     cookieAction.value = undefined;
+    bilibiliCookieAction.value = undefined;
     saved.value = cloneSettings(data);
     draft.value = cloneSettings(data);
     void locate();
@@ -184,6 +226,9 @@ function showSaveError(detail: string) {
   } else if (detail === `YouTube：${timeRequired}`) {
     error.value = { text: '请添加视频采集时间', detail };
     void locate('youtube');
+  } else if (detail === `B 站：${timeRequired}`) {
+    error.value = { text: '启用 B 站定时采集需至少添加一个时间', detail };
+    void locate('bilibili');
   } else {
     error.value = { text: detail };
   }
@@ -206,8 +251,9 @@ async function save(event: SubmitEvent) {
   pending.value = 'save';
   clearResult();
   try {
-    await saveCollectionSettings(draft.value, cookieAction.value);
+    await saveCollectionSettings(draft.value, cookieAction.value, bilibiliCookieAction.value);
     cookieAction.value = undefined;
+    bilibiliCookieAction.value = undefined;
     saved.value = cloneSettings(draft.value);
     feedback.value = 'saved';
     emit('saved');
@@ -404,6 +450,68 @@ async function test() {
               </label>
             </div>
             <p>默认不勾选，使用 CPU。勾选后使用 GPU。</p>
+          </div>
+        </section>
+        <section
+          id="section-bilibili"
+          ref="bilibiliSection"
+          class="section"
+          aria-labelledby="bilibili-heading"
+        >
+          <h2 id="bilibili-heading">B 站采集</h2>
+          <DailyScheduleSettings
+            id="daily-bilibili"
+            v-model="bilibiliDaily"
+            v-model:editor="editor"
+            platform="bilibili"
+            time-label="普通视频"
+            :disabled="!!pending"
+            @update:model-value="modified"
+          >
+            <p v-if="bilibiliChannels">
+              参与定时采集的 UP 主：{{ bilibiliChannels.enabled }} / {{ bilibiliChannels.total }}
+            </p>
+            <p>
+              普通单视频自动采集逐字稿；多 P 视频选集仅保存元数据与封面占位，不自动转写。每个 UP
+              主首次回溯 90 天，之后从各自上次成功的位置继续。
+            </p>
+          </DailyScheduleSettings>
+          <div class="setting-part">
+            <div class="row scope">
+              <h3>Cookies 登录凭证</h3>
+              <button type="button" :disabled="!!pending" @click="chooseBilibiliCookies">
+                选择文件</button
+              ><span class="cookie-name">{{ draft.bilibiliCookieName ?? '未选择文件' }}</span
+              ><button
+                v-if="draft.bilibiliCookieName"
+                type="button"
+                :disabled="!!pending"
+                @click="clearBilibiliCookies"
+              >
+                清除
+              </button>
+            </div>
+            <p>
+              仅保存文件路径。原文件更新后，下次采集自动使用新内容。清除配置不会删除原文件。与
+              YouTube Cookies 严格隔离，不使用 PO Token。
+            </p>
+          </div>
+          <div class="setting-part">
+            <div class="row scope">
+              <h3>没有字幕时，</h3>
+              <label
+                ><input
+                  v-model="draft.plan.bilibili.useGpu"
+                  class="choice-control"
+                  type="checkbox"
+                  :disabled="!!pending"
+                  @change="modified"
+                />使用 GPU 音频转逐字稿</label
+              >
+            </div>
+            <p>
+              默认不勾选，使用 CPU。勾选后使用 GPU（与 YouTube 共用单任务转写保护，防止显存溢出）。
+            </p>
           </div>
         </section>
       </template>

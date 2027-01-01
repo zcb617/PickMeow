@@ -191,6 +191,8 @@ function moduleRole(crate, relMod) {
       return 'repository'
     case 'social_service':
       if (top === 'platforms') {
+        // Shared process infrastructure has no platform owner.
+        if (second === 'ytd') return 'platform'
         return second ? `platform:${second}` : 'platform'
       }
       if (top === 'tasks') {
@@ -234,7 +236,8 @@ function violation(from, to, config) {
   if (a === 'repository' && b === 'service') return 'ARCH-005'
   if (a === 'model' && b !== 'model') return 'ARCH-006'
   if (a === 'platform' && ['db', 'repository'].includes(b)) return 'ARCH-009'
-  if (a === 'platform' && b === 'platform' && owner && other && owner !== other) return 'ARCH-010'
+  // Shared infrastructure may be used by platforms, but cannot depend back on them.
+  if (a === 'platform' && b === 'platform' && other && owner !== other) return 'ARCH-010'
   if (
     b === 'repository' &&
     ['service', 'repository'].includes(a) &&

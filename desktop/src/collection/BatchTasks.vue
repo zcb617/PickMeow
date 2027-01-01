@@ -49,6 +49,9 @@ import {
 } from '../api/youtube';
 import YoutubeTaskDetailsView from './YoutubeTaskDetails.vue';
 import YoutubeTaskRun from './YoutubeTaskRun.vue';
+import BilibiliIcon from '../library/BilibiliIcon.vue';
+import BilibiliTaskPanel from './BilibiliTaskPanel.vue';
+import { isBilibiliLink } from './bilibiliView';
 import {
   linkDisplayPlatform,
   youtubeChannelAttempts,
@@ -112,6 +115,9 @@ const emit = defineEmits<{
   postsChanged: [];
   youtubeChanged: [];
   youtubeCollected: [id: string, notice?: string];
+  bilibiliChanged: [];
+  platformChanged: [platform: Platform];
+  bilibiliCollected: [id: string, notice?: string];
   article: [id: string];
   collected: [id: string, content: CollectionKind, notice: string];
   badge: [text: string];
@@ -124,9 +130,13 @@ const mediaTask = ref<{ id: number; event?: BatchMediaProgress }>();
 const mediaMessage = ref('');
 const tab = ref<'current' | 'history' | 'settings'>('current');
 const platform = ref<Platform>('x');
-const platforms = { x: 'X', youtube: 'YouTube' } as const;
+watch(platform, value => emit('platformChanged', value));
+const platforms = { x: 'X', youtube: 'YouTube', bilibili: 'B 站' } as const;
+const bilibiliPanel = ref<InstanceType<typeof BilibiliTaskPanel>>();
+const bilibiliBadge = ref('');
+const bilibiliChannels = ref<{ enabled: number; total: number }>();
 const prototypeTasks = computed(
-  () => props.active && (platform.value === 'youtube' || tab.value === 'settings'),
+  () => props.active && (platform.value !== 'x' || tab.value === 'settings'),
 );
 const showingYoutubeCurrent = computed(
   () => props.active && platform.value === 'youtube' && tab.value === 'current',
@@ -423,6 +433,7 @@ const badge = computed(() => {
       youtubeFocusDetails.value?.run?.phase === 'paused'
       ? '已暂停'
       : '视频采集中';
+  if (bilibiliBadge.value) return bilibiliBadge.value;
   if (scheduleError.value || postScheduleError.value || youtubeScheduleError.value)
     return '定时异常';
   const n = history.value.pending.length;
@@ -447,7 +458,8 @@ watch(
 watch(tab, nextTab => {
   if (nextTab === 'history') {
     if (platform.value === 'x') void refreshPosts();
-    else void refreshYoutube();
+    else if (platform.value === 'youtube') void refreshYoutube();
+    else void bilibiliPanel.value?.refresh();
   }
   if (nextTab !== 'current') {
     completedRun.value = postCompletion.value = undefined;
@@ -457,6 +469,7 @@ watch(tab, nextTab => {
 
 let generation = 0;
 async function refresh() {
+  void bilibiliPanel.value?.refresh();
   void refreshPosts();
   void refreshYoutube();
   const version = ++generation;
@@ -475,6 +488,14 @@ async function refresh() {
       follows.status === 'fulfilled'
         ? follows.value.filter(a => a.platform === 'youtube')
         : undefined;
+    const biliFollows =
+      follows.status === 'fulfilled'
+        ? follows.value.filter(a => a.platform === 'bilibili')
+        : undefined;
+    bilibiliChannels.value = biliFollows && {
+      enabled: biliFollows.filter(a => a.enabled).length,
+      total: biliFollows.length,
+    };
     youtubeHandles.value = new Map(channels?.map(channel => [channel.id, channel.handle]));
     youtubeChannels.value = channels && {
       enabled: channels.filter(a => a.enabled).length,
@@ -505,6 +526,7 @@ function selectPlatform(source: Platform) {
   if (source === platform.value) return;
   platform.value = source;
   if (source === 'youtube') void refreshYoutube();
+  else if (source === 'bilibili') void bilibiliPanel.value?.refresh();
   else {
     youtubeCompletedId.value = undefined;
     if (tab.value === 'history') void refreshPosts();
@@ -517,17 +539,30 @@ function openYoutubeSettings() {
   void refresh();
 }
 
+function openBilibiliSettings() {
+  selectPlatform('bilibili');
+  tab.value = 'settings';
+  void refresh();
+}
+
 function openCollect(options?: CollectOptions) {
   const source = options?.platform ?? (options && 'handle' in options ? 'x' : platform.value);
   selectPlatform(source);
   tab.value = 'current';
   if (!connected.value) {
     const message = '无法接收采集进度，未发起任务。';
-    if (source === 'youtube') youtubeError.value = message;
+    if (source === 'bilibili') bilibiliPanel.value?.changed(message);
+    else if (source === 'youtube') youtubeError.value = message;
     else error.value = message;
     return;
   }
-  if (source === 'youtube') {
+  if (source === 'bilibili') {
+    modal.value?.open({
+      platform: 'bilibili',
+      mode: options?.mode,
+      accountId: options?.platform === 'bilibili' ? options.accountId : undefined,
+    });
+  } else if (source === 'youtube') {
     modal.value?.open({
       platform: 'youtube',
       mode: options?.mode,
@@ -537,14 +572,20 @@ function openCollect(options?: CollectOptions) {
     modal.value?.open({
       platform: 'x',
       mode: options?.mode,
-      handle: options?.platform === 'youtube' ? undefined : options?.handle,
+      handle:
+        options?.platform === 'youtube' || options?.platform === 'bilibili'
+          ? undefined
+          : options?.handle,
     });
   }
 }
-defineExpose({ refresh, openCollect, selectPlatform, openYoutubeSettings });
+defineExpose({ refresh, openCollect, selectPlatform, openYoutubeSettings, openBilibiliSettings });
 
 function update(event: BatchEvent) {
   switch (event.type) {
+    case 'bilibilichanged':
+      bilibiliPanel.value?.changed(event.error);
+      break;
     case 'youtubechanged':
       youtubeScheduleError.value = event.error ?? '';
       youtubeDirty ||= !event.error;
@@ -807,6 +848,19 @@ function showCollectedLink(result: LinkResult) {
 let collectSequence = 0;
 async function handleCollectSubmit({ request, name }: CollectSelection) {
   if (
+    request.mode === 'bilibiliChannels' ||
+    request.mode === 'bilibiliRetry' ||
+    request.mode === 'bilibiliPart' ||
+    (request.mode === 'link' &&
+      (isBilibiliLink(request.url) ||
+        (!linkDisplayPlatform(request.url) && platform.value === 'bilibili')))
+  ) {
+    selectPlatform('bilibili');
+    tab.value = 'current';
+    await bilibiliPanel.value?.run(request);
+    return;
+  }
+  if (
     request.mode === 'youtubeChannels' ||
     request.mode === 'youtubeRetry' ||
     (request.mode === 'link' && (linkDisplayPlatform(request.url) ?? platform.value) === 'youtube')
@@ -875,6 +929,10 @@ async function handleCollectSubmit({ request, name }: CollectSelection) {
       youtubeDirty = true;
       return;
     }
+    if (result.mode === 'bilibili') {
+      emit('bilibiliChanged');
+      return;
+    }
     const errors: string[] = [];
     if (result.articles?.type === 'author' && singleAuthor) {
       const report = result.articles.report;
@@ -928,7 +986,7 @@ async function control(action: BatchAction) {
 </script>
 
 <template>
-  <main :class="{ 'prototype-tasks': prototypeTasks }">
+  <main :class="{ 'prototype-tasks': prototypeTasks, 'bilibili-tasks': platform === 'bilibili' }">
     <header class="task-head">
       <strong>采集任务</strong><span class="muted" aria-hidden="true">/</span>
       <div class="sources" role="group" aria-label="切换采集平台">
@@ -950,7 +1008,7 @@ async function control(action: BatchAction) {
           >
             <rect width="28" height="20" rx="6" fill="#f03" />
             <path fill="white" d="M11 5.5v9l8-4.5z" /></svg
-          >{{ label }}
+          ><BilibiliIcon v-else-if="source === 'bilibili'" />{{ label }}
         </button>
       </div>
     </header>
@@ -1066,8 +1124,23 @@ async function control(action: BatchAction) {
       :active="props.active && tab === 'settings'"
       :platform="platform"
       :channels="youtubeChannels"
+      :bilibili-channels="bilibiliChannels"
       @saved="refresh"
     />
+    <div v-show="platform === 'bilibili' && tab !== 'settings'" class="bilibili-pane">
+      <BilibiliTaskPanel
+        ref="bilibiliPanel"
+        :tab="tab"
+        :active="active && platform === 'bilibili' && tab !== 'settings'"
+        :connected="connected"
+        @collect="openCollect()"
+        @history="tab = 'history'"
+        @changed="emit('bilibiliChanged')"
+        @collected="(id, notice) => emit('bilibiliCollected', id, notice)"
+        @badge="bilibiliBadge = $event"
+        @configure="openBilibiliSettings"
+      />
+    </div>
     <section v-if="tab === 'current' && platform === 'youtube'" class="current">
       <YoutubeTaskRun
         v-if="youtubeBusy"
@@ -1531,6 +1604,7 @@ async function control(action: BatchAction) {
         :articles-busy="articleActionsDisabled"
         :posts-busy="!!livePost || postsBrowserWaiting"
         :youtube-busy="youtubeBusy"
+        :bilibili-busy="bilibiliPanel?.busy"
         @submit="handleCollectSubmit"
       />
     </Teleport>

@@ -136,39 +136,44 @@ fn upgrade_v4_links_only_matching_articles_and_single_repair_updates_history() -
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     super::run_with_cdp(data, false)?;
-    let db = db::open(data)?;
+    let mut db = db::open(data)?;
     let at: i64 = db.query_row("SELECT collected_ms FROM metric_snapshots", [], |r| {
         r.get(0)
     })?;
-    // Remove post-V4 schema changes, retaining the synthetic article and snapshot.
-    db.execute_batch(
-        "DROP TABLE x_replies; DROP TABLE x_reply_scans;
-        DROP TABLE youtube_channel_profiles;
-        DROP TABLE youtube_attempts;
-        DROP TABLE youtube_tasks;
-        DROP TABLE youtube_metrics;
-        DROP TABLE youtube_videos;
-        DROP TABLE youtube_channel_sync;
-        ALTER TABLE followed_accounts DROP COLUMN youtube_enabled_ms;
-        DROP TABLE short_post_metrics;
-        DROP TABLE short_post_sources;
-        DROP TABLE short_post_task_authors;
-        DROP TABLE short_posts;
-        DROP TABLE short_post_tasks;
-        ALTER TABLE blocks DROP COLUMN format_json;
-        UPDATE articles SET current_version_id=NULL;
-        ALTER TABLE articles DROP COLUMN current_version_id;
-        DROP TABLE api_service_config;
-        DROP TABLE article_version_blocks; DROP TABLE article_versions;
-        DROP TABLE manual_tasks; DROP TABLE metric_reviews; DROP INDEX observed_slot;
-        ALTER TABLE metric_snapshots DROP COLUMN slot_ms;
-        ALTER TABLE metric_snapshots DROP COLUMN run_id;
-        ALTER TABLE metric_snapshots DROP COLUMN origin;",
+    // Build a real historical V4 schema rather than trying to undo later migrations.
+    // Copy only columns present in V4, keeping this isolated synthetic fixture.
+    let historical = rusqlite::Connection::open_in_memory()?;
+    for sql in [
+        include_str!("../../../../../../social-dao/src/migrations/001_library.sql"),
+        include_str!("../../../../../../social-dao/src/migrations/002_author_sync.sql"),
+        include_str!("../../../../../../social-dao/src/migrations/003_followed_accounts.sql"),
+        include_str!("../../../../../../social-dao/src/migrations/004_batch_history.sql"),
+    ] {
+        historical.execute_batch(sql)?;
+    }
+    historical.execute(
+        "ATTACH DATABASE ?1 AS fixture",
+        [data.join("library.sqlite").to_str().unwrap()],
     )?;
-    db.execute_batch("DROP TABLE batch_media; DROP TABLE batch_attempts; DROP TABLE batch_runs; DROP TABLE prior_sync_errors;")?;
-    db.execute_batch(include_str!(
-        "../../../../../../social-dao/src/migrations/004_batch_history.sql"
-    ))?;
+    let tables = historical.prepare("SELECT name FROM main.sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY rowid")?
+        .query_map([], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    for table in tables {
+        let names = historical
+            .prepare(&format!("SELECT * FROM main.{table} LIMIT 0"))?
+            .column_names()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+            .join(",");
+        historical.execute_batch(&format!(
+            "INSERT INTO main.{table}({names}) SELECT {names} FROM fixture.{table}"
+        ))?;
+    }
+    historical.execute_batch("DETACH DATABASE fixture")?;
+    rusqlite::backup::Backup::new(&historical, &mut db)?.run_to_completion(
+        100,
+        std::time::Duration::ZERO,
+        None,
+    )?;
     let snapshot = json!({"started":at-100,"handles":["example_user"],"trigger":"retry","browser":"docker","added":1,"outcomes":{"example_user":"complete"}});
     let mut attempt = json!({"sequence":1,"handle":"example_user","at":at+100,"retry":false,"outcome":"complete","images":0,"report":{"from":0,"to":at-100,"found":1,"added":1,"existing":0,"partial":1,"first":super::ID}});
     for id in 1..=2 {

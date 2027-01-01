@@ -22,6 +22,7 @@ const npmLock = 'desktop/package-lock.json'
 const tauriConfig = 'desktop/src-tauri/tauri.conf.json'
 const linuxConfig = 'desktop/src-tauri/tauri.linux.conf.json'
 const version = '2.4.9'
+const rustVersion = '0.3.3'
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 
 function fixture(t) {
@@ -65,11 +66,11 @@ function fixture(t) {
     )
   write(
     cargoManifest,
-    `[package]\nname = "social-desktop"\nversion = "${version}" # product\n\n[package.metadata]\nversion = "${version}"\n`,
+    `[package]\nname = "social-desktop"\nversion = "${rustVersion}" # internal\n\n[package.metadata]\nversion = "${version}"\n`,
   )
   write(
     cargoLock,
-    `version = 4\n\n[[package]]\nname = "social-desktop"\nversion = "${version}"\n\n[[package]]\nname = "social-service"\nversion = "${version}"\n\n[[package]]\nname = "fixture-dependency"\nversion = "${version}"\nsource = "registry+https://example.test/index"\n`,
+    `version = 4\n\n[[package]]\nname = "social-desktop"\nversion = "${rustVersion}"\n\n[[package]]\nname = "social-service"\nversion = "${version}"\n\n[[package]]\nname = "fixture-dependency"\nversion = "${version}"\nsource = "registry+https://example.test/index"\n`,
   )
   writeJson(npmManifest, {
     name: 'social-desktop',
@@ -90,7 +91,7 @@ function fixture(t) {
       'node_modules/fixture-dependency': { version, integrity: 'fixture' },
     },
   })
-  writeJson(tauriConfig, {})
+  writeJson(tauriConfig, { version: '../package.json' })
   writeJson(linuxConfig, { bundle: { targets: ['deb'] } })
   return { read, write, writeJson, chmod, copyScript, versionCommand, run, npmRun, snapshot }
 }
@@ -100,7 +101,7 @@ for (const [command, expected] of [
   ['minor', '2.5.0'],
   ['major', '3.0.0'],
 ]) {
-  test(`version:${command} 只更新四个文件中的桌面产品版本`, t => {
+  test(`version:${command} 只更新产品清单与 npm 锁文件，Rust 文件不变`, t => {
     const { versionCommand, snapshot } = fixture(t)
     const before = snapshot()
     assert.equal(versionCommand('show').stdout.trim(), version)
@@ -110,10 +111,7 @@ for (const [command, expected] of [
     assert.equal(versionCommand('check').status, 0)
     const after = snapshot()
     for (const path of [cargoManifest, cargoLock]) {
-      assert.equal(
-        after[path],
-        before[path].replace(`version = "${version}"`, `version = "${expected}"`),
-      )
+      assert.equal(after[path], before[path])
     }
     const expectedManifest = JSON.parse(before[npmManifest])
     expectedManifest.version = expected
@@ -129,16 +127,20 @@ test('version:check 报告不合法版本、每处不一致和打包覆盖；失
   const { read, write, writeJson, versionCommand, snapshot } = fixture(t)
   const differs = '9.9.9'
   const cases = [
-    [cargoManifest, input => input.replace(version, '2.04.9'), /package\.version.*2\.04\.9.*三段/],
-    [
-      cargoLock,
-      input => input.replace(version, differs),
-      /social-desktop\.version.*9\.9\.9.*2\.4\.9/,
-    ],
     [
       npmManifest,
-      input => input.replace(version, differs),
-      /package\.json version.*9\.9\.9.*2\.4\.9/,
+      input => input.replace(version, '2.04.9'),
+      /package\.json version.*2\.04\.9.*三段/,
+    ],
+    [
+      cargoManifest,
+      input => input.replace(rustVersion, differs),
+      /package\.version.*9\.9\.9.*0\.3\.3/,
+    ],
+    [
+      cargoLock,
+      input => input.replace(rustVersion, differs),
+      /social-desktop\.version.*9\.9\.9.*0\.3\.3/,
     ],
     [
       npmLock,
@@ -153,7 +155,7 @@ test('version:check 报告不合法版本、每处不一致和打包覆盖；失
     [
       tauriConfig,
       () => JSON.stringify({ version }),
-      /tauri\.conf\.json version.*2\.4\.9.*期望不覆盖/,
+      /tauri\.conf\.json version.*2\.4\.9.*期望.*package\.json/,
     ],
     [
       linuxConfig,
@@ -173,7 +175,8 @@ test('version:check 报告不合法版本、每处不一致和打包覆盖；失
     write(path, original)
   }
   writeJson(linuxConfig, { version: null })
-  assert.equal(versionCommand('check').status, 0)
+  assert.equal(versionCommand('check').status, 1)
+  writeJson(linuxConfig, {})
   const override = versionCommand('check', { TAURI_CONFIG: JSON.stringify({ version }) })
   assert.equal(override.status, 1)
   assert.match(override.stderr, /TAURI_CONFIG version.*期望不覆盖/)
@@ -193,7 +196,7 @@ test('最后一个版本文件只读时不会写入任何文件', { skip: proces
   }
 })
 
-test('最后一次写入中断后恢复包括出错文件在内的四个原件', t => {
+test('最后一次写入中断后恢复包括出错文件在内的两个原件', t => {
   const { run, write, snapshot, versionCommand } = fixture(t)
   const before = snapshot()
   write(
@@ -267,7 +270,10 @@ test(
       assert.doesNotMatch(result.stdout, /web-hook-ran|cargo-runner-ran/)
     }
 
-    const allowed = build('--config', 'extra.toml', '--config', '{"version":null}')
+    const cleared = build('--config', 'extra.toml', '--config', '{"version":null}')
+    assert.equal(cleared.status, 1)
+    assert.match(cleared.stderr, /合并配置 version.*null.*期望不覆盖/)
+    const allowed = build()
     assert.equal(allowed.status, 0, allowed.stderr)
     assert.match(allowed.stdout, /web-hook-ran[\s\S]*cargo-runner-ran/)
     assert.deepEqual(snapshot(), before)

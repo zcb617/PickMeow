@@ -21,6 +21,17 @@ pub enum Request {
     YoutubeRetry {
         task_id: i64,
     },
+    BilibiliChannels {
+        account_ids: Option<Vec<i64>>,
+        days: u32,
+    },
+    BilibiliRetry {
+        task_id: i64,
+    },
+    BilibiliPart {
+        bvid: String,
+        part: u32,
+    },
 }
 
 pub enum Progress {
@@ -44,6 +55,12 @@ pub enum ManualResult {
         id: String,
         existing: bool,
         warnings: Vec<String>,
+    },
+    Bilibili {
+        task_id: i64,
+        status: TaskStatus,
+        video_id: Option<String>,
+        existing: Option<bool>,
     },
     Youtube {
         task_id: i64,
