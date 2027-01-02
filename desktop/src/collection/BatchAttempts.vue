@@ -60,6 +60,7 @@ function show(log: Attempt, index: number) {
             <td>{{ log.report?.skipped ?? '—' }}</td>
             <td>
               <div v-if="log.report">{{ collectionRange(log.report) }}</div>
+              <div v-if="log.report?.noArticleTab">作者暂无长文专栏</div>
               <div v-if="log.report?.skipped">跳过 {{ log.report.skipped }} 篇（付费订阅专属）</div>
               <div v-if="log.report?.failed" class="warn">
                 失败未入库 {{ log.report.failed }} 篇

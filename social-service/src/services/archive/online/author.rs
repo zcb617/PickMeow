@@ -91,6 +91,7 @@ pub(in super::super) async fn sync_at(
         }
     };
     let mut report = AuthorReport {
+        no_article_tab: scan.no_article_tab,
         from,
         to,
         oldest: scan.oldest,
@@ -250,6 +251,7 @@ mod tests {
             from,
             to: now,
             oldest: Some(10),
+            no_article_tab: false,
             found: 2,
             added: 1,
             existing: 0,

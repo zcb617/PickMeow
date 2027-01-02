@@ -1542,6 +1542,7 @@ async function control(action: BatchAction) {
             <div v-if="completedRun.report.partial" class="warn">
               {{ missingMedia(completedRun.report.partial, completedRun.report.missing_items) }}
             </div>
+            <div v-if="completedRun.report.noArticleTab">作者暂无长文专栏</div>
             <div v-if="completedRun.report.incomplete" class="warn">
               {{ completedRun.report.incomplete }}。如需再次采集，请重新指定采集时长。
             </div>

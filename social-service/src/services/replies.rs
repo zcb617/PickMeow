@@ -119,12 +119,17 @@ pub fn list(data: &Path, id: &str) -> ImportResult<crate::models::short_post::Re
 /// 仅在浏览器空闲时轮询。普通采集申请浏览器时中止未完成的读取，不提交半页数据。
 pub async fn run(data: PathBuf, port: Option<PathBuf>) {
     while !browser::exiting() {
-        if let Err(error) = idle(&data, port.as_deref()).await {
+        if let Err(error) = idle(&data, port.as_deref(), chrono::Utc::now).await {
             eprintln!("回帖轮询失败：{error}");
         }
         sleep(Duration::from_secs(5)).await;
     }
 }
+
+const INTERVAL_MS: i64 = 6 * (DAY / 24);
+const TRACKING_MS: i64 = 18 * (DAY / 24);
+// 首次仅在短文回帖数明确超过门槛时立即访问。跳过不生成成功记录或数量基线。
+const FIRST_REPLY_THRESHOLD: u32 = 5;
 
 fn batch(
     data: &Path,
@@ -140,13 +145,49 @@ fn batch(
     let handles = account::collectable_accounts(data)?
         .map(|a| a.profile.handle)
         .collect::<Vec<_>>();
-    const SIX_HOURS_MS: i64 = 6 * 60 * 60 * 1000;
-    replies::candidates(data, &handles, articles, posts, now_ms - SIX_HOURS_MS, 5)
+    loop {
+        let candidates = replies::candidates(
+            data,
+            &handles,
+            articles,
+            posts,
+            now_ms - INTERVAL_MS,
+            FIRST_REPLY_THRESHOLD,
+            5,
+        )?;
+        // 再次入队时距上次采集已超过 6 小时，因此最后 6 小时内成功过的原帖必已到期。
+        let (done, queue): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|item| {
+            item.published
+                .zip(item.last_success_ms)
+                .is_some_and(|(start, last)| {
+                    last.saturating_sub(start) >= TRACKING_MS - INTERVAL_MS
+                })
+        });
+        if done.is_empty() {
+            return Ok(queue);
+        }
+        let ids = done.iter().map(|item| item.id.as_str()).collect::<Vec<_>>();
+        replies::finish_without_scan(data, &ids)?;
+        if !queue.is_empty() {
+            return Ok(queue);
+        }
+    }
 }
 
-async fn idle(data: &Path, port: Option<&Path>) -> ImportResult<()> {
+async fn idle(
+    data: &Path,
+    port: Option<&Path>,
+    clock: impl Fn() -> chrono::DateTime<chrono::Utc>,
+) -> ImportResult<()> {
+    let next_batch = |plan: &crate::models::schedule::Plan| {
+        let now = clock();
+        if schedule::resting(now) {
+            return Ok(Vec::new());
+        }
+        batch(data, plan, now.timestamp_millis())
+    };
     let (settings, config) = browser::configuration(data)?;
-    let mut queue = batch(data, &config.plan, chrono::Utc::now().timestamp_millis())?;
+    let mut queue = next_batch(&config.plan)?;
     if queue.is_empty() {
         return Ok(());
     }
@@ -163,7 +204,7 @@ async fn idle(data: &Path, port: Option<&Path>) -> ImportResult<()> {
             if next != settings || permit.should_yield() {
                 break;
             }
-            queue = batch(data, &config.plan, chrono::Utc::now().timestamp_millis())?;
+            queue = next_batch(&config.plan)?;
             if queue.is_empty() {
                 break;
             }
@@ -176,7 +217,7 @@ async fn idle(data: &Path, port: Option<&Path>) -> ImportResult<()> {
 }
 
 fn finished(published: Option<i64>, at: i64) -> bool {
-    published.is_some_and(|ms| at.saturating_sub(ms) > 2 * DAY)
+    published.is_some_and(|ms| at.saturating_sub(ms) >= TRACKING_MS)
 }
 
 async fn poll_batch(

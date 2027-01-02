@@ -57,7 +57,7 @@ fn save_page_persists_independently_of_scan_failure_and_candidates_report_latest
         "INSERT INTO short_posts(post_id,payload) VALUES('10',json_object('author',json_object('handle','author'),'published_ms',1))",
         [],
     )?;
-    let before = candidates(data, &["author".into()], false, true, 100, 5)?;
+    let before = candidates(data, &["author".into()], false, true, 100, 5, 5)?;
     assert_eq!(before.len(), 1);
     assert_eq!(before[0].latest_ms, None);
 
@@ -69,7 +69,7 @@ fn save_page_persists_independently_of_scan_failure_and_candidates_report_latest
     assert_eq!(listed.success, Some(false));
     assert_eq!(listed.posts.len(), 2);
 
-    let after = candidates(data, &["author".into()], false, true, 100, 5)?;
+    let after = candidates(data, &["author".into()], false, true, 100, 5, 5)?;
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].latest_ms, Some(2_500));
 

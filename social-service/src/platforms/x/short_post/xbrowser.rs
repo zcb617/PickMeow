@@ -39,6 +39,10 @@ pub(in crate::platforms::x) fn author_delay() -> Duration {
     Duration::from_millis(2000 + getrandom::u64().unwrap_or_default() % 3001)
 }
 
+fn post_author_delay() -> Duration {
+    Duration::from_millis(5000 + getrandom::u64().unwrap_or_default() % 5001)
+}
+
 /// 一轮短文任务共用同一窗口，切换作者或原帖前随机停顿，退出时打断等待。
 #[derive(Default)]
 pub(crate) struct BatchWindow {
@@ -50,6 +54,7 @@ impl BatchWindow {
         &mut self,
         settings: &Settings,
         port: Option<&Path>,
+        delay: fn() -> Duration,
     ) -> ImportResult<(&mut Tab, tokio::sync::watch::Receiver<bool>)> {
         let job = match &self.job {
             Some(job) => job,
@@ -59,7 +64,7 @@ impl BatchWindow {
         let tab = tokio::select! {
             biased;
             _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
-            result = self.open_or_wait(settings,port) => result?,
+            result = self.open_or_wait(settings, port, delay) => result?,
         };
         Ok((tab, exiting))
     }
@@ -68,10 +73,11 @@ impl BatchWindow {
         &mut self,
         settings: &Settings,
         port: Option<&Path>,
+        delay: fn() -> Duration,
     ) -> ImportResult<&mut Tab> {
         match &mut self.tab {
             Some(tab) => {
-                sleep(author_delay()).await;
+                sleep(delay()).await;
                 Ok(tab)
             }
             empty @ None => {
@@ -91,7 +97,7 @@ impl BatchWindow {
         yield_to_task: impl std::future::Future<Output = ()>,
         on_page: impl FnMut(&[ShortPost]) -> ImportResult<()>,
     ) -> ImportResult<Option<Option<u64>>> {
-        let (tab, mut exiting) = self.page(settings, port).await?;
+        let (tab, mut exiting) = self.page(settings, port, author_delay).await?;
         tokio::select! {
             _ = exiting.wait_for(|value| *value) => Err(EXITING.into()),
             _ = yield_to_task => Ok(None),
@@ -106,7 +112,7 @@ impl BatchWindow {
         image: &mut Option<Vec<u8>>,
     ) -> ImportResult<FetchResult> {
         let url = profile(&request.handle)?;
-        let (tab, mut exiting) = self.page(settings, port).await?;
+        let (tab, mut exiting) = self.page(settings, port, post_author_delay).await?;
         scan_author(
             tab,
             &url,
@@ -158,7 +164,7 @@ pub(crate) async fn fetch_author(
     if previous_window.swap(false, Ordering::Relaxed) {
         tokio::select! {
             _ = exiting.wait_for(|value| *value) => return Err(EXITING.into()),
-            _ = sleep(author_delay()) => {},
+            _ = sleep(post_author_delay()) => {},
         }
     }
     let author_deadline = Instant::now() + AUTHOR_LIMIT;

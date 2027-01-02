@@ -241,6 +241,8 @@ pub struct AuthorReportItem {
 
 #[derive(Clone, Serialize, serde::Deserialize)]
 pub struct AuthorReport {
+    #[serde(default)]
+    pub no_article_tab: bool,
     pub from: i64,
     pub to: i64,
     pub oldest: Option<i64>,

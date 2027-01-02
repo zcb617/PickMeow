@@ -95,7 +95,7 @@ fn ipc_collect_content_author_sends_progress_and_honors_stop() {
     assert_eq!(
         *report,
         json!({"from":report["from"],"to":report["to"],"oldest":null,"found":0,"added":0,
-        "existing":0,"skipped":0,"failed":0,"items":[],"partial":0,"missing_items":0,"first":null,"incomplete":null})
+        "noArticleTab":false,"existing":0,"skipped":0,"failed":0,"items":[],"partial":0,"missing_items":0,"first":null,"incomplete":null})
     );
     assert_eq!(
         report["to"].as_i64().unwrap() - report["from"].as_i64().unwrap(),

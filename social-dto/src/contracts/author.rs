@@ -57,6 +57,9 @@ impl From<AuthorReportItem> for AuthorReportItemDto {
 #[derive(Serialize)]
 #[cfg_attr(any(test, feature = "bindings"), derive(specta::Type))]
 pub struct AuthorReportDto {
+    // Only true for a confirmed profile without Articles, not an empty time window.
+    #[serde(rename = "noArticleTab")]
+    no_article_tab: bool,
     from: JsInteger,
     to: JsInteger,
     oldest: Option<JsInteger>,
@@ -77,6 +80,7 @@ impl TryFrom<AuthorReport> for AuthorReportDto {
 
     fn try_from(r: AuthorReport) -> Result<Self, Self::Error> {
         Ok(Self {
+            no_article_tab: r.no_article_tab,
             from: r.from.try_into()?,
             to: r.to.try_into()?,
             oldest: r.oldest.map(JsInteger::try_from).transpose()?,

@@ -386,6 +386,7 @@ export type AuthorProgressDto = {
 export type AuthorReportDto = AuthorReportDto_Serialize | AuthorReportDto_Deserialize;
 
 export type AuthorReportDto_Deserialize = {
+	noArticleTab: boolean,
 	from: JsInteger,
 	to: JsInteger,
 	oldest?: JsInteger | null,
@@ -402,6 +403,7 @@ export type AuthorReportDto_Deserialize = {
 };
 
 export type AuthorReportDto_Serialize = {
+	noArticleTab: boolean,
 	from: JsInteger,
 	to: JsInteger,
 	oldest: JsInteger | null,

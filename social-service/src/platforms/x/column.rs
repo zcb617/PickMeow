@@ -15,6 +15,8 @@ const BEFORE_WINDOW_RUN: usize = 5;
 
 #[derive(Deserialize)]
 struct Page {
+    #[serde(default)]
+    no_article_tab: bool,
     empty: bool,
     loading: bool,
 }
@@ -26,6 +28,7 @@ pub struct Candidate {
 
 #[derive(Default)]
 pub struct Scan {
+    pub no_article_tab: bool,
     pub candidates: Vec<Candidate>,
     pub oldest: Option<i64>,
     pub incomplete: Option<String>,
@@ -89,13 +92,18 @@ async fn read(
         if first_issue && timeline.scan.incomplete.is_some() {
             snapshot(tab, on_failure, "专栏返回异常数据时").await;
         }
+        if page.no_article_tab && !timeline.is_empty() {
+            return Err("专栏读取中途跳转到作者主页，未能确认全部文章，请稍后重试".into());
+        }
         if finish(&mut timeline, &page, tab.responses_pending(), idle) {
+            timeline.scan.no_article_tab =
+                page.no_article_tab && timeline.scan.incomplete.is_none();
             if timeline.scan.incomplete.as_deref() == Some(STALLED) {
                 snapshot(tab, on_failure, "专栏停止加载时的页面").await;
             }
             return Ok(timeline.scan);
         }
-        if !page.loading && step < 199 {
+        if !page.no_article_tab && !page.loading && step < 199 {
             tab.evaluate("window.scrollBy(0, Math.floor(innerHeight * 0.70))".into())
                 .await?;
         }
@@ -160,6 +168,7 @@ mod tests {
     fn empty_requires_confirmation_and_no_response_stalls() {
         let mut timeline = Pagination::new("alice", 0, 10);
         let mut page = Page {
+            no_article_tab: false,
             empty: true,
             loading: true,
         };

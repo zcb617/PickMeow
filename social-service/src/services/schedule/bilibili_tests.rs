@@ -140,7 +140,7 @@ fn bilibili_claims_latest_missed_slot_once_and_resumes_only_future_slots() -> Im
     let (settings, mut config) = browser::configuration(data)?;
     config.plan.bilibili = BilibiliPlan {
         enabled: true,
-        times: vec!["09:00".into(), "18:00".into()],
+        times: vec!["09:00".into(), "13:00".into()],
         use_gpu: false,
     };
     save_platforms_at(
@@ -150,14 +150,14 @@ fn bilibili_claims_latest_missed_slot_once_and_resumes_only_future_slots() -> Im
         changes(None, Some(CookieChange::Keep)),
         || clock(1, 8),
     )?;
-    let task = claim_bilibili(data, || clock(3, 20))?.unwrap();
+    let task = claim_bilibili(data, || clock(3, 14))?.unwrap();
     assert_eq!(
         browser::configuration(data)?.1.bilibili_through,
-        Some(clock(3, 18).naive_local())
+        Some(clock(3, 13).naive_local())
     );
-    assert!(claim_bilibili(data, || clock(3, 20))?.is_none()); // lease owns this run
+    assert!(claim_bilibili(data, || clock(3, 14))?.is_none()); // lease owns this run
     task.abandon(data)?;
-    assert!(claim_bilibili(data, || clock(3, 20))?.is_none());
+    assert!(claim_bilibili(data, || clock(3, 14))?.is_none());
     config.plan.bilibili.enabled = false;
     save_platforms_at(
         data,
@@ -176,7 +176,7 @@ fn bilibili_claims_latest_missed_slot_once_and_resumes_only_future_slots() -> Im
         || clock(9, 12),
     )?;
     assert!(claim_bilibili(data, || clock(9, 12))?.is_none());
-    let task = claim_bilibili(data, || clock(9, 18))?.unwrap();
+    let task = claim_bilibili(data, || clock(9, 13))?.unwrap();
     task.abandon(data)?;
     assert!(browser::configuration(data)?.1.youtube_through.is_none());
     Ok(())

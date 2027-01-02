@@ -1,6 +1,10 @@
 use super::*;
 use crate::{db, models::schedule::Plan, services::archive};
 
+fn daytime() -> chrono::DateTime<chrono::Utc> {
+    "2026-12-19T08:00:00Z".parse().unwrap()
+}
+
 #[test]
 fn mixed_queue_rotates_five_by_attempt_and_excludes_finished() -> ImportResult<()> {
     let dir = tempfile::tempdir()?;
@@ -33,21 +37,41 @@ fn mixed_queue_rotates_five_by_attempt_and_excludes_finished() -> ImportResult<(
     for id in ["11", "12", "15"] {
         replies::save(data, id, DAY, None, true, &[])?;
     }
-    replies::save(data, "10", DAY, Some(2), false, &[])?;
-    replies::save(data, "16", DAY, Some(0), false, &[])?;
+    let first = 100;
+    replies::save(data, "10", first, Some(2), false, &[])?;
+    replies::save(data, "16", first, Some(0), false, &[])?;
     let six_hours = 21_600_000;
     for elapsed in [3_600_000, six_hours - 1, six_hours] {
-        assert!(batch(data, &plan, DAY + elapsed)?.is_empty());
+        assert!(batch(data, &plan, first + elapsed)?.is_empty());
     }
-    let due = batch(data, &plan, DAY + six_hours + 1)?;
+    let due = batch(data, &plan, first + six_hours + 1)?;
     assert_eq!(
         due.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
         ["10", "16"]
     );
     account::set_collection_enabled(data, author, false)?;
-    assert!(batch(data, &plan, DAY + six_hours + 1)?.is_empty());
-    assert!(!finished(Some(1), 2 * DAY + 1));
-    assert!(finished(Some(1), 2 * DAY + 2));
+    assert!(batch(data, &plan, first + six_hours + 1)?.is_empty());
+    account::set_collection_enabled(data, author, true)?;
+    let hour = 3_600_000;
+    assert!(!finished(Some(1), 18 * hour));
+    assert!(finished(Some(1), 18 * hour + 1));
+
+    // 延迟到次日检查：恰好在第 12 小时成功的长文、以及第 15 小时成功的短文都无需补采。
+    replies::save(data, "10", 1 + 12 * hour, Some(2), false, &[])?;
+    replies::save(data, "16", 2 + 15 * hour, Some(0), false, &[])?;
+    replies::save(data, "11", 2 + 12 * hour - 1, None, false, &[])?;
+    replies::save(data, "12", 2, None, false, &[])?;
+    replies::failure(data, "12", 2 + 16 * hour, "超时")?;
+    assert_eq!(ids()?, ["11", "12"]);
+    assert_eq!(ids()?, ["11", "12"]);
+    for (id, last) in [("10", 1 + 12 * hour), ("16", 2 + 15 * hour)] {
+        let state: (bool, i64) = db.query_row(
+            "SELECT finished,last_attempt_ms FROM x_reply_scans WHERE root_id=?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(state, (true, last));
+    }
     Ok(())
 }
 
@@ -67,8 +91,10 @@ async fn idle_poll_finishes_overdue_threads_even_when_count_is_unchanged() -> Im
         if previous.is_some() {
             replies::save(data, "100", 2, previous, false, &[])?;
         }
+        let midnight = || daytime() + chrono::TimeDelta::hours(7);
+        tokio::time::timeout(Duration::from_secs(2), idle(data, None, midnight)).await??;
         let server = std::thread::spawn(move || archive::serve_replies(&listener, "100"));
-        tokio::time::timeout(Duration::from_secs(10), idle(data, None)).await??;
+        tokio::time::timeout(Duration::from_secs(10), idle(data, None, daytime)).await??;
         server.join().unwrap();
         let result = list(data, "100")?;
         assert_eq!(result.success, Some(true));
@@ -300,7 +326,7 @@ async fn idle_poll_switches_to_recent_and_stops_at_saved_latest_ms() -> ImportRe
     )?;
 
     let server = std::thread::spawn(move || serve_reply_sequence(&listener, false));
-    tokio::time::timeout(Duration::from_secs(15), idle(data, None)).await??;
+    tokio::time::timeout(Duration::from_secs(15), idle(data, None, daytime)).await??;
     server.join().unwrap();
 
     let listed = list(data, "200")?;
@@ -331,7 +357,7 @@ async fn idle_poll_keeps_saved_pages_when_later_page_fails() -> ImportResult<()>
     db.execute("INSERT INTO short_posts(post_id,payload) VALUES('200',json_object('author',json_object('handle','example'),'published_ms',1))", [])?;
 
     let server = std::thread::spawn(move || serve_reply_sequence(&listener, true));
-    tokio::time::timeout(Duration::from_secs(15), idle(data, None)).await??;
+    tokio::time::timeout(Duration::from_secs(15), idle(data, None, daytime)).await??;
     server.join().unwrap();
 
     let listed = list(data, "200")?;

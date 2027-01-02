@@ -9,6 +9,7 @@ pub struct Candidate {
     pub id: String,
     pub handle: String,
     pub published: Option<i64>,
+    pub last_success_ms: Option<i64>,
     pub previous: Option<u64>,
     pub latest_ms: Option<i64>,
 }
@@ -19,26 +20,34 @@ pub fn candidates(
     articles: bool,
     posts: bool,
     attempted_before: i64,
+    first_reply_threshold: u32,
     limit: u32,
 ) -> ImportResult<Vec<Candidate>> {
     let db = db::open(data)?;
-    let mut query = db.prepare("WITH roots(id,handle,published) AS (
-        SELECT article_id,ltrim(author_handle,'@'),published_ms FROM articles WHERE ?1
+    let mut query = db.prepare("WITH roots(id,handle,published,is_post) AS (
+        SELECT article_id,ltrim(author_handle,'@'),published_ms,0 FROM articles WHERE ?1
         UNION ALL
-        SELECT post_id,ltrim(json_extract(payload,'$.author.handle'),'@'),json_extract(payload,'$.published_ms') FROM short_posts WHERE ?2
+        SELECT post_id,ltrim(json_extract(payload,'$.author.handle'),'@'),json_extract(payload,'$.published_ms'),1 FROM short_posts WHERE ?2
     ) SELECT id,handle,published,r.platform_count,
-        (SELECT max(json_extract(payload,'$.published_ms')) FROM x_replies WHERE root_id=id)
+        (SELECT max(json_extract(payload,'$.published_ms')) FROM x_replies WHERE root_id=id),
+        CASE WHEN r.error IS NULL THEN r.last_attempt_ms END
         FROM roots
         LEFT JOIN x_reply_scans r ON r.root_id=id
         WHERE coalesce(r.finished,0)=0 AND handle COLLATE NOCASE IN (SELECT value FROM json_each(?3))
           AND (r.last_attempt_ms IS NULL OR r.last_attempt_ms < ?4)
-        GROUP BY id ORDER BY r.last_attempt_ms ASC,id ASC LIMIT ?5")?;
+          AND (NOT is_post OR r.root_id IS NOT NULL OR id NOT IN (
+              SELECT post_id FROM short_post_metrics
+              WHERE observed_ms >= ?4 AND coalesce(json_extract(metrics_json,'$.replies'),0) <= ?5
+                AND rowid IN (SELECT min(rowid) FROM short_post_metrics GROUP BY post_id)
+          ))
+        GROUP BY id ORDER BY r.last_attempt_ms ASC,id ASC LIMIT ?6")?;
     let rows = query.query_map(
         params![
             articles,
             posts,
             serde_json::to_string(handles)?,
             attempted_before,
+            first_reply_threshold,
             limit
         ],
         |r| {
@@ -48,10 +57,19 @@ pub fn candidates(
                 published: r.get(2)?,
                 previous: r.get::<_, Option<i64>>(3)?.and_then(|n| n.try_into().ok()),
                 latest_ms: r.get(4)?,
+                last_success_ms: r.get(5)?,
             })
         },
     )?;
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+pub fn finish_without_scan(data: &Path, ids: &[&str]) -> ImportResult<()> {
+    db::open(data)?.execute(
+        "UPDATE x_reply_scans SET finished=1 WHERE root_id IN (SELECT value FROM json_each(?1))",
+        [serde_json::to_string(ids)?],
+    )?;
+    Ok(())
 }
 
 fn upsert_posts(

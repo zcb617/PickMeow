@@ -682,6 +682,9 @@ fn author_delays_are_whole_milliseconds_in_range() {
         let delay = author_delay();
         assert!((2000..=5000).contains(&delay.as_millis()));
         assert_eq!(delay.subsec_nanos() % 1_000_000, 0);
+        let delay = post_author_delay();
+        assert!((5000..=10000).contains(&delay.as_millis()));
+        assert_eq!(delay.subsec_nanos() % 1_000_000, 0);
     }
 }
 

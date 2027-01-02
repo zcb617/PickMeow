@@ -11,6 +11,42 @@ use serde_json::json;
 use std::{cell::Cell, fs, sync::mpsc, time::Duration};
 use tauri::async_runtime::block_on;
 
+#[test]
+fn tokyo_rest_blocks_new_runs_and_skips_night_slots_without_moving_post_bounds() -> ImportResult<()>
+{
+    let midnight = at(19, 15, 0).and_utc();
+    let resume = midnight + TimeDelta::hours(6);
+    let before = midnight - TimeDelta::minutes(10);
+    assert!(!resting(midnight - TimeDelta::milliseconds(1)));
+    assert!(resting(midnight));
+    assert!(resting(resume - TimeDelta::milliseconds(1)));
+    assert!(!resting(resume));
+
+    let schedule = Schedule {
+        plan: Plan {
+            post: post_plan(15, PostIntervalUnit::Minutes),
+            ..Default::default()
+        },
+        post_through: Some(before),
+        ..Default::default()
+    };
+    assert!(post_due(&schedule, resume - TimeDelta::minutes(1))?.is_none());
+    assert!(post_due(&schedule, resume)?.is_none());
+    let next = resume + TimeDelta::minutes(5);
+    let window = post_due(&schedule, next)?.unwrap();
+    assert_eq!((window.from, window.to), (before, next));
+
+    let local_time = |t: DateTime<Utc>| t.with_timezone(&Local).format("%H:%M").to_string();
+    let mut times = [local_time(midnight), local_time(next)];
+    let through = Some(before.with_timezone(&Local).naive_local());
+    for now in [midnight, resume, next] {
+        let now = now.with_timezone(&Local);
+        let slot = latest_daily_slot(through, now, true, &mut times)?;
+        assert_eq!(slot, (now.to_utc() == next).then_some(now.naive_local()));
+    }
+    Ok(())
+}
+
 fn at(day: u32, hour: u32, minute: u32) -> NaiveDateTime {
     chrono::NaiveDate::from_ymd_opt(2026, 12, day)
         .unwrap()
@@ -271,7 +307,7 @@ fn three_missed_times_coalesce_and_busy_or_repeated_ticks_do_not_lose_work() -> 
     let calls = Cell::new(0);
     let run = |slot| {
         let expected = if calls.get() == 0 {
-            at(19, 20, 0)
+            at(19, 13, 0)
         } else {
             at(20, 8, 0)
         };
@@ -285,24 +321,24 @@ fn three_missed_times_coalesce_and_busy_or_repeated_ticks_do_not_lose_work() -> 
         calls.set(calls.get() + 1);
         Ok(())
     };
-    let times = plan(&["08:00", "20:00"]);
+    let times = plan(&["08:00", "13:00"]);
     set_plan(data, times.clone(), at(18, 9, 0))?;
-    tick_articles_at(data, at(18, 19, 59), run)?;
-    // A no-op save must not discard the outstanding 20:00, 08:00, 20:00 slots.
-    set_plan(data, plan(&["20:00", "08:00"]), at(19, 21, 0))?;
-    archive::with_job(|| tick_articles_at(data, at(19, 21, 0), run))?;
+    tick_articles_at(data, at(18, 12, 59), run)?;
+    // A no-op save must not discard the outstanding 13:00, 08:00, 13:00 slots.
+    set_plan(data, plan(&["13:00", "08:00"]), at(19, 14, 0))?;
+    archive::with_job(|| tick_articles_at(data, at(19, 14, 0), run))?;
     assert_eq!(calls.get(), 0);
-    tick_articles_at(data, at(20, 0, 1), run)?;
+    tick_articles_at(data, at(20, 6, 1), run)?;
     assert_eq!(calls.get(), 1);
-    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 20, 0)));
-    tick_articles_at(data, at(20, 0, 1), run)?;
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(19, 13, 0)));
+    tick_articles_at(data, at(20, 6, 1), run)?;
     tick_articles_at(data, at(19, 8, 1), run)?;
     tick_articles_at(data, at(20, 7, 59), run)?;
     assert_eq!(calls.get(), 1);
     tick_articles_at(data, at(20, 8, 0), run)?;
     assert_eq!(calls.get(), 2);
-    assert!(tick_articles_at(data, at(20, 20, 0), |_| Err("启动失败".into())).is_err());
-    tick_articles_at(data, at(20, 20, 1), run)?;
+    assert!(tick_articles_at(data, at(20, 13, 0), |_| Err("启动失败".into())).is_err());
+    tick_articles_at(data, at(20, 13, 1), run)?;
     assert_eq!(calls.get(), 2);
     Ok(())
 }
@@ -338,7 +374,7 @@ fn changing_other_scope_keeps_the_unclaimed_slot_with_unsorted_legacy_times() ->
 }
 
 #[test]
-fn enabling_and_editing_are_not_retroactive_and_midnight_is_inclusive() -> ImportResult<()> {
+fn enabling_and_editing_are_not_retroactive_and_the_next_slot_is_inclusive() -> ImportResult<()> {
     let _serial = archive::JOB_TEST.lock().unwrap();
     let dir = tempfile::tempdir()?;
     let data = dir.path();
@@ -353,10 +389,10 @@ fn enabling_and_editing_are_not_retroactive_and_midnight_is_inclusive() -> Impor
     tick_articles_at(data, at(22, 12, 0), |_| panic!("disabled"))?;
     set_plan(data, times, at(22, 12, 0))?;
     tick_articles_at(data, at(22, 12, 0), |_| panic!("re-enabled"))?;
-    set_plan(data, plan(&["00:00", "13:00"]), at(22, 14, 0))?;
+    set_plan(data, plan(&["06:00", "13:00"]), at(22, 14, 0))?;
     tick_articles_at(data, at(22, 14, 0), |_| panic!("edited"))?;
-    tick_articles_at(data, at(23, 0, 0), |_| Ok(()))?;
-    assert_eq!(browser::configuration(data)?.1.through, Some(at(23, 0, 0)));
+    tick_articles_at(data, at(23, 6, 0), |_| Ok(()))?;
+    assert_eq!(browser::configuration(data)?.1.through, Some(at(23, 6, 0)));
     Ok(())
 }
 
@@ -393,24 +429,24 @@ fn post_intervals_coalesce_from_persisted_boundaries_without_drift() -> ImportRe
 #[test]
 fn shortening_post_interval_keeps_the_first_window_and_runs_once_when_due() -> ImportResult<()> {
     let _serial = archive::JOB_TEST.lock().unwrap();
-    let due = at(19, 19, 0);
-    for saved in [at(19, 18, 30), due, at(19, 19, 1), at(19, 19, 30)] {
+    let due = at(19, 11, 0);
+    for saved in [at(19, 10, 30), due, at(19, 11, 1), at(19, 11, 30)] {
         let dir = tempfile::tempdir()?;
         let data = dir.path();
         let mut draft = Plan {
             post: post_plan(6, PostIntervalUnit::Hours),
             ..Default::default()
         };
-        set_plan(data, draft.clone(), at(19, 16, 0))?;
+        set_plan(data, draft.clone(), at(19, 8, 0))?;
         draft.post.interval = 3;
         set_plan(data, draft, saved)?;
         if saved < due {
-            assert!(slots(data, at(19, 18, 59))?.is_empty());
+            assert!(slots(data, at(19, 10, 59))?.is_empty());
         }
         let tick = saved.max(due);
         assert_eq!(slots(data, tick)?, [slot(Post, due)]);
         assert!(slots(data, tick)?.is_empty());
-        assert_eq!(slots(data, at(19, 22, 0))?, [slot(Post, at(19, 22, 0))]);
+        assert_eq!(slots(data, at(19, 14, 0))?, [slot(Post, at(19, 14, 0))]);
     }
     Ok(())
 }
@@ -697,7 +733,7 @@ async fn scheduled_xbrowser_passes_the_local_chrome_port_file() -> ImportResult<
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     account::follow(data, "https://x.com/Target", "", "")?;
-    let now = Local::now();
+    let now = local(at(19, 10, 0));
     let mut post = fixture::post("101", "Target", 20);
     post["legacy"]["created_at"] = json!((now - TimeDelta::seconds(30))
         .format("%a %b %d %H:%M:%S %z %Y")
@@ -714,7 +750,10 @@ async fn scheduled_xbrowser_passes_the_local_chrome_port_file() -> ImportResult<
     };
     plan.post.collector = PostCollector::XBrowser;
     save_at(data, settings, plan, || now - TimeDelta::minutes(2))?;
-    tick_posts(data, Some(&port_file), &archive::Batch::default()).await?;
+    posts_at(data, Some(&port_file), &archive::Batch::default(), || {
+        now.to_utc()
+    })
+    .await?;
     let task = &short_post_service().history(data, true)?[0];
     assert_eq!((task.status, task.added), (TaskStatus::Success, 1));
     assert!(browser.join().unwrap().closed);
@@ -731,7 +770,7 @@ fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> Imp
     let data = dir.path();
     account::follow(data, "https://x.com/one", "", "")?;
     let listener = archive::mock_browser(data)?;
-    set_plan(data, plan(&["17:00", "17:15", "17:30"]), at(19, 16, 0))?;
+    set_plan(data, plan(&["11:00", "11:15", "11:30"]), at(19, 10, 0))?;
     let settings = browser::load(data)?;
     let other = Mutex::new(block_on(browser::acquire(
         &settings,
@@ -765,23 +804,23 @@ fn waiting_scheduled_articles_use_only_the_latest_trigger_as_the_cutoff() -> Imp
     });
     articles_at(
         data,
-        || local(at(19, 17, 0)),
+        || local(at(19, 11, 0)),
         |mut run| {
-            assert_eq!(run.slot, local(at(19, 17, 0)).timestamp_millis());
+            assert_eq!(run.slot, local(at(19, 11, 0)).timestamp_millis());
             run.latest_slot =
-                |data| Ok(claim_articles(data, || local(at(19, 17, 40)))?.map(|next| next.slot));
+                |data| Ok(claim_articles(data, || local(at(19, 11, 40)))?.map(|next| next.slot));
             block_on(article_service().scheduled(&batch, data, None, run))
         },
     )?;
     server.join().unwrap();
     let records = article_service().history_list(data)?.records;
-    let cutoff = local(at(19, 17, 30)).timestamp_millis();
+    let cutoff = local(at(19, 11, 30)).timestamp_millis();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].round.started, cutoff);
     let attempts = article_service().details(data, records[0].id)?;
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0].report.as_ref().unwrap().to, cutoff);
-    tick_articles_at(data, at(19, 17, 40), |_| {
+    tick_articles_at(data, at(19, 11, 40), |_| {
         panic!("older triggers must not replay")
     })?;
     Ok(())
@@ -802,9 +841,9 @@ async fn waiting_scheduled_browser_posts_claim_one_latest_window_and_keep_its_lo
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     account::follow(data, "https://x.com/Target", "", "")?;
-    let start = local(at(19, 16, 45)).to_utc();
-    let due = local(at(19, 17, 0)).to_utc();
-    let latest = local(at(19, 17, 30)).to_utc();
+    let start = local(at(19, 10, 45)).to_utc();
+    let due = local(at(19, 11, 0)).to_utc();
+    let latest = local(at(19, 11, 30)).to_utc();
     let mut post = fixture::post("101", "Target", 20);
     post["legacy"]["created_at"] = json!((latest - TimeDelta::minutes(1))
         .format("%a %b %d %H:%M:%S %z %Y")
@@ -1138,13 +1177,13 @@ fn youtube_busy_does_not_claim_and_empty_roster_only_consumes_latest_slot() -> I
     let mut draft = plan(&["08:00"]);
     draft.youtube = YoutubePlan {
         enabled: true,
-        times: vec!["08:00".into(), "20:00".into()],
+        times: vec!["08:00".into(), "13:00".into()],
         po_token: false,
         use_gpu: false,
     };
     set_plan(data, draft, at(19, 7, 0))?;
     let lease = youtube::try_lease(data)?.unwrap();
-    let clock = || local(at(22, 21, 0));
+    let clock = || local(at(22, 14, 0));
     assert!(claim_youtube(data, clock)?.is_none());
     assert_eq!(
         browser::configuration(data)?.1.youtube_through,
@@ -1154,7 +1193,7 @@ fn youtube_busy_does_not_claim_and_empty_roster_only_consumes_latest_slot() -> I
 
     assert!(claim_youtube(data, clock)?.is_none());
     let (_, saved) = browser::configuration(data)?;
-    assert_eq!(saved.youtube_through, Some(at(22, 20, 0)));
+    assert_eq!(saved.youtube_through, Some(at(22, 13, 0)));
     assert_eq!(saved.through, Some(at(19, 7, 0)));
     assert!(youtube::history(data)?.is_empty());
     assert!(claim_youtube(data, clock)?.is_none());
@@ -1174,7 +1213,7 @@ fn youtube_restart_marks_claimed_slot_interrupted_without_reclaiming_it() -> Imp
     draft.enabled = false;
     draft.youtube = YoutubePlan {
         enabled: true,
-        times: vec!["08:00".into(), "20:00".into()],
+        times: vec!["08:00".into(), "13:00".into()],
         po_token: false,
         use_gpu: false,
     };
@@ -1193,7 +1232,7 @@ fn youtube_restart_marks_claimed_slot_interrupted_without_reclaiming_it() -> Imp
         browser::configuration(data)?.1.youtube_through,
         Some(future.and_hms_opt(8, 0, 0).unwrap())
     );
-    let next = claim_youtube(data, || local(at(20)))?.unwrap();
+    let next = claim_youtube(data, || local(at(13)))?.unwrap();
     let history = youtube::history(data)?;
     assert_eq!(history.len(), 2);
     assert_ne!(history[0].id, interrupted.id);

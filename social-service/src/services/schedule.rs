@@ -8,7 +8,7 @@ use crate::models::{
     ImportResult,
 };
 use crate::services::short_post::{short_post_service, ShortPostService};
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Timelike, Utc};
 use std::{num::NonZeroU32, path::Path};
 
 fn parse_time(value: &str) -> ImportResult<NaiveTime> {
@@ -217,10 +217,15 @@ fn save_platforms_at(
     })
 }
 
+/// 东京时间 00:00～06:00 对应 UTC 前一天 15:00～21:00，仅限制新自动任务。
+pub(super) fn resting(at: DateTime<Utc>) -> bool {
+    (15..21).contains(&at.hour())
+}
+
 // Only the latest local slot matters: each author has its own durable lower bound.
 fn articles_due(
     schedule: &mut Schedule,
-    now: NaiveDateTime,
+    now: DateTime<Local>,
 ) -> ImportResult<Option<NaiveDateTime>> {
     if !active(&schedule.plan, CollectionKind::Articles) {
         return Ok(None);
@@ -233,7 +238,10 @@ fn articles_due(
     )
 }
 
-fn youtube_due(schedule: &mut Schedule, now: NaiveDateTime) -> ImportResult<Option<NaiveDateTime>> {
+fn youtube_due(
+    schedule: &mut Schedule,
+    now: DateTime<Local>,
+) -> ImportResult<Option<NaiveDateTime>> {
     if !schedule.plan.youtube.enabled {
         return Ok(None);
     }
@@ -247,7 +255,7 @@ fn youtube_due(schedule: &mut Schedule, now: NaiveDateTime) -> ImportResult<Opti
 
 fn bilibili_due(
     schedule: &mut Schedule,
-    now: NaiveDateTime,
+    now: DateTime<Local>,
 ) -> ImportResult<Option<NaiveDateTime>> {
     if !schedule.plan.bilibili.enabled {
         return Ok(None);
@@ -262,13 +270,18 @@ fn bilibili_due(
 
 fn latest_daily_slot(
     through: Option<NaiveDateTime>,
-    now: NaiveDateTime,
+    now: DateTime<Local>,
     enabled: bool,
     times: &mut [String],
 ) -> ImportResult<Option<NaiveDateTime>> {
     let through = through.ok_or("定时采集缺少起始时间，请关闭后重新启用")?;
+    let times = validate_times(enabled, times)?;
+    if resting(now.to_utc()) {
+        return Ok(None);
+    }
+    let now = now.naive_local();
     let mut latest = None;
-    for time in validate_times(enabled, times)? {
+    for time in times {
         let day = if time <= now.time() {
             now.date()
         } else {
@@ -276,7 +289,15 @@ fn latest_daily_slot(
         };
         latest = latest.max(Some(day.and_time(time)));
     }
-    Ok(latest.filter(|at| *at > through))
+    let Some(slot) = latest.filter(|at| *at > through) else {
+        return Ok(None);
+    };
+    // 恢复时不能把凌晨的计划当作错过的任务补跑。
+    let at = slot
+        .and_local_timezone(Local)
+        .earliest()
+        .ok_or("本地计划时间无效")?;
+    Ok((!resting(at.to_utc())).then_some(slot))
 }
 
 struct PostWindow {
@@ -285,7 +306,7 @@ struct PostWindow {
 }
 
 fn post_due(schedule: &Schedule, now: DateTime<Utc>) -> ImportResult<Option<PostWindow>> {
-    if !active(&schedule.plan, CollectionKind::Post) {
+    if resting(now) || !active(&schedule.plan, CollectionKind::Post) {
         return Ok(None);
     }
     let through = schedule
@@ -294,10 +315,11 @@ fn post_due(schedule: &Schedule, now: DateTime<Utc>) -> ImportResult<Option<Post
     let seconds = post_interval_seconds(&schedule.plan.post)?;
     let intervals = now.signed_duration_since(through).num_seconds() / seconds;
     // Advance from the previous boundary, not the time the worker woke up.
-    Ok((intervals > 0).then(|| PostWindow {
-        from: through,
-        to: through + TimeDelta::seconds(intervals * seconds),
-    }))
+    if intervals <= 0 {
+        return Ok(None);
+    }
+    let to = through + TimeDelta::seconds(intervals * seconds);
+    Ok((!resting(to)).then_some(PostWindow { from: through, to }))
 }
 
 /// Claim only a due article slot, saving it before releasing the configuration lock.
@@ -314,7 +336,7 @@ fn articles_at(
     run: impl FnOnce(ScheduledRun) -> ImportResult<()>,
 ) -> ImportResult<()> {
     let (_, mut schedule) = browser::configuration(data)?;
-    if articles_due(&mut schedule, clock().naive_local())?.is_none() {
+    if articles_due(&mut schedule, clock())?.is_none() {
         return Ok(());
     }
     archive::try_job(|| {
@@ -332,7 +354,7 @@ fn claim_articles(
 ) -> ImportResult<Option<ScheduledRun>> {
     let mut claimed = None;
     browser::update_schedule(data, |settings, current| {
-        let Some(slot) = articles_due(current, clock().naive_local())? else {
+        let Some(slot) = articles_due(current, clock())? else {
             return Ok(false);
         };
         current.through = Some(slot);
@@ -410,7 +432,7 @@ fn claim_youtube(
     data: &Path,
     clock: impl Fn() -> DateTime<Local>,
 ) -> ImportResult<Option<youtube::Prepared>> {
-    if youtube_due(&mut browser::configuration(data)?.1, clock().naive_local())?.is_none() {
+    if youtube_due(&mut browser::configuration(data)?.1, clock())?.is_none() {
         return Ok(None);
     }
     let Some(lease) = youtube::try_lease(data)? else {
@@ -419,7 +441,7 @@ fn claim_youtube(
     let mut claimed = None;
     let saved = browser::update_schedule(data, |_, current| {
         let now = clock();
-        let Some(slot) = youtube_due(current, now.naive_local())? else {
+        let Some(slot) = youtube_due(current, now)? else {
             return Ok(false);
         };
         let slot_ms = slot
@@ -459,7 +481,7 @@ fn claim_bilibili(
     data: &Path,
     clock: impl Fn() -> DateTime<Local>,
 ) -> ImportResult<Option<bilibili::Prepared>> {
-    if bilibili_due(&mut browser::configuration(data)?.1, clock().naive_local())?.is_none() {
+    if bilibili_due(&mut browser::configuration(data)?.1, clock())?.is_none() {
         return Ok(None);
     }
     let Some(lease) = bilibili::try_lease(data)? else {
@@ -468,7 +490,7 @@ fn claim_bilibili(
     let mut claimed = None;
     let saved = browser::update_schedule(data, |_, current| {
         let now = clock();
-        let Some(slot) = bilibili_due(current, now.naive_local())? else {
+        let Some(slot) = bilibili_due(current, now)? else {
             return Ok(false);
         };
         let slot_ms = slot

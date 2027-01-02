@@ -79,7 +79,15 @@ async fn scheduled_posts_do_not_open_threads_or_hold_the_queue() -> ImportResult
             root.published_ms = now_ms() - 3 * DAY;
             root.replying_to = None;
             root.media.clear();
-            collected(vec![root])
+            let mut roots = vec![root];
+            for (id, count) in [("101", 0), ("102", 5), ("103", 6)] {
+                let mut item = roots[0].clone();
+                item.id = id.into();
+                item.url = format!("https://x.com/Original/status/{id}");
+                item.metrics.replies = Some(count);
+                roots.push(item);
+            }
+            collected(roots)
         } else {
             collected(vec![])
         }
@@ -93,18 +101,31 @@ async fn scheduled_posts_do_not_open_threads_or_hold_the_queue() -> ImportResult
             .success
             .is_none());
     }
-    assert_eq!(
+    let observed: i64 = db::open(data)?.query_row(
+        "SELECT observed_ms FROM short_post_metrics WHERE post_id='102'",
+        [],
+        |row| row.get(0),
+    )?;
+    let candidates = |cutoff| {
         crate::repositories::replies::candidates(
             data,
             &["Original".into()],
             false,
             true,
-            now_ms(),
-            5
-        )?
-        .len(),
-        1
-    );
+            cutoff,
+            5,
+            5,
+        )
+    };
+    // 未知、0、5 都延后；首次检查间隔刚好 6 小时时仍不入队。
+    for cutoff in [observed - DAY / 4, observed] {
+        let queue = candidates(cutoff)?;
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].id, "103");
+    }
+    let queue = candidates(observed + 1)?;
+    assert_eq!(queue.len(), 4);
+    assert!(queue.iter().all(|item| item.previous.is_none()));
     Ok(())
 }
 
