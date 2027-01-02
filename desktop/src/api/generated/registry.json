@@ -15,6 +15,9 @@
   "typed": [
     "about_info",
     "update_status",
+    "ytd_status",
+    "check_ytd_update",
+    "update_ytd",
     "configure_updates",
     "run_update",
     "open_project_home",

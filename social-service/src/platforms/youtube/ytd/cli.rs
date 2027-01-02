@@ -60,6 +60,7 @@ impl Cli {
         .invoke_with_audio_marker(operation, audio_finished)
         .await
         .map_err(|error| match error {
+            ytd::Error::Updating | ytd::Error::Busy(_) => YoutubeError::Updating,
             ytd::Error::Cancelled => Cancelled,
             ytd::Error::InvalidResponse => InvalidResponse,
             ytd::Error::TemporaryFiles => TemporaryFiles,

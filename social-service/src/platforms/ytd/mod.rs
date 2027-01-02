@@ -14,13 +14,23 @@ use tokio::{
 use Error::{Cancelled, InvalidResponse, TemporaryFiles};
 
 #[cfg(test)]
+#[cfg(unix)]
+mod maintenance_tests;
+#[cfg(test)]
 mod tests;
 
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 pub const POLL: Duration = Duration::from_millis(20);
 
+#[derive(Default)]
+struct InvocationState {
+    active: usize,
+    readers: usize,
+    updating: bool,
+}
+
 pub struct Invocations {
-    active: Mutex<usize>,
+    active: Mutex<InvocationState>,
     finished: Condvar,
     exiting: watch::Sender<bool>,
 }
@@ -28,7 +38,7 @@ pub struct Invocations {
 impl Default for Invocations {
     fn default() -> Self {
         Self {
-            active: Mutex::new(0),
+            active: Mutex::default(),
             finished: Condvar::new(),
             exiting: watch::channel(false).0,
         }
@@ -39,8 +49,33 @@ impl Invocations {
     fn begin(&self) -> Result<ActiveInvocation<'_>, Error> {
         let mut active = self.active.lock().unwrap();
         self.check_exit()?;
-        *active += 1;
-        Ok(ActiveInvocation(self))
+        if active.updating {
+            return Err(Error::Updating);
+        }
+        active.active += 1;
+        Ok(ActiveInvocation(self, InvocationKind::Business))
+    }
+
+    fn begin_update(&self) -> Result<ActiveInvocation<'_>, Error> {
+        let mut state = self.active.lock().unwrap();
+        self.check_exit()?;
+        if state.updating {
+            return Err(Error::Busy("已有 ytd 更新正在进行"));
+        }
+        if state.active > 0 {
+            return Err(Error::Busy(
+                "当前有视频采集或转写任务正在运行，请等待完成后再更新 ytd",
+            ));
+        }
+        state.updating = true;
+        Ok(ActiveInvocation(self, InvocationKind::Update))
+    }
+
+    fn begin_read(&self) -> Result<ActiveInvocation<'_>, Error> {
+        let mut state = self.active.lock().unwrap();
+        self.check_exit()?;
+        state.readers += 1;
+        Ok(ActiveInvocation(self, InvocationKind::Read))
     }
 
     fn check_exit(&self) -> Result<(), Error> {
@@ -55,21 +90,31 @@ impl Invocations {
         self.exiting.send_replace(true);
         let (active, _) = self
             .finished
-            .wait_timeout_while(active, wait, |count| *count > 0)
+            .wait_timeout_while(active, wait, |state| {
+                state.active > 0 || state.readers > 0 || state.updating
+            })
             .unwrap();
-        *active == 0
+        active.active == 0 && active.readers == 0 && !active.updating
     }
 }
 
-struct ActiveInvocation<'a>(&'a Invocations);
+enum InvocationKind {
+    Business,
+    Read,
+    Update,
+}
+
+struct ActiveInvocation<'a>(&'a Invocations, InvocationKind);
 
 impl Drop for ActiveInvocation<'_> {
     fn drop(&mut self) {
         let mut active = self.0.active.lock().unwrap();
-        *active -= 1;
-        if *active == 0 {
-            self.0.finished.notify_all();
+        match self.1 {
+            InvocationKind::Business => active.active -= 1,
+            InvocationKind::Read => active.readers -= 1,
+            InvocationKind::Update => active.updating = false,
         }
+        self.0.finished.notify_all();
     }
 }
 
@@ -93,6 +138,8 @@ pub struct YtdPolicy {
 
 #[derive(Clone, Debug)]
 pub enum Error {
+    Updating,
+    Busy(&'static str),
     Cancelled,
     InvalidResponse,
     TemporaryFiles,
@@ -216,6 +263,26 @@ pub struct CliError {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct YtdVersionInfo {
+    pub version: String,
+    pub revision: u32,
+    pub api_version: u32,
+    pub distribution: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct YtdUpdateOutput {
+    pub distribution: Option<String>,
+    pub current: Option<String>,
+    pub current_revision: Option<u32>,
+    pub latest: Option<String>,
+    pub latest_revision: Option<u32>,
+    pub available: Option<bool>,
+    pub updated: Option<bool>,
+    pub message: Option<String>,
+}
+
 pub enum Operation<'a> {
     List { url: &'a str, limit: usize },
     Channel(&'a str),
@@ -261,6 +328,68 @@ fn finalized_audio(root: &Path) -> bool {
 }
 
 impl Cli {
+    pub async fn version(&self) -> Result<YtdVersionInfo, Error> {
+        let _read = self.invocations.begin_read()?;
+        self.maintenance(&["version"]).await
+    }
+
+    pub async fn check_update(&self) -> Result<YtdUpdateOutput, Error> {
+        let _read = self.invocations.begin_read()?;
+        self.maintenance(&["update", "--check"]).await
+    }
+
+    pub async fn run_update(&self) -> Result<YtdUpdateOutput, Error> {
+        let _update = self.invocations.begin_update()?;
+        self.maintenance(&["update", "--yes"]).await
+    }
+
+    // Maintenance inherits the desktop session environment unchanged. In particular,
+    // neither collection cookies, PO token policy nor the transcript permit apply.
+    async fn maintenance<T: DeserializeOwned>(&self, args: &[&str]) -> Result<T, Error> {
+        self.invocations.check_exit()?;
+        let dir = InvocationDir::create(&self.temp_root)?;
+        let mut output = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(dir.path().join("stdout.json"))
+            .map_err(|_| TemporaryFiles)?;
+        let mut command = Command::new(&self.executable);
+        command
+            .args(args)
+            .arg("--json")
+            .stdin(Stdio::null())
+            .stdout(output.try_clone().map_err(|_| TemporaryFiles)?)
+            .stderr(Stdio::null());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        self.invocations.check_exit()?;
+        let mut child = Invocation(command.spawn().map_err(|err| match err.kind() {
+            io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => {
+                Error::DependencyUnavailable
+            }
+            _ => Error::RequestFailed,
+        })?);
+        let status = loop {
+            self.invocations.check_exit()?;
+            if let Some(status) = child.try_wait().map_err(|_| Error::RequestFailed)? {
+                break status;
+            }
+            sleep(POLL).await;
+        };
+        output.rewind().map_err(|_| InvalidResponse)?;
+        let result: Envelope<T> =
+            serde_json::from_reader(BufReader::new(output)).map_err(|_| InvalidResponse)?;
+        match (status.success(), result.ok, result.data, result.error) {
+            (true, true, Some(data), None) => Ok(data),
+            (false, false, None, Some(error)) => Err(Error::Remote(error, false)),
+            _ => Err(InvalidResponse),
+        }
+    }
+
     pub async fn invoke<T: DeserializeOwned>(&self, operation: Operation<'_>) -> Result<T, Error> {
         self.invoke_with_audio_marker(operation, &mut None).await
     }

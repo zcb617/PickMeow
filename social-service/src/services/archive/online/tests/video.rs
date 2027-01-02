@@ -2,7 +2,7 @@ use super::{article_service, ArticleService};
 use super::{column_page, follow_author, mock_browser, serve_tab, Batch, ImportResult, ID, URL};
 use crate::{
     models::sync_settings::SyncSettings,
-    platforms::x::article::TEST_MEDIA_ELAPSED,
+    platforms::x::article::{set_test_article_video_executable, TEST_MEDIA_ELAPSED},
     services::{archive, sync_settings},
 };
 use serde_json::{json, Value};
@@ -40,118 +40,96 @@ fn page(published: &str) -> Value {
     })
 }
 
-fn configure_project(directory: &Path) -> ImportResult<()> {
-    fs::create_dir_all(directory.join("scripts"))?;
+fn configure_ytd(directory: &Path) -> ImportResult<std::path::PathBuf> {
+    let executable = directory.join("ytd");
     fs::write(
-        directory.join("scripts/download_video.py"),
-        "raise AssertionError('not the X entry point')",
-    )?;
-    fs::write(
-        directory.join("scripts/x_workspace_download.py"),
-        r#"
-import os
-from http.client import HTTPMessage
+        &executable,
+        r#"#!/usr/bin/env python3
+import json, os, sys, time
 from pathlib import Path
-import time
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-class MediaError(Exception):
-    pass
+data = Path(os.environ['SOCIAL_TEST_VIDEO_DATA']) / 'project'
+if (data / 'unavailable').exists():
+    with (data / 'checks').open('a') as stream:
+        stream.write('attempt\n')
+    os.execv('/bin/sh', ['sh', '-c', 'exit 127'])
 
+assert sys.argv[1] == 'download-x', sys.argv
+url = urlsplit(sys.argv[2])
+out_dir = Path(sys.argv[sys.argv.index('-o') + 1])
+limit = int(sys.argv[sys.argv.index('--max-bytes') + 1])
+assert '--json' in sys.argv
+assert url.hostname == 'video.twimg.com'
+name = Path(url.path).name
+assert name in ('first.mp4', 'second.webm', 'third.mp4')
+configured = data / 'video-max-mib'
+expected = int(configured.read_text()) if configured.exists() else 32
+assert limit == expected * 1024 * 1024, (limit, expected)
+assert out_dir.name == '.x-video-download'
 
-def main():
-    raise AssertionError('the desktop must not call the legacy size-capped entry point')
+if (data / 'exit-download').exists():
+    (out_dir / 'media.mp4.part').write_bytes(b'incomplete')
+    os.execv(str(data / 'stall'), [str(data / 'stall')])
 
+log = data / 'calls'
+previous = log.read_text().splitlines() if log.exists() else []
+with log.open('a') as stream:
+    stream.write(name + '\n')
 
-def check_headers(response, limit):
-    if int(response.headers['Content-Length']) > limit:
-        raise MediaError('size')
+def fail(message):
+    print(json.dumps({'ok': False, 'error': {'code': 'EXECUTION_FAILED', 'message': message}}))
+    sys.exit(1)
 
-
-def download(url, limit):
-    url = urlsplit(url)
-    assert url.hostname == 'video.twimg.com'
-    name = Path(url.path).name
-    assert name in ('first.mp4', 'second.webm', 'third.mp4')
-    log = Path(os.environ['TEST_VIDEO_DATA']) / 'project' / 'calls'
-    configured = log.with_name('video-max-mib')
-    expected = int(configured.read_text()) if configured.exists() else 32
-    assert limit == expected * 1024 * 1024
-    assert Path.cwd().name == '.x-video-download'
-    previous = log.read_text().splitlines() if log.exists() else []
-    with log.open('a') as stream:
-        stream.write(name + '\n')
-    if log.with_name('limit').exists():
-        raise MediaError('blocked')
-    if name == 'second.webm' and log.with_name('slow').exists():
-        assert (Path.cwd().parent / '视频/001.mp4').is_file()
-        time.sleep(10)
-    if name == 'first.mp4' and log.with_name('known-size').exists():
-        headers = HTTPMessage()
-        headers['Content-Length'] = '122263962'
-        check_headers(SimpleNamespace(headers=headers), limit)
-    if name == 'second.webm' and log.with_name('unknown-size').exists():
-        raise MediaError('size')
-    if name == 'second.webm' and name not in previous:
-        raise MediaError('http')
-    if name == 'first.mp4' and log.with_name('request-timeout').exists():
-        Path('media.mp4.part').write_bytes(b'incomplete')
-        raise MediaError('timeout')
-    if name == 'first.mp4':
-        assert url.query == 'token=synthetic-private'
-        content = b'\0\0\0\x18ftypisom' + b'first'
-    elif name == 'third.mp4':
-        assert url.query == 'tag=3'
-        content = b'\0\0\0\x18ftypisom' + b'third'
-    else:
-        content = b'\x1a\x45\xdf\xa3\x42\x82\x84webm' + b'0' * 256
-    path = Path.cwd() / 'name-from-after-move'
-    path.write_bytes(content)
-    if log.with_name('bulk').exists():
-        with path.open('r+b') as stream:
-            stream.truncate(limit)
-    return {'video_path': str(path)}
+if (data / 'limit').exists():
+    fail('X 视频服务器拒绝或限制下载')
+if name == 'second.webm' and (data / 'slow').exists():
+    assert (out_dir.parent / '视频/001.mp4').is_file()
+    time.sleep(10)
+if name == 'first.mp4' and (data / 'known-size').exists():
+    path = out_dir / 'oversized.mp4'
+    with path.open('wb') as stream:
+        stream.write(b'\0\0\0\x18ftypisom')
+        stream.truncate(122263962)
+    print(json.dumps({'ok': True, 'data': {'video_path': str(path), 'file_size': 122263962}}))
+    sys.exit(0)
+if name == 'second.webm' and (data / 'unknown-size').exists():
+    fail('X 视频超过本次下载的大小上限')
+if name == 'second.webm' and name not in previous:
+    fail('无法下载 X 视频，请检查直链是否有效')
+if name == 'first.mp4' and (data / 'request-timeout').exists():
+    (out_dir / 'media.mp4.part').write_bytes(b'incomplete')
+    fail('连接或读取 X 视频时超时')
+if name == 'first.mp4':
+    assert url.query == 'token=synthetic-private'
+    content = b'\0\0\0\x18ftypisom' + b'first'
+elif name == 'third.mp4':
+    assert url.query == 'tag=3'
+    content = b'\0\0\0\x18ftypisom' + b'third'
+else:
+    content = b'\x1a\x45\xdf\xa3\x42\x82\x84webm' + b'0' * 256
+path = out_dir / 'name-from-after-move'
+path.write_bytes(content)
+if (data / 'bulk').exists():
+    with path.open('r+b') as stream:
+        stream.truncate(limit)
+print(json.dumps({'ok': True, 'data': {'video_path': str(path), 'file_size': path.stat().st_size}}))
 "#,
     )?;
-    archive::set_article_video_project(directory.to_path_buf())?;
-    Ok(())
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    Ok(executable)
 }
 
 fn project(data: &Path) -> ImportResult<()> {
     static PROJECT: OnceLock<tempfile::TempDir> = OnceLock::new();
-    PROJECT.get_or_init(|| {
+    let dir = PROJECT.get_or_init(|| {
         let project = tempfile::tempdir().unwrap();
-        configure_project(project.path()).unwrap();
+        let exe = configure_ytd(project.path()).unwrap();
+        set_test_article_video_executable(Some(exe));
         project
     });
+    let _ = dir;
     fs::create_dir(data.join("project"))?;
-    let bin = data.join("x-article-video/venv/bin");
-    fs::create_dir_all(&bin)?;
-    let python = bin.join("python");
-    fs::write(
-        &python,
-        r#"#!/bin/sh
-export TEST_VIDEO_DATA="$(dirname "$0")/../../.."
-if [ "$4" = -c ]; then
-    if [ -f "$TEST_VIDEO_DATA/project/setup-fails" ]; then
-        echo attempt >> "$TEST_VIDEO_DATA/project/checks"
-        exit 1
-    fi
-    exit 0
-fi
-if [ "$4" = -m ] && [ "$5" = pip ] && [ -f "$TEST_VIDEO_DATA/project/exit-install" ]; then
-    exec "$TEST_VIDEO_DATA/project/stall"
-fi
-if [ -f "$TEST_VIDEO_DATA/project/exit-download" ]; then
-    printf 'incomplete' > media.mp4.part
-    exec "$TEST_VIDEO_DATA/project/stall"
-fi
-exec python3 "$@"
-"#,
-    )?;
-    fs::set_permissions(python, fs::Permissions::from_mode(0o700))?;
-    fs::write(bin.join("yt-dlp"), "not used by the stub")?;
     Ok(())
 }
 
@@ -621,63 +599,67 @@ fn last_video_exhausting_article_time_never_publishes_any_staged_media() -> Impo
 }
 
 #[test]
-fn a_failed_video_setup_is_not_repeated_and_does_not_skip_the_following_image() -> ImportResult<()>
-{
-    let tmp = tempfile::tempdir()?;
-    let data = tmp.path();
-    project(data)?;
-    follow_author(data)?;
-    fs::write(data.join("project/setup-fails"), "")?;
-    // The existing interpreter fails the readiness check, and venv cannot replace this directory.
-    fs::create_dir(data.join("x-article-video/venv/pyvenv.cfg"))?;
-    let listener = mock_browser(data)?;
-    let server = std::thread::spawn(move || {
-        let mut row = page("2026-11-11T05:17:19Z");
-        let blocks = row["blocks"].as_array_mut().unwrap();
-        let image = blocks.remove(1);
-        blocks.push(json!({"type":"video","videoSlot":["eakos",0]}));
-        blocks.push(image);
-        serve_tab(&listener, URL, row.clone());
-        serve_tab(&listener, URL, row);
-    });
-    let collected = block_on(archive::collect(data, None, URL))?;
-    assert_eq!(collected.missing.len(), 3);
-    assert!(collected
-        .missing
-        .iter()
-        .all(|reason| reason.contains("初始化视频下载环境失败")));
-    assert_eq!(
-        article_service()
-            .detail(data, ID)?
-            .blocks
-            .last()
-            .unwrap()
-            .file
-            .as_deref(),
-        Some("图片/001.jpg")
+fn missing_ytd_is_not_repeated_within_an_article_and_does_not_skip_the_following_image(
+) -> ImportResult<()> {
+    const CHILD: &str = "SOCIAL_TEST_ARTICLE_MISSING_YTD";
+    if std::env::var_os(CHILD).is_some() {
+        let tmp = tempfile::tempdir()?;
+        let data = tmp.path();
+        set_test_article_video_executable(Some(data.join("missing-ytd")));
+        follow_author(data)?;
+        let listener = mock_browser(data)?;
+        let server = std::thread::spawn(move || {
+            let mut row = page("2026-11-11T05:17:19Z");
+            let blocks = row["blocks"].as_array_mut().unwrap();
+            let image = blocks.remove(1);
+            blocks.push(json!({"type":"video","videoSlot":["eakos",0]}));
+            blocks.push(image);
+            serve_tab(&listener, URL, row.clone());
+            serve_tab(&listener, URL, row);
+        });
+        let collected = block_on(archive::collect(data, None, URL))?;
+        assert_eq!(collected.missing.len(), 3);
+        assert!(collected
+            .missing
+            .iter()
+            .all(|reason| reason.contains("未检测到视频采集引擎 ytd")));
+        assert_eq!(
+            article_service()
+                .detail(data, ID)?
+                .blocks
+                .last()
+                .unwrap()
+                .file
+                .as_deref(),
+            Some("图片/001.jpg")
+        );
+        let repair = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
+        assert_eq!(repair.remaining.len(), 3);
+        server.join().unwrap();
+        return Ok(());
+    }
+    let output = Command::new(std::env::current_exe()?)
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "services::archive::online::tests::video::missing_ytd_is_not_repeated_within_an_article_and_does_not_skip_the_following_image",
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(
-        fs::read_to_string(data.join("project/checks"))?,
-        "attempt\n"
-    );
-    assert!(!data.join("project/calls").exists());
-    let repair = block_on(article_service().repair_media(data, None, ID, |_| {}, |_| true))?;
-    assert_eq!(repair.remaining.len(), 3);
-    assert_eq!(
-        fs::read_to_string(data.join("project/checks"))?,
-        "attempt\nattempt\n"
-    );
-    server.join().unwrap();
     Ok(())
 }
 
 #[test]
-fn desktop_shutdown_cancels_video_install_and_download_and_cleans_staged_archives(
-) -> ImportResult<()> {
+fn desktop_shutdown_cancels_video_download_and_cleans_staged_archives() -> ImportResult<()> {
     const PHASE: &str = "SOCIAL_TEST_ARTICLE_EXIT_PHASE";
-    if let Some(phase) = std::env::var_os(PHASE) {
+    if std::env::var_os(PHASE).is_some() {
         // The desktop shutdown latch is irreversible. Exercise the real service
-        // in a fresh process for each phase without cancelling parallel tests.
+        // in a fresh process without cancelling parallel tests.
         let tmp = tempfile::tempdir()?;
         let data = tmp.path();
         project(data)?;
@@ -696,19 +678,7 @@ wait
         );
         fs::write(&stall, &shell)?;
         fs::set_permissions(&stall, fs::Permissions::from_mode(0o700))?;
-        if phase == "install" {
-            fs::remove_file(data.join("x-article-video/venv/bin/yt-dlp"))?;
-            fs::write(data.join("project/exit-install"), "")?;
-            let python3 = Path::new(&std::env::var_os("SOCIAL_TEST_ARTICLE_EXIT_BIN").unwrap())
-                .join("python3");
-            fs::write(
-                &python3,
-                "#!/bin/sh\n[ \"$3\" = -m ] && [ \"$4\" = venv ]\n",
-            )?;
-            fs::set_permissions(python3, fs::Permissions::from_mode(0o700))?;
-        } else {
-            fs::write(data.join("project/exit-download"), "")?;
-        }
+        fs::write(data.join("project/exit-download"), "")?;
         let listener = mock_browser(data)?;
         let closed = data.join("project/closed-target");
         let mut row = page("2026-11-11T05:17:19Z");
@@ -723,19 +693,13 @@ wait
                         break value;
                     }
                 }
-                assert!(
-                    Instant::now() < limit,
-                    "video phase {phase:?} did not start"
-                );
+                assert!(Instant::now() < limit, "video download did not start");
                 std::thread::sleep(Duration::from_millis(20));
             };
             let parent = data.join("采集数据/X/示例名");
             let stage = fs::read_dir(&parent)?.next().unwrap()?.path();
             let scratch = stage.join(".x-video-download");
-            assert_eq!(
-                scratch.join("media.mp4.part").is_file(),
-                phase == "download"
-            );
+            assert!(scratch.join("media.mp4.part").is_file());
             assert!(
                 article_service().shutdown_x_article_jobs(),
                 "exit did not observe cleanup"
@@ -767,22 +731,19 @@ wait
         server.join().unwrap();
         return Ok(());
     }
-    for phase in ["install", "download"] {
-        let bin = tempfile::tempdir()?;
-        let mut child = Command::new(std::env::current_exe()?);
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        child.env("PATH", std::env::join_paths(std::iter::once(bin.path().into()).chain(std::env::split_paths(&path)))?)
-            .env(PHASE, phase)
-            .env("SOCIAL_TEST_ARTICLE_EXIT_BIN", bin.path())
-            .args(["--exact", "services::archive::online::tests::video::desktop_shutdown_cancels_video_install_and_download_and_cleans_staged_archives"]);
-        let output = child.output()?;
-        assert!(
-            output.status.success(),
-            "{phase}: {} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
+    let output = Command::new(std::env::current_exe()?)
+        .env(PHASE, "download")
+        .args([
+            "--exact",
+            "services::archive::online::tests::video::desktop_shutdown_cancels_video_download_and_cleans_staged_archives",
+        ])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }
 

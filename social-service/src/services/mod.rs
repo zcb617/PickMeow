@@ -13,8 +13,10 @@ pub mod short_post;
 pub mod startup;
 pub mod sync_settings;
 pub mod updates;
+mod version;
 pub(crate) mod video;
 #[cfg(target_os = "linux")]
 pub mod web_server;
 pub mod window;
 pub mod youtube;
+pub mod ytd;

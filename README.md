@@ -6,10 +6,7 @@
 
 Linux 首次使用前，执行 `sudo install -d -m 700 -o "$(id -un)" /var/lib/pickmeow` 创建当前用户专用目录。后续构建请使用普通用户。
 
-独立克隆时可用 `git clone --recurse-submodules <桌面仓库地址>`。视频下载工具由本仓库的 `.gitmodules` 锁定来源、Git 提交锁定版本。更新依赖时只提交 `vendor/youtube-video-download-help-skill` 的版本指针，不复制源码。
-
 ```sh
-git submodule update --init --recursive
 cd desktop
 npm ci
 npm run rust:deps                    # Linux 初始化或校验公共库；缺失、损坏时按需修复

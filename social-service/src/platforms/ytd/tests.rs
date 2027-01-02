@@ -41,7 +41,7 @@ fn invocation_directories_are_private_unique_and_cleaned_on_drop() -> io::Result
 }
 
 #[cfg(unix)]
-fn fake_cli(root: &Path, body: &str) -> Cli {
+pub(super) fn fake_cli(root: &Path, body: &str) -> Cli {
     use std::os::unix::fs::PermissionsExt;
     let executable = root.join("ytd");
     fs::write(&executable, format!("#!/usr/bin/env python3\n{body}")).unwrap();
@@ -193,7 +193,7 @@ async fn shutdown_cancels_waiting_transcript_and_both_platform_processes() {
     // Registration occurs before both process launch and waiting for the shared permit.
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if *cli.invocations.active.lock().unwrap() == 3 {
+            if cli.invocations.active.lock().unwrap().active == 3 {
                 break;
             }
             tokio::task::yield_now().await;

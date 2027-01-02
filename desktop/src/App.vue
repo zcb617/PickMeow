@@ -37,6 +37,7 @@ import FollowManager from './collection/FollowManager.vue';
 import BatchTasks from './collection/BatchTasks.vue';
 import ApiServiceView from './ApiServiceView.vue';
 import SystemSettingsView from './SystemSettingsView.vue';
+import { useYtdUpdates } from './useYtdUpdates';
 import HarnessUpdateDialog from './HarnessUpdateDialog.vue';
 import { aboutInfo } from './api/about';
 import { useUpdates } from './useUpdates';
@@ -120,13 +121,42 @@ async function refreshHarness() {
   await apiServiceView.value?.refreshHarness();
 }
 const updates = useUpdates(desktop);
+const ytdUpdates = useYtdUpdates(desktop);
 watch(
   () => view.value === 'settings',
   active => {
-    if (active && desktop) void updates.refresh();
+    if (active && desktop) {
+      void updates.refresh();
+      void ytdUpdates.refresh();
+    }
   },
 );
-const updateBadge = computed(() => {
+const ytdNotice = computed(() => {
+  const ytd = ytdUpdates.status.value;
+  if (!ytd) return undefined;
+  if (ytd.compatibility === 'missing') {
+    return { label: '需处理', kind: 'warn', title: '未检测到视频采集引擎 ytd' };
+  }
+  if (ytd.compatibility === 'incompatible') {
+    return {
+      label: '需处理',
+      kind: 'warn',
+      title: `ytd ${ytd.installedVersion ?? ''} 与拾喵不兼容，请升级至 ${ytd.recommendedVersion}+`,
+    };
+  }
+  if (ytd.phase === 'updating') {
+    return { label: '更新中', kind: 'info', title: '正在更新视频采集引擎 ytd' };
+  }
+  if (ytd.compatibility === 'updateRecommended' || ytd.updateAvailable) {
+    return {
+      label: '可更新',
+      kind: 'info',
+      title: `ytd ${ytd.installedVersion ?? ''} 建议升级至 ${ytd.latestVersion ?? ytd.recommendedVersion}，点击前往更新`,
+    };
+  }
+  return undefined;
+});
+const appUpdateBadge = computed(() => {
   const labels: Record<string, string> = {
     available: '可更新',
     downloading: '下载中',
@@ -135,7 +165,15 @@ const updateBadge = computed(() => {
   };
   return labels[updates.phase.value] ?? '';
 });
-const updateTitle = computed(() => {
+const updateBadge = computed(() => appUpdateBadge.value || ytdNotice.value?.label);
+const updateBadgeKind = computed(() =>
+  appUpdateBadge.value
+    ? updates.phase.value === 'ready'
+      ? 'warn'
+      : 'info'
+    : ytdNotice.value?.kind,
+);
+const appUpdateTitle = computed(() => {
   const latest = updates.update.value?.latest ?? '';
   switch (updates.phase.value) {
     case 'available':
@@ -150,6 +188,9 @@ const updateTitle = computed(() => {
       return undefined;
   }
 });
+const updateTitle = computed(
+  () => [appUpdateTitle.value, ytdNotice.value?.title].filter(Boolean).join(' · ') || undefined,
+);
 const tasks = ref<InstanceType<typeof BatchTasks>>();
 const followCount = ref('—');
 const taskBadge = ref('');
@@ -1035,12 +1076,7 @@ onUnmounted(() => {
           @click="view = 'settings'"
         >
           系统设置
-          <span
-            v-if="updateBadge"
-            class="badge"
-            :class="updates.phase.value === 'ready' ? 'warn' : 'info'"
-            >{{ updateBadge }}</span
-          >
+          <span v-if="updateBadge" class="badge" :class="updateBadgeKind">{{ updateBadge }}</span>
         </button>
       </div>
     </aside>
@@ -1123,6 +1159,7 @@ onUnmounted(() => {
     <SystemSettingsView
       v-if="desktop && view === 'settings'"
       :updates="updates"
+      :ytd-updates="ytdUpdates"
       :window-preferences="windowPreferences"
       :window-busy="windowBusy"
       :window-error="windowError"

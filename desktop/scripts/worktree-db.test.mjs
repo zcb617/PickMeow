@@ -55,7 +55,7 @@ test('npm prepare 不会改写外层 Git 仓库的钩子配置', { skip: process
 
 // Run the real hook with a local dependency and a synthetic, open WAL database.
 test(
-  'worktree add reuses the cached submodule, installs dependencies and isolates the daily library',
+  'worktree add installs dependencies and isolates the daily library',
   { skip: process.platform !== 'linux' },
   t => {
     const tmp = mkdtempSync(join(tmpdir(), 'desktop worktree '))
@@ -97,26 +97,6 @@ test(
     writeFileSync(join(main, 'desktop/sample/package.json'), '{"name":"sample","version":"1.0.0"}')
     run(join(main, 'desktop'), 'npm', 'install', '--package-lock-only', '--ignore-scripts')
     git('init', '-b', 'main')
-    const skill = 'vendor/youtube-video-download-help-skill'
-    const upstream = join(tmp, 'local skill source')
-    run(tmp, 'git', 'init', '-b', 'main', upstream)
-    writeFileSync(join(upstream, 'skill.txt'), 'fixture skill')
-    run(upstream, 'git', 'add', 'skill.txt')
-    run(
-      upstream,
-      'git',
-      '-c',
-      'user.email=test@example.org',
-      '-c',
-      'user.name=test',
-      'commit',
-      '-m',
-      'skill',
-    )
-    git('-c', 'protocol.file.allow=always', 'submodule', 'add', upstream, skill)
-    const url = 'ssh://example.invalid/fixture-skill'
-    git('config', '-f', '.gitmodules', `submodule.${skill}.url`, url)
-    git('submodule', 'sync', '--', skill)
     git('add', '.')
     git('-c', 'user.email=test@example.org', '-c', 'user.name=test', 'commit', '-m', 'fixture')
     run(join(main, 'desktop'), 'npm', 'run', 'prepare')
@@ -125,36 +105,10 @@ test(
     git('worktree', 'add', '--detach', fresh)
     assert.ok(existsSync(join(fresh, 'desktop/.local/data')))
     assert.ok(!existsSync(join(fresh, 'desktop/.local/data', library)))
-    assert.equal(readFileSync(join(fresh, skill, 'skill.txt'), 'utf8'), 'fixture skill')
-    assert.equal(run(join(fresh, skill), 'git', 'remote', 'get-url', 'origin').trim(), url)
-    assert.notEqual(
-      run(join(fresh, skill), 'git', 'rev-parse', '--absolute-git-dir'),
-      run(join(main, skill), 'git', 'rev-parse', '--absolute-git-dir'),
-    )
-    assert.equal(readFileSync(join(main, skill, 'skill.txt'), 'utf8'), 'fixture skill')
     git('config', '--local', 'core.hooksPath', '/dev/null')
     run(join(fresh, 'desktop'), 'npm', 'run', 'prepare')
     assert.equal(git('config', '--local', '--get', 'core.hooksPath').trim(), '.githooks')
-    const cache = join(main, '.git/modules', skill)
-    renameSync(cache, `${cache}.hidden`)
-    const noCache = join(tmp, 'no local cache')
-    try {
-      const result = spawnSync('git', ['worktree', 'add', '--detach', noCache], {
-        cwd: main,
-        env,
-        encoding: 'utf8',
-      })
-      assert.equal(result.status, 0, result.stdout + result.stderr)
-      assert.match(
-        result.stderr,
-        /git submodule update --init -- vendor\/youtube-video-download-help-skill/,
-      )
-      assert.ok(!existsSync(join(noCache, skill, 'skill.txt')))
-      assert.ok(existsSync(join(noCache, 'desktop/.local/data')))
-      assert.ok(!existsSync(sshAttempt))
-    } finally {
-      renameSync(`${cache}.hidden`, cache)
-    }
+    assert.ok(!existsSync(sshAttempt))
     assert.throws(() => git('config', '--local', '--get', 'protocol.file.allow'))
     mkdirSync(join(source, media), { recursive: true })
     writeFileSync(join(source, media, 'image'), 'original')

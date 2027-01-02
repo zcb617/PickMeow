@@ -7,8 +7,7 @@
     "active": true,
     "targets": ["deb"],
     "resources": {
-      "../resources/linux/web/": "web/",
-      "../resources/linux/video-download/": "video-download/"
+      "../resources/linux/web/": "web/"
     },
     "publisher": "Social Workspace",
     "shortDescription": "拾喵",
@@ -18,8 +17,6 @@
         "desktopTemplate": "../resources/linux/social-desktop.desktop",
         "depends": [
           "libayatana-appindicator3-1",
-          "python3",
-          "python3-venv",
           "ffmpeg",
           "gstreamer1.0-libav",
           "gstreamer1.0-plugins-good"

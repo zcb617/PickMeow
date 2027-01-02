@@ -27,7 +27,6 @@ async function fixture(t) {
   const tmp = await mkdtemp(join(tmpdir(), 'social release web '))
   t.after(() => rm(tmp, { recursive: true, force: true }))
   const desktop = join(tmp, 'checkout/desktop')
-  const vendor = join(tmp, 'checkout/vendor/youtube-video-download-help-skill')
   for (const relative of [
     'package-lock.json',
     'scripts/prepare-release-web.mjs',
@@ -35,7 +34,6 @@ async function fixture(t) {
     'src-tauri/tauri.conf.json',
     'src-tauri/tauri.linux.conf.json',
     'resources/linux/web/.gitkeep',
-    'resources/linux/video-download/.gitkeep',
   ]) {
     const target = join(desktop, relative)
     await mkdir(dirname(target), { recursive: true })
@@ -51,32 +49,10 @@ async function fixture(t) {
     ]),
   )
   const web = resources['web/']
-  const video = resources['video-download/']
   assert.deepEqual(await readdir(web), ['.gitkeep'])
-  assert.deepEqual(await readdir(video), ['.gitkeep'])
-  for (const pkg of [
-    'python3',
-    'python3-venv',
-    'ffmpeg',
-    'gstreamer1.0-libav',
-    'gstreamer1.0-plugins-good',
-  ]) {
+  assert.equal(resources['video-download/'], undefined)
+  for (const pkg of ['ffmpeg', 'gstreamer1.0-libav', 'gstreamer1.0-plugins-good']) {
     assert.ok(config.bundle.linux.deb.depends.includes(pkg))
-  }
-  for (const file of [
-    'LICENSE',
-    'scripts/download_video.py',
-    'scripts/utils.py',
-    'scripts/x_workspace_download.py',
-    'scripts/__pycache__/protected.pyc',
-    '.git',
-    '.env',
-    'cookies.txt',
-    'venv/bin/yt-dlp',
-  ]) {
-    const path = join(vendor, file)
-    await mkdir(dirname(path), { recursive: true })
-    await writeFile(path, file)
   }
   await symlink(new URL('../node_modules', import.meta.url), join(desktop, 'node_modules'))
   for (const [relative, contents] of [
@@ -96,16 +72,15 @@ async function fixture(t) {
       timeout: 10_000,
     })
   const { app } = JSON.parse(await readFile(join(desktop, 'src-tauri/tauri.conf.json'), 'utf8'))
-  return { desktop, prepare, tmp, web, video, csp: app.security.csp }
+  return { desktop, prepare, tmp, web, csp: app.security.csp }
 }
 
 test(
-  'prepare-release-web replaces stale web and video resources using explicit runtime files',
+  'prepare-release-web replaces stale web resources using explicit runtime files',
   linux,
   async t => {
-    const { prepare, web, video } = await fixture(t)
+    const { prepare, web } = await fixture(t)
     await writeFile(join(web, 'stale'), 'old release')
-    await writeFile(join(video, '.env'), 'old private file')
     const result = prepare()
     assert.equal(result.status, 0, result.stderr)
     assert.deepEqual((await readdir(web)).sort(), [
@@ -128,16 +103,6 @@ test(
     assert.match(rolldownPackages[0], new RegExp(`^binding-linux-${process.arch}-`))
     assert.equal(rolldownPackages[1], 'pluginutils')
     assert.equal(await readFile(join(web, 'dist/assets/app.js'), 'utf8'), asset)
-    assert.deepEqual((await readdir(video)).sort(), ['.gitkeep', 'LICENSE', 'scripts'])
-    assert.deepEqual((await readdir(join(video, 'scripts'))).sort(), [
-      'download_video.py',
-      'utils.py',
-      'x_workspace_download.py',
-    ])
-    assert.equal(
-      await readFile(join(video, 'scripts/download_video.py'), 'utf8'),
-      'scripts/download_video.py',
-    )
   },
 )
 

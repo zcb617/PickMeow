@@ -75,26 +75,6 @@ async function copyPackage(name, packages, modulesDir, webDir) {
   await copyTree(source, join(webDir, 'node_modules', name))
 }
 
-async function copyVideoProject(desktop, target) {
-  const source = join(desktop, '../vendor/youtube-video-download-help-skill')
-  // Copy only the entry point, its local imports, and the license. In particular,
-  // never bundle a workspace .env, cookies, a venv, or previously downloaded files.
-  for (const file of [
-    'LICENSE',
-    'scripts/download_video.py',
-    'scripts/utils.py',
-    'scripts/x_workspace_download.py',
-  ]) {
-    const input = join(source, file)
-    if (!(await lstat(input)).isFile() || (await realpath(input)) !== input) {
-      throw new Error(`不是独立的下载项目文件：${input}`)
-    }
-    const output = join(target, file)
-    await mkdir(dirname(output), { recursive: true })
-    await copyFile(input, output)
-  }
-}
-
 async function prepareReleaseWeb() {
   const desktop = fileURLToPath(new URL('..', import.meta.url))
   const resources = join(desktop, 'resources/linux')
@@ -122,14 +102,9 @@ async function prepareReleaseWeb() {
     await copyFile(new URL('./release-web-server.mjs', import.meta.url), join(web, 'server.mjs'))
     await writeFile(join(web, 'content-security-policy.txt'), csp)
     await writeFile(join(web, '.gitkeep'), '')
-    const video = join(staging, 'video-download')
-    await copyVideoProject(desktop, video)
-    await writeFile(join(video, '.gitkeep'), '')
-    for (const name of ['web', 'video-download']) {
-      const dest = join(resources, name)
-      await rm(dest, { recursive: true, force: true })
-      await rename(join(staging, name), dest)
-    }
+    const dest = join(resources, 'web')
+    await rm(dest, { recursive: true, force: true })
+    await rename(web, dest)
   } finally {
     await rm(staging, { recursive: true, force: true })
   }

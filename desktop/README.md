@@ -35,7 +35,7 @@ Ubuntu 下执行 `npm run test:e2e`，或用 `npm run test:e2e -- test_settings`
 
 ### 新建开发工作区
 
-在包含 [post-checkout](../.githooks/post-checkout) 的版本，从仓库根目录执行 `git worktree add -b feature-test /path/to/feature-test`。钩子尝试从本机已有副本检出锁定的视频下载工具，缓存缺失时按提示在新工作区根目录运行 `git submodule update --init --recursive`。钩子在新工作区的 `desktop/` 同步执行 `npm ci --ignore-scripts --no-audit --no-fund` 和 `npm run db:init`（推荐 Node.js 24，使用内置 `node:sqlite`）。钩子不初始化 Rust 公共库。Linux 下先在新工作区的 `desktop/` 执行 `npm run rust:deps` 校验或初始化当前规格，再运行 `npm run tauri dev`。普通切换分支不重复初始化。使用 `--no-checkout`、禁用钩子或检出不含钩子的版本时不会自动运行。
+在包含 [post-checkout](../.githooks/post-checkout) 的版本，从仓库根目录执行 `git worktree add -b feature-test /path/to/feature-test`。钩子在新工作区的 `desktop/` 同步执行 `npm ci --ignore-scripts --no-audit --no-fund` 和 `npm run db:init`（推荐 Node.js 24，使用内置 `node:sqlite`）。钩子不初始化 Rust 公共库。Linux 下先在新工作区的 `desktop/` 执行 `npm run rust:deps` 校验或初始化当前规格，再运行 `npm run tauri dev`。普通切换分支不重复初始化。使用 `--no-checkout`、禁用钩子或检出不含钩子的版本时不会自动运行。
 
 若钩子失败，工作区通常已创建。**先不要启动应用**，进入新工作区的 `desktop/`，安装失败时先重试 `npm ci`，再运行 `npm run db:init`。若已启动并建库，初始化不会覆盖，需明确选择是否重置。
 
@@ -60,7 +60,6 @@ Ubuntu 下执行 `npm run test:e2e`，或用 `npm run test:e2e -- test_settings`
 本机环境为 Ubuntu 24.04 x86_64、Node.js 24、npm 11、Rust 1.95，公共库初始化需 Python 3.11+，需安装 [Tauri 2 Linux 开发依赖](https://v2.tauri.app/start/prerequisites/#linux)，包括托盘所需的 `libayatana-appindicator3-dev`（运行库 `libayatana-appindicator3-1`）。从桌面仓库根目录执行：
 
 ```sh
-git submodule update --init --recursive
 cd desktop
 npm ci
 npm run rust:deps
@@ -178,7 +177,7 @@ Linux 下，开发、自动化测试和 DEB 安装版都从 `http://127.0.0.1:�
 
 ### X 长文视频下载
 
-X 浏览器连接只提供视频位置和直链；手动、定时、重新同步和补采都使用同一个下载入口，归档到原有 `视频/` 目录。开发版使用当前仓库根 `vendor/youtube-video-download-help-skill`，DEB 安装版只使用包内 `video-download/`，测试模式启动不需要下载器。应用内置的 Python 桥接直接调用该项目的 `x_workspace_download.download(url, limit)`，传入当前设置，不使用上游命令行默认上限。DEB 声明 `python3`、`python3-venv`、`ffmpeg` 依赖；第一次遇到可下载视频才在对应数据目录里的 `x-article-video/venv` 安装 Python 依赖。不会改动系统 Python 或定期静默更新；初始化或单件下载失败时可以稍后补采。视频归档不包含直链的查询参数。
+X 浏览器连接只提供视频位置和直链；手动、定时、重新同步和补采都通过本机已安装的独立工具 `ytd download-x` 下载，归档到原有 `视频/` 目录，无需内置 Python 虚拟环境。缺失或单件下载失败时可以稍后补采。视频归档不包含直链的查询参数。
 
 在「系统设置 → 同步参数」修改单篇文章同步超时（默认 240 秒）和单个视频下载上限（默认 32 MiB），修改后自动保存。设置用于新开始的长文同步或重新同步；补采缺件只使用视频上限，每篇仍独立限时 600 秒。每段视频连续 20 秒未收到数据仍会超时。图片单件上限不变，长文媒体不再限制合计大小。
 

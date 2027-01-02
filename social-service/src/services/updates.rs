@@ -17,21 +17,7 @@ use tokio::sync::oneshot;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod tests;
 
-fn version(value: &str) -> ImportResult<[u64; 3]> {
-    let mut parts = value.split('.');
-    let mut result = [0; 3];
-    for n in &mut result {
-        let part = parts.next().ok_or("版本号不完整")?;
-        *n = part.parse()?;
-        if n.to_string() != part {
-            return Err("版本号格式错误".into());
-        }
-    }
-    if parts.next().is_some() {
-        return Err("版本号格式错误".into());
-    }
-    Ok(result)
-}
+use super::version::parse as version;
 
 struct State {
     status: UpdateStatus,
@@ -112,10 +98,14 @@ impl Updater {
         self.state.lock().unwrap().status.clone()
     }
 
-    pub async fn schedule(self: Arc<Self>) {
+    pub async fn schedule(self: Arc<Self>, ytd: Arc<super::ytd::YtdManager>) {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
             if self.status().settings.auto_check {
+                let engine = ytd.clone();
+                tokio::spawn(async move {
+                    let _ = engine.check_update().await;
+                });
                 let _ = self.check(platform::LATEST).await;
             }
             tokio::time::sleep(Duration::from_secs(6 * 3600)).await;

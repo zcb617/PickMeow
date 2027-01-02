@@ -18,7 +18,9 @@ use tokio::{
     sync::watch,
     time::{sleep, timeout, timeout_at, Instant},
 };
-pub(crate) use video::{archive_url, set_article_video_project};
+pub(crate) use video::archive_url;
+#[cfg(test)]
+pub(crate) use video::set_test_executable as set_test_article_video_executable;
 
 #[derive(Debug)]
 pub struct Paywall;
@@ -223,7 +225,7 @@ impl Media<'_> {
         }
         if video {
             let result = if self.video_setup_failed {
-                Err(video::Failure::Setup)
+                Err(video::Failure::Unavailable)
             } else {
                 video::download(
                     src,
@@ -240,7 +242,7 @@ impl Media<'_> {
                 Err(video::Failure::ArticleTimeout) => Err(ArticleTimeout.into()),
                 Err(failure) => {
                     self.blocked = matches!(failure, video::Failure::Blocked);
-                    self.video_setup_failed = matches!(failure, video::Failure::Setup);
+                    self.video_setup_failed = matches!(failure, video::Failure::Unavailable);
                     self.reason = failure.message().into();
                     Ok(None)
                 }

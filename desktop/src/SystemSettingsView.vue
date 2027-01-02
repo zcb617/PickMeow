@@ -12,12 +12,14 @@ import type { WindowSettingsDto } from './api/window';
 import { syncSettings, updateSyncSettings, type SyncSettingsDto } from './api/sync';
 
 import type { UpdatesController } from './useUpdates';
+import type { YtdUpdatesController } from './useYtdUpdates';
 
 const props = defineProps<{
   windowPreferences: WindowSettingsDto;
   windowBusy: boolean;
   windowError: string;
   updates: UpdatesController;
+  ytdUpdates: YtdUpdatesController;
 }>();
 const emit = defineEmits<{ windowToggle: [key: keyof WindowSettingsDto] }>();
 const floatYoutubeLabel = '切换页面时自动以小窗继续播放视频';
@@ -33,6 +35,33 @@ const {
   toggle,
   act,
 } = props.updates;
+const {
+  status: ytd,
+  error: ytdError,
+  busy: ytdBusy,
+  check: checkYtd,
+  update: updateYtd,
+} = props.ytdUpdates;
+const ytdTag = computed(() => {
+  const status = ytd.value;
+  if (!status) return { text: '尚未检测', kind: '' };
+  if (status.phase === 'checking') return { text: '检查中…', kind: 'info' };
+  if (status.phase === 'updating') return { text: '正在更新…', kind: 'info' };
+  if (status.compatibility === 'missing') return { text: '未安装', kind: 'warn' };
+  if (status.compatibility === 'incompatible') return { text: '版本不兼容', kind: 'warn' };
+  if (status.updateAvailable)
+    return { text: `可更新至 ${status.latestVersion ?? ''}`, kind: 'info' };
+  if (status.compatibility === 'updateRecommended') return { text: '建议升级', kind: 'warn' };
+  if (status.phase === 'failed') return { text: '检查失败', kind: 'warn' };
+  if (status.compatibility === 'unknown') return { text: '无法识别版本', kind: 'warn' };
+  return { text: status.phase === 'current' ? '已是最新' : '版本兼容', kind: 'ok' };
+});
+function actWithYtdCheck() {
+  if (['unchecked', 'current', 'failed'].includes(phase.value) && !ytdBusy.value) {
+    void checkYtd();
+  }
+  act();
+}
 const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
 const aboutError = ref('');
 const projectError = ref('');
@@ -284,44 +313,94 @@ onBeforeUnmount(() => {
       </section>
       <section aria-labelledby="updates-heading">
         <h2 id="updates-heading">更新设置</h2>
-        <div class="card row updates">
-          <div class="options">
-            <label
-              ><input
-                type="checkbox"
-                class="choice-control"
-                :checked="update?.settings.autoCheck"
-                :disabled="!update || updatePending"
-                @change="toggle('autoCheck')"
-              />自动检查更新</label
-            >
-            <label
-              ><input
-                type="checkbox"
-                class="choice-control"
-                :checked="update?.settings.autoDownload"
-                :disabled="!update || updatePending"
-                @change="toggle('autoDownload')"
-              />自动下载新版本</label
-            >
+        <div class="card update-card">
+          <div class="row updates">
+            <div class="update-details">
+              <h3>
+                拾喵客户端
+                <em v-if="badge" :class="{ current: phase === 'current' }">{{ badge }}</em>
+              </h3>
+              <div class="options">
+                <label
+                  ><input
+                    type="checkbox"
+                    class="choice-control"
+                    :checked="update?.settings.autoCheck"
+                    :disabled="!update || updatePending"
+                    @change="toggle('autoCheck')"
+                  />自动检查更新（含 ytd）</label
+                >
+                <label
+                  ><input
+                    type="checkbox"
+                    class="choice-control"
+                    :checked="update?.settings.autoDownload"
+                    :disabled="!update || updatePending"
+                    @change="toggle('autoDownload')"
+                  />自动下载拾喵新版本</label
+                >
+              </div>
+            </div>
+            <div class="controls">
+              <span v-if="phase === 'downloading'"
+                >{{ latest }}　<progress max="100" :value="update?.percent" />
+                {{ update?.percent }}%</span
+              >
+              <span v-if="phase === 'ready'">{{ latest }} 已下载</span>
+              <button
+                type="button"
+                :class="{ primary: phase === 'available' || phase === 'ready' }"
+                :disabled="
+                  !update || updatePending || phase === 'checking' || phase === 'installing'
+                "
+                @click="actWithYtdCheck"
+              >
+                {{ button }}
+              </button>
+            </div>
           </div>
-          <div class="controls">
-            <span v-if="phase === 'downloading'"
-              >{{ latest }}　<progress max="100" :value="update?.percent" />
-              {{ update?.percent }}%</span
-            >
-            <span v-if="phase === 'ready'">{{ latest }} 已下载</span>
-            <button
-              type="button"
-              :class="{ primary: phase === 'available' || phase === 'ready' }"
-              :disabled="!update || updatePending || phase === 'checking' || phase === 'installing'"
-              @click="act"
-            >
-              {{ button }}
-            </button>
+          <div class="row updates ytd-row">
+            <div class="update-details">
+              <h3>
+                视频采集引擎（ytd）
+                <em v-if="ytd?.distribution === 'source'" class="installed">源码版</em>
+                <em :class="ytdTag.kind">{{ ytdTag.text }}</em>
+              </h3>
+              <div v-if="ytd" class="update-meta">
+                {{ ytd.installedVersion ? `当前版本 ${ytd.installedVersion}` : '未检测到本地 ytd' }}
+                <span>　·　推荐 {{ ytd.recommendedVersion }}+</span>
+                <span v-if="ytd.latestVersion && ytd.latestVersion !== ytd.installedVersion">
+                  　·　最新版本 {{ ytd.latestVersion }}
+                </span>
+              </div>
+            </div>
+            <div class="controls">
+              <button type="button" :disabled="ytdBusy" @click="checkYtd">
+                {{
+                  ytd?.phase === 'checking'
+                    ? '正在检查…'
+                    : ytd?.compatibility === 'missing'
+                      ? '重新检测'
+                      : ytd?.canSelfUpdate || ytd?.phase === 'updating'
+                        ? '重新检查'
+                        : '检查更新'
+                }}
+              </button>
+              <button
+                v-if="ytd?.canSelfUpdate || ytd?.phase === 'updating'"
+                type="button"
+                class="primary"
+                :disabled="ytdBusy"
+                @click="updateYtd"
+              >
+                {{ ytd?.phase === 'updating' ? '正在更新…' : '更新 ytd' }}
+              </button>
+            </div>
           </div>
         </div>
         <p v-if="updateError || update?.error" role="alert">{{ updateError || update?.error }}</p>
+        <p v-if="ytdError || ytd?.error" role="alert">{{ ytdError || ytd?.error }}</p>
+        <p v-else-if="ytd?.message" class="update-message">{{ ytd.message }}</p>
       </section>
       <section aria-labelledby="about-heading">
         <div class="heading">
@@ -345,6 +424,10 @@ onBeforeUnmount(() => {
                 {{ latest
                 }}<em v-if="badge" :class="{ current: phase === 'current' }">{{ badge }}</em>
               </dd>
+            </div>
+            <div class="row">
+              <dt>ytd 推荐版本</dt>
+              <dd>{{ ytd ? `${ytd.recommendedVersion}+` : '尚未检测' }}</dd>
             </div>
             <div class="row">
               <dt>构建编号</dt>
@@ -506,7 +589,7 @@ h3 {
 }
 .about-info {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   margin: 0;
   padding: 14px 0;
 }
@@ -529,6 +612,36 @@ h3 {
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+.update-details {
+  display: grid;
+  gap: 8px;
+}
+.update-details h3 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ytd-row {
+  border-top: 1px solid #edf1f7;
+}
+.update-meta,
+.update-message {
+  font-size: 12px;
+  color: var(--muted);
+}
+.update-message {
+  margin: 0;
+  padding: 7px 11px;
+}
+em.warn {
+  background: #fff3da;
+  color: #8f530b;
+}
+em.ok {
+  background: #e8f6f0;
+  color: #167052;
 }
 .updates,
 .options,

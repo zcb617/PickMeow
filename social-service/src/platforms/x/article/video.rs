@@ -1,32 +1,28 @@
-//! Desktop-only bridge to the bundled video project. No browser transfer.
+//! Desktop-only bridge to `ytd download-x`. No browser transfer or vendored scripts.
 #[cfg(test)]
 mod tests;
 
 use serde::Deserialize;
-use serde_json::json;
 use std::{
     borrow::Cow,
     fs::{self, DirBuilder, File, OpenOptions},
     io::{Read, Seek},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::OnceLock,
     time::Duration,
 };
-use tokio::{
-    sync::Mutex,
-    time::{sleep, timeout_at, Instant},
-};
+use tokio::time::{sleep, timeout_at, Instant};
 use url::Url;
 
-const INSTALL_TIME: Duration = Duration::from_secs(90);
-static PROJECT: OnceLock<PathBuf> = OnceLock::new();
-static INSTALL: Mutex<()> = Mutex::const_new(());
+#[cfg(test)]
+use std::sync::Mutex;
 
-pub(crate) fn set_article_video_project(directory: PathBuf) -> Result<(), &'static str> {
-    PROJECT
-        .set(directory)
-        .map_err(|_| "X 长文视频下载项目已配置")
+#[cfg(test)]
+static TEST_EXECUTABLE: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_test_executable(executable: Option<PathBuf>) {
+    *TEST_EXECUTABLE.lock().unwrap() = executable;
 }
 
 pub(super) fn valid_url(src: &str) -> Option<Url> {
@@ -63,7 +59,6 @@ pub(crate) fn archive_url(src: &str) -> Option<String> {
 #[derive(Debug)]
 pub(super) enum Failure {
     Unavailable,
-    Setup,
     Blocked,
     Size { bytes: Option<u64>, limit: u64 },
     Timeout,
@@ -76,17 +71,13 @@ pub(super) enum Failure {
 impl Failure {
     pub(super) fn message(&self) -> Cow<'static, str> {
         match self {
-            Self::Unavailable => "未找到 X 长文视频下载项目，请检查安装后重试",
-            Self::Setup => {
-                "初始化视频下载环境失败，请检查 Python 3、python3-venv、网络和磁盘权限后重试"
-            }
+            Self::Unavailable => "未检测到视频采集引擎 ytd，请先安装后重试",
             Self::Blocked => "访问受限",
             Self::Size { bytes, limit } => {
-                const MIB: f64 = 1024.0 * 1024.0;
-                let limit = *limit as f64 / MIB;
+                let limit = *limit as f64 / (1024.0 * 1024.0);
                 return match bytes {
                     Some(bytes) => {
-                        let size = *bytes as f64 / MIB;
+                        let size = *bytes as f64 / (1024.0 * 1024.0);
                         // Keep a small overage distinguishable from the whole-MiB limit.
                         let precision = if size - limit < 0.05 { 6 } else { 1 };
                         format!("视频大小 {size:.precision$} MiB，超过同步上限 {limit} MiB")
@@ -105,8 +96,8 @@ impl Failure {
     }
 }
 
-// Every subprocess (including venv/pip and any downloader descendants) runs in
-// its own process group. Dropping either timeout/cancellation future reaps it.
+// Every subprocess (including any downloader descendants) runs in its own
+// process group. Dropping either timeout/cancellation future reaps it.
 struct ProcessGroup(Child);
 
 impl Drop for ProcessGroup {
@@ -152,112 +143,22 @@ async fn run(command: &mut Command, end: Instant) -> std::io::Result<bool> {
     .map_err(|_| std::io::ErrorKind::TimedOut)?
 }
 
-fn quiet(command: &mut Command) -> &mut Command {
-    command.stdin(Stdio::null()).stdout(Stdio::null())
-}
-
-struct Venv {
-    python: PathBuf,
-    path: std::ffi::OsString,
-}
-
-impl Venv {
-    fn new(root: &Path) -> Result<Self, Failure> {
-        let bin = root.join("bin");
-        let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path = std::env::join_paths(
-            std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)),
-        )
-        .map_err(|_| Failure::Setup)?;
-        Ok(Self {
-            python: bin.join("python"),
-            path,
-        })
-    }
-
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.python);
-        command
-            .args(["-B", "-E", "-s"])
-            .current_dir(self.python.parent().expect("venv/bin"))
-            .env("PATH", &self.path)
-            .env("PYTHON_DOTENV_DISABLED", "1")
-            .env("PIP_REQUIRE_VIRTUALENV", "1")
-            .env("PIP_NO_INPUT", "1")
-            .env("PIP_CONFIG_FILE", "/dev/null")
-            .env_remove("PIP_TARGET")
-            .env_remove("PIP_PREFIX")
-            .env_remove("PIP_ROOT")
-            .env_remove("PIP_USER")
-            .env_remove("PYTHONPATH")
-            .env_remove("PYTHONHOME");
-        command
-    }
-
-    async fn ready(&self, end: Instant) -> bool {
-        if !self.python.with_file_name("yt-dlp").is_file() {
-            return false;
-        }
-        run(
-            quiet(self.command().args([
-                "-c",
-                "import sys, dotenv, yt_dlp; assert sys.prefix != sys.base_prefix",
-            ])),
-            end,
-        )
-        .await
-        .unwrap_or(false)
-    }
-
-    async fn prepare(data: &Path, script: &Path, end: Instant) -> Result<Self, Failure> {
-        let end = end.min(Instant::now() + INSTALL_TIME);
-        let _lock = timeout_at(end, INSTALL.lock())
-            .await
-            .map_err(|_| Failure::Setup)?;
-        let root = data.join("x-article-video/venv");
-        let venv = Self::new(&root)?;
-        if venv.ready(end).await {
-            return Ok(venv);
-        }
-        let creation = run(
-            quiet(
-                Command::new("python3")
-                    .args(["-I", "-B", "-m", "venv"])
-                    .arg(&root),
-            ),
-            end,
-        )
-        .await
-        .unwrap_or(false);
-        if !creation
-            || !run(
-                quiet(
-                    venv.command()
-                        .args(["-m", "pip", "install", "python-dotenv"]),
-                ),
-                end,
-            )
-            .await
-            .unwrap_or(false)
-            || !run(
-                quiet(venv.command().arg(script).arg("--upgrade-ytdlp")),
-                end,
-            )
-            .await
-            .unwrap_or(false)
-            || !venv.ready(end).await
-        {
-            return Err(Failure::Setup);
-        }
-        Ok(venv)
-    }
+#[derive(Deserialize)]
+struct Envelope {
+    ok: bool,
+    data: Option<DownloadData>,
+    error: Option<CliError>,
 }
 
 #[derive(Deserialize)]
-struct Report {
-    video_path: Option<PathBuf>,
-    error: Option<String>,
-    content_length: Option<u64>,
+struct DownloadData {
+    video_path: PathBuf,
+}
+
+#[derive(Deserialize)]
+struct CliError {
+    detail: Option<String>,
+    message: Option<String>,
 }
 
 fn check_file(path: &Path, directory: &Path, max: u64) -> Result<&'static str, Failure> {
@@ -297,20 +198,19 @@ pub(super) async fn download(
     max: u64,
     article_end: Instant,
 ) -> Result<String, Failure> {
-    download_from(
-        PROJECT.get().map(PathBuf::as_path),
-        src,
-        data,
-        folder,
-        stem,
-        max,
-        article_end,
-    )
-    .await
+    #[cfg(test)]
+    let executable = TEST_EXECUTABLE
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("ytd"));
+    #[cfg(not(test))]
+    let executable = PathBuf::from("ytd");
+    download_from(&executable, src, data, folder, stem, max, article_end).await
 }
 
 async fn download_from(
-    project: Option<&Path>,
+    executable: &Path,
     src: &str,
     data: &Path,
     folder: &Path,
@@ -318,27 +218,11 @@ async fn download_from(
     max: u64,
     article_end: Instant,
 ) -> Result<String, Failure> {
-    if !cfg!(unix) {
-        return Err(Failure::Unavailable);
-    }
     let src = valid_url(src).ok_or(Failure::Type)?;
     if Instant::now() >= article_end {
         return Err(Failure::ArticleTimeout);
     }
-    let scripts = project.ok_or(Failure::Unavailable)?.join("scripts");
-    let installer = scripts.join("download_video.py");
-    let module = scripts.join("x_workspace_download.py");
-    if !installer.is_file() || !module.is_file() {
-        return Err(Failure::Unavailable);
-    }
-    let prepared = Venv::prepare(data, &installer, article_end).await;
-    if Instant::now() >= article_end {
-        return Err(Failure::ArticleTimeout);
-    }
-    let venv = prepared?;
-    // The downloader times out idle socket reads after 20s. Only the article
-    // deadline limits the total duration of a progressing transfer.
-    let result = download_with(&venv, &module, &src, folder, stem, max, article_end).await;
+    let result = download_with(executable, &src, data, folder, stem, max, article_end).await;
     if Instant::now() >= article_end {
         return Err(Failure::ArticleTimeout);
     }
@@ -368,7 +252,7 @@ impl DownloadScratch {
             .write(true)
             .create_new(true)
             .open(&path)?;
-        // The request may include a signed URL: keep stdin/stdout only as open descriptors.
+        // Keep stdout only as an open descriptor so it never remains in the download folder.
         fs::remove_file(path)?;
         Ok(fd)
     }
@@ -380,10 +264,45 @@ impl Drop for DownloadScratch {
     }
 }
 
+fn map_error(error: CliError, max: u64) -> Failure {
+    if let Some(detail) = error.detail.as_deref() {
+        match detail {
+            "blocked" => return Failure::Blocked,
+            "size" => {
+                return Failure::Size {
+                    bytes: None,
+                    limit: max,
+                }
+            }
+            "timeout" => return Failure::Timeout,
+            "type" | "source" => return Failure::Type,
+            "incomplete" => return Failure::Incomplete,
+            _ => {}
+        }
+    }
+    let message = error.message.as_deref().unwrap_or_default();
+    if message.contains("拒绝") || message.contains("限制下载") {
+        Failure::Blocked
+    } else if message.contains("大小上限") || message.contains("--max-bytes") {
+        Failure::Size {
+            bytes: None,
+            limit: max,
+        }
+    } else if message.contains("超时") {
+        Failure::Timeout
+    } else if message.contains("文件类型") || message.contains("video.twimg.com") {
+        Failure::Type
+    } else if message.contains("不完整") || message.contains("为空") {
+        Failure::Incomplete
+    } else {
+        Failure::Request
+    }
+}
+
 async fn download_with(
-    venv: &Venv,
-    module: &Path,
+    executable: &Path,
     src: &Url,
+    #[allow(unused_variables)] data: &Path,
     folder: &Path,
     stem: &str,
     max: u64,
@@ -391,47 +310,29 @@ async fn download_with(
 ) -> Result<String, Failure> {
     let scratch = DownloadScratch::create(folder).map_err(|_| Failure::Request)?;
     let directory = &scratch.0;
-    let mut input = scratch.stream("stdin").map_err(|_| Failure::Request)?;
-    serde_json::to_writer(
-        &mut input,
-        &json!({"url":src.as_str(), "directory":directory, "max_bytes":max}),
-    )
-    .map_err(|_| Failure::Request)?;
-    input.rewind().map_err(|_| Failure::Request)?;
     let mut output = scratch.stream("stdout").map_err(|_| Failure::Request)?;
     let stdout = output.try_clone().map_err(|_| Failure::Request)?;
-    let success = run(
-        venv.command()
-            .args(["-I", "-c", include_str!("video_bridge.py")])
-            .arg(module)
-            .current_dir(directory)
-            .stdin(input)
-            .stdout(stdout),
-        end,
-    )
-    .await
-    .map_err(|e| {
-        if e.kind() == std::io::ErrorKind::TimedOut {
-            Failure::Timeout
-        } else {
-            Failure::Request
-        }
+    let mut command = Command::new(executable);
+    command
+        .args(["download-x", src.as_str(), "-o"])
+        .arg(directory)
+        .args(["--max-bytes", &max.to_string(), "--json"])
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(stdout);
+    #[cfg(test)]
+    command.env("SOCIAL_TEST_VIDEO_DATA", data);
+    let success = run(&mut command, end).await.map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => Failure::Unavailable,
+        std::io::ErrorKind::TimedOut => Failure::Timeout,
+        _ => Failure::Request,
     })?;
     output.rewind().map_err(|_| Failure::Request)?;
-    let report: Report =
+    let report: Envelope =
         serde_json::from_reader(output.take(16384)).map_err(|_| Failure::Request)?;
-    let path = match (success, report.video_path, report.error.as_deref()) {
-        (true, Some(path), None) => path,
-        (false, None, Some("blocked")) => return Err(Failure::Blocked),
-        (false, None, Some("size")) => {
-            return Err(Failure::Size {
-                bytes: report.content_length.filter(|bytes| *bytes > max),
-                limit: max,
-            })
-        }
-        (false, None, Some("timeout")) => return Err(Failure::Timeout),
-        (false, None, Some("type")) => return Err(Failure::Type),
-        (false, None, Some("incomplete")) => return Err(Failure::Incomplete),
+    let path = match (success, report.ok, report.data, report.error) {
+        (true, true, Some(data), None) => data.video_path,
+        (false, false, None, Some(error)) => return Err(map_error(error, max)),
         _ => return Err(Failure::Request),
     };
     let ext = check_file(&path, directory, max)?;

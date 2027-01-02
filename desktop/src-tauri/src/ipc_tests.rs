@@ -19,6 +19,8 @@ mod library;
 mod response;
 mod short_post_library;
 mod youtube;
+#[cfg(unix)]
+mod ytd;
 
 fn invoke(
     view: &WebviewWindow<test::MockRuntime>,

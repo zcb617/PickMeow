@@ -8,19 +8,15 @@ pub use external::ExternalVideoStream;
 mod online;
 mod video;
 pub mod video_playback;
-use crate::{models::ImportResult, platforms::x};
+use crate::models::ImportResult;
 #[cfg(test)]
 pub(crate) use online::collect;
 pub use online::Batch;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tokio::sync::{Mutex, MutexGuard};
 
 pub fn article_service() -> impl ArticleService {
     article_service_impl::ArticleServiceImpl
-}
-
-pub fn set_article_video_project(directory: PathBuf) -> Result<(), &'static str> {
-    x::article::set_article_video_project(directory)
 }
 
 /// Due article slot and browser settings from the same claim.

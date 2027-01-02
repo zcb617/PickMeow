@@ -8,6 +8,9 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	aboutInfo: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<AboutInfo_Serialize>>("about_info", undefined, options),
 	updateStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<UpdateStatus_Serialize>>("update_status", undefined, options),
+	ytdStatus: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YtdStatus_Serialize>>("ytd_status", undefined, options),
+	checkYtdUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YtdStatus_Serialize>>("check_ytd_update", undefined, options),
+	updateYtd: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<YtdStatus_Serialize>>("update_ytd", undefined, options),
 	configureUpdates: (request: UpdateSettings, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("configure_updates", { request }, options),
 	runUpdate: (action: UpdateAction, options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("run_update", { action }, options),
 	openProjectHome: (options?: InvokeOptions) => __TAURI_INVOKE<ApiResponse_Serialize<null>>("open_project_home", undefined, options),
@@ -1834,6 +1837,50 @@ export type YoutubeWindowDto = {
 	fromDate: string,
 	toDate: string,
 };
+
+export type YtdCompatibility = "unknown" | "missing" | "incompatible" | "updateRecommended" | "compatible";
+
+export type YtdDistribution = "deb" | "tarGz" | "source" | "unknown";
+
+export type YtdStatus = YtdStatus_Serialize | YtdStatus_Deserialize;
+
+export type YtdStatus_Deserialize = {
+	requiredApiVersion: number,
+	minVersion: string,
+	recommendedVersion: string,
+	installedVersion?: string | null,
+	installedRevision?: number | null,
+	installedApiVersion?: number | null,
+	distribution?: YtdDistribution | null,
+	compatibility: YtdCompatibility,
+	phase: YtdUpdatePhase,
+	latestVersion?: string | null,
+	latestRevision?: number | null,
+	updateAvailable: boolean,
+	canSelfUpdate: boolean,
+	message?: string | null,
+	error?: string | null,
+};
+
+export type YtdStatus_Serialize = {
+	requiredApiVersion: number,
+	minVersion: string,
+	recommendedVersion: string,
+	installedVersion: string | null,
+	installedRevision: number | null,
+	installedApiVersion: number | null,
+	distribution: YtdDistribution | null,
+	compatibility: YtdCompatibility,
+	phase: YtdUpdatePhase,
+	latestVersion: string | null,
+	latestRevision: number | null,
+	updateAvailable: boolean,
+	canSelfUpdate: boolean,
+	message: string | null,
+	error: string | null,
+};
+
+export type YtdUpdatePhase = "idle" | "checking" | "current" | "available" | "updating" | "failed";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

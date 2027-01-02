@@ -35,20 +35,6 @@ fn initial_close_preference(data: &Path) -> bool {
     }
 }
 
-fn article_video_project<E>(
-    runtime: Runtime,
-    workspace: &Path,
-    resource_dir: impl FnOnce() -> Result<PathBuf, E>,
-) -> Result<Option<PathBuf>, E> {
-    match runtime {
-        Runtime::Dev => Ok(Some(
-            workspace.join("vendor/youtube-video-download-help-skill"),
-        )),
-        Runtime::Test => Ok(None),
-        Runtime::Release => Ok(Some(resource_dir()?.join("video-download"))),
-    }
-}
-
 fn dev_data_dir(root: &Path) -> PathBuf {
     root.join("desktop/.local/data")
 }
@@ -165,6 +151,9 @@ ipc_registry! {
     typed: [
         about_info,
         update_status,
+        ytd_status,
+        check_ytd_update,
+        update_ytd,
         configure_updates,
         run_update::<tauri::Wry>,
         open_project_home,
@@ -1307,9 +1296,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     app.get_webview_window("main").ok_or("找不到主窗口")?.show()?;
                 }
             }
-            if let Some(project) = article_video_project(RuntimeConfig::get(), root, || app.path().resource_dir())? {
-                services::archive::set_article_video_project(project)?;
-            }
             app.manage(commands::DataRoot(data.clone()));
             app.manage(commands::PendingCookies::default());
             let release = RuntimeConfig::is_release();
@@ -1317,8 +1303,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             static PRODUCT_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
             let version = PRODUCT_VERSION.get_or_init(|| app.package_info().version.to_string());
             let updater = services::updates::Updater::new(data.clone(), cache.join("updates"), version, release);
+            let ytd_manager = Arc::new(services::ytd::YtdManager::default());
+            app.manage(ytd_manager.clone());
+            let local_ytd = ytd_manager.clone();
+            tauri::async_runtime::spawn(async move { local_ytd.probe_local().await; });
             if release {
-                tauri::async_runtime::spawn(updater.clone().schedule());
+                tauri::async_runtime::spawn(updater.clone().schedule(ytd_manager));
             }
             app.manage(updater);
             article_service().recover(&data).map_err(std::io::Error::other)?;
@@ -1473,33 +1463,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn article_video_project_resolves_only_the_selected_runtime() {
-        let workspace = Path::new("/checkout");
-        let result = |mode| {
-            article_video_project(mode, workspace, || -> Result<PathBuf, ()> {
-                panic!("does not need packaged resources")
-            })
-        };
-        assert_eq!(
-            result(Runtime::Dev),
-            Ok(Some(
-                workspace.join("vendor/youtube-video-download-help-skill")
-            ))
-        );
-        assert_eq!(result(Runtime::Test), Ok(None));
-        assert_eq!(
-            article_video_project(Runtime::Release, workspace, || Ok::<_, ()>(PathBuf::from(
-                "/installed"
-            ))),
-            Ok(Some(PathBuf::from("/installed/video-download")))
-        );
-        assert_eq!(
-            article_video_project(Runtime::Release, workspace, || Err("no resources")),
-            Err("no resources")
-        );
-    }
 
     #[test]
     fn launch_options_are_explicit_and_unambiguous() {

@@ -65,6 +65,23 @@ pub(crate) struct WindowClosePolicy {
 
 use crate::models::updates::{UpdateAction, UpdateSettings, UpdateStatus};
 type Updater = std::sync::Arc<crate::services::updates::Updater>;
+type YtdManager = std::sync::Arc<crate::services::ytd::YtdManager>;
+use crate::models::ytd::YtdStatus;
+
+#[tauri::command]
+pub fn ytd_status(manager: tauri::State<'_, YtdManager>) -> CommandResult<YtdStatus> {
+    Ok(ApiResponse::success(manager.status()))
+}
+
+#[tauri::command]
+pub async fn check_ytd_update(manager: tauri::State<'_, YtdManager>) -> CommandResult<YtdStatus> {
+    ApiResponse::from_result(manager.check_update().await.map_err(|e| e.to_string()))
+}
+
+#[tauri::command]
+pub async fn update_ytd(manager: tauri::State<'_, YtdManager>) -> CommandResult<YtdStatus> {
+    ApiResponse::from_result(manager.update().await.map_err(|e| e.to_string()))
+}
 
 #[tauri::command]
 pub fn update_status(updater: tauri::State<'_, Updater>) -> CommandResult<UpdateStatus> {
