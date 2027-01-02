@@ -1,6 +1,7 @@
 """xvfb-run -a python3 -B tests/e2e/deb_smoke.py /path/to/package.deb"""
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -16,12 +17,18 @@ class InstalledWindow(AppTest):
     runtime = 'release'
 
     def test_release_about_matches_package_version(self):
-        self.click('系统设置')
-        self.wait_text('关于拾喵', '运行平台')
-        fields = self._js('''
-            return Object.fromEntries([...document.querySelectorAll('.about-info .row')]
-                .map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent]))
-        ''')
+        self.click_prefix('系统设置')
+        self.wait_text('关于拾喵', '运行平台', '视频采集引擎（ytd）', 'ytd 推荐版本')
+
+        def detected_fields():
+            values = self._js('''
+                return Object.fromEntries([...document.querySelectorAll('.about-info .row')]
+                    .map(row => [row.querySelector('dt').textContent.trim(), row.querySelector('dd').textContent.trim()]))
+            ''')
+            return values if re.fullmatch(r'\d+\.\d+\.\d+\+', values.get('ytd 推荐版本', '')) else None
+
+        fields = self._wait('ytd 推荐版本已显示', detected_fields)
+        self.assertRegex(fields['ytd 推荐版本'], r'^\d+\.\d+\.\d+\+$')
         self.assertEqual(fields['当前版本'], os.environ['E2E_PACKAGE_VERSION'])
         self.assertRegex(fields['构建编号'], r'^(?:[0-9a-f]{7,64}|未记录)$')
         self.assertRegex(fields['运行平台'], r'^Linux \([^)]+\)$')

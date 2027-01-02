@@ -99,7 +99,7 @@ gh run view RUN_ID -R zcb617/PickMeow --log-failed     # 查看失败步骤的�
 gh release view v0.1.1 -R zcb617/PickMeow              # 换成实际标签，核对说明和附件
 ```
 
-**仅在临时故障排除后重试。** `RUN_ID` 必须是原来失败的 `main` 推送任务编号，不是提交号。下面的命令会重新构建原提交，成功后会正式发布。若要修改代码或更新说明，请修复后重新升版。
+**发布失败后可保持版本号重发。** 先将修订提交并同步到 GitHub `main`；`RUN_ID` 必须是原来失败的 `main` 推送任务编号，不是提交号。下面的命令使用本次手动运行锁定的最新 `main` 提交重新构建，版本必须与原失败任务一致，成功后正式发布。已有标签或发布草稿若指向其他提交则停止，不移动标签或覆盖已发布版本。
 
 ```sh
 gh workflow run release.yml -R zcb617/PickMeow --ref main -f failed_run_id=RUN_ID

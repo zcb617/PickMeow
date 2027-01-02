@@ -1475,6 +1475,10 @@ export type UpdatePhase = "unchecked" | "checking" | "current" | "available" | "
 export type UpdateSettings = {
 	autoCheck: boolean,
 	autoDownload: boolean,
+	checkIntervalHours: number,
+	ytdAutoCheck: boolean,
+	ytdAutoDownload: boolean,
+	ytdCheckIntervalHours: number,
 };
 
 export type UpdateStartupRequest = {

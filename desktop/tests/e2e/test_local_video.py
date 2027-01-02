@@ -346,7 +346,7 @@ class TestLocalVideoTray(LocalVideoTestCase):
         self._wait('注册隔离托盘服务', ready)
 
     def test_close_to_tray_unloads_video_and_restore_allows_replay(self):
-        self.click('系统设置')
+        self.click_prefix('系统设置')
         with self.observe('update_window_settings') as saved:
             self.click('关闭窗口时最小化到托盘')
         self.assertEqual(saved.data, {'closeToTray': True, 'floatYoutubePlayback': True})

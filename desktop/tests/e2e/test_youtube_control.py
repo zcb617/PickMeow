@@ -224,7 +224,12 @@ class TestYoutubeControl(AppTest):
         self.wait_text('全部（2）')
         self.click('开始采集')
         self._wait('频道开始', (self.home / 'started-boxdemo').exists)
-        self.click_prefix('全部视频')
+        button = self._wait('YouTube 全部视频', lambda: self._js('''
+            const group = [...document.querySelectorAll('aside nav > details')]
+                .find(d => d.firstElementChild.textContent.trim() === 'YouTube');
+            return group?.querySelector('button') ?? null;
+        '''))
+        self._call(f"/element/{button['element-6066-11e4-a52e-4f735466cecf']}/click", {})
         self._wait('滚动至最后一排', lambda: self._js('''
             const grid = document.querySelector('.gallery');
             if (!grid?.querySelector('.tile')) return false;

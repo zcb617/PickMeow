@@ -26,7 +26,24 @@ fn write(root: &Path, name: &str, value: &impl serde::Serialize) -> ImportResult
 }
 
 pub fn settings(data: &Path) -> ImportResult<UpdateSettings> {
-    Ok(read(&data.join("updates.json"))?.unwrap_or_default())
+    // Compatibility belongs to the file boundary; new IPC requests still require all fields.
+    let Some(mut saved) = read::<serde_json::Value>(&data.join("updates.json"))? else {
+        return Ok(UpdateSettings::default());
+    };
+    let fields = saved.as_object_mut().ok_or("更新设置格式无效")?;
+    let old_check = fields
+        .get("autoCheck")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    for (name, fallback) in [
+        ("checkIntervalHours", serde_json::json!(6)),
+        ("ytdAutoCheck", old_check),
+        ("ytdAutoDownload", serde_json::json!(false)),
+        ("ytdCheckIntervalHours", serde_json::json!(6)),
+    ] {
+        fields.entry(name).or_insert(fallback);
+    }
+    Ok(serde_json::from_value(saved)?)
 }
 pub fn save(data: &Path, settings: UpdateSettings) -> ImportResult<()> {
     write(data, "updates.json", &settings)

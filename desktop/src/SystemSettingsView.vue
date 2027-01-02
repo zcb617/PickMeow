@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import SettingSwitch from './SettingSwitch.vue';
 import { aboutInfo, openProjectHome } from './api/about';
 import {
@@ -33,6 +33,8 @@ const {
   latest,
   badge,
   toggle,
+  setInterval,
+  check,
   act,
 } = props.updates;
 const {
@@ -56,11 +58,50 @@ const ytdTag = computed(() => {
   if (status.compatibility === 'unknown') return { text: '无法识别版本', kind: 'warn' };
   return { text: status.phase === 'current' ? '已是最新' : '版本兼容', kind: 'ok' };
 });
-function actWithYtdCheck() {
-  if (['unchecked', 'current', 'failed'].includes(phase.value) && !ytdBusy.value) {
-    void checkYtd();
-  }
-  act();
+type IntervalKey = 'checkIntervalHours' | 'ytdCheckIntervalHours';
+const intervalDraft = reactive({ checkIntervalHours: '', ytdCheckIntervalHours: '' });
+const intervalErrors = reactive({ checkIntervalHours: '', ytdCheckIntervalHours: '' });
+for (const key of ['checkIntervalHours', 'ytdCheckIntervalHours'] as const) {
+  watch(
+    () => update.value?.settings[key],
+    value => {
+      if (value !== undefined) intervalDraft[key] = String(value);
+    },
+    { immediate: true },
+  );
+}
+async function toggleSetting(
+  key: 'autoCheck' | 'autoDownload' | 'ytdAutoCheck' | 'ytdAutoDownload',
+  event: Event,
+) {
+  const input = event.target as HTMLInputElement;
+  await toggle(key);
+  input.checked = update.value?.settings[key] ?? false;
+}
+function validateInterval(key: IntervalKey) {
+  const value = Number(intervalDraft[key]);
+  const valid =
+    String(intervalDraft[key]).trim() !== '' &&
+    Number.isInteger(value) &&
+    value > 0 &&
+    value <= 4294967295;
+  intervalErrors[key] = valid ? '' : '请输入大于 0 的整数小时。';
+  return valid;
+}
+async function saveInterval(key: IntervalKey) {
+  if (!validateInterval(key)) return;
+  await setInterval(key, Number(intervalDraft[key]));
+  const value = update.value?.settings[key];
+  if (value !== undefined) intervalDraft[key] = String(value);
+}
+function summary(ytd = false) {
+  const settings = update.value?.settings;
+  if (!settings) return '';
+  const enabled = ytd ? settings.ytdAutoCheck : settings.autoCheck;
+  const hours = ytd ? settings.ytdCheckIntervalHours : settings.checkIntervalHours;
+  return enabled
+    ? `启动 30 秒后检查一次，之后每 ${hours} 小时检查；${ytd ? '更新沿用现有流程。' : '安装仍需手动确认。'}`
+    : '自动检查已关闭：不进行启动或定期检查，仍可手动检查；原有设置保留。';
 }
 const about = ref<Awaited<ReturnType<typeof aboutInfo>>>();
 const aboutError = ref('');
@@ -325,21 +366,50 @@ onBeforeUnmount(() => {
                   ><input
                     type="checkbox"
                     class="choice-control"
+                    aria-label="拾喵自动检查更新"
                     :checked="update?.settings.autoCheck"
                     :disabled="!update || updatePending"
-                    @change="toggle('autoCheck')"
-                  />自动检查更新（含 ytd）</label
+                    @change="toggleSetting('autoCheck', $event)"
+                  />自动检查更新</label
                 >
                 <label
                   ><input
                     type="checkbox"
                     class="choice-control"
+                    aria-label="拾喵自动下载新版本"
                     :checked="update?.settings.autoDownload"
-                    :disabled="!update || updatePending"
-                    @change="toggle('autoDownload')"
-                  />自动下载拾喵新版本</label
+                    :disabled="!update || updatePending || !update.settings.autoCheck"
+                    @change="toggleSetting('autoDownload', $event)"
+                  />自动下载新版本</label
                 >
+                <label class="interval">
+                  每
+                  <input
+                    v-model="intervalDraft.checkIntervalHours"
+                    type="number"
+                    min="1"
+                    max="4294967295"
+                    step="1"
+                    required
+                    aria-label="拾喵检查间隔（小时）"
+                    aria-describedby="app-interval-error"
+                    :aria-invalid="!!intervalErrors.checkIntervalHours"
+                    :disabled="!update || updatePending || !update.settings.autoCheck"
+                    @input="validateInterval('checkIntervalHours')"
+                    @change="saveInterval('checkIntervalHours')"
+                  />
+                  小时检查
+                </label>
               </div>
+              <p class="config-summary">{{ summary() }}</p>
+              <p
+                v-if="intervalErrors.checkIntervalHours"
+                id="app-interval-error"
+                class="field-error"
+                role="alert"
+              >
+                {{ intervalErrors.checkIntervalHours }}
+              </p>
             </div>
             <div class="controls">
               <span v-if="phase === 'downloading'"
@@ -348,12 +418,20 @@ onBeforeUnmount(() => {
               >
               <span v-if="phase === 'ready'">{{ latest }} 已下载</span>
               <button
+                v-if="['available', 'downloading', 'ready', 'installing'].includes(phase)"
+                type="button"
+                :disabled="updatePending || phase === 'downloading' || phase === 'installing'"
+                @click="check"
+              >
+                检查更新
+              </button>
+              <button
                 type="button"
                 :class="{ primary: phase === 'available' || phase === 'ready' }"
                 :disabled="
                   !update || updatePending || phase === 'checking' || phase === 'installing'
                 "
-                @click="actWithYtdCheck"
+                @click="act"
               >
                 {{ button }}
               </button>
@@ -373,6 +451,55 @@ onBeforeUnmount(() => {
                   　·　最新版本 {{ ytd.latestVersion }}
                 </span>
               </div>
+              <div class="options">
+                <label
+                  ><input
+                    type="checkbox"
+                    class="choice-control"
+                    aria-label="YTD自动检查更新"
+                    :checked="update?.settings.ytdAutoCheck"
+                    :disabled="!update || updatePending"
+                    @change="toggleSetting('ytdAutoCheck', $event)"
+                  />自动检查更新</label
+                >
+                <label
+                  ><input
+                    type="checkbox"
+                    class="choice-control"
+                    aria-label="YTD自动下载新版本"
+                    :checked="update?.settings.ytdAutoDownload"
+                    :disabled="!update || updatePending || !update.settings.ytdAutoCheck"
+                    @change="toggleSetting('ytdAutoDownload', $event)"
+                  />自动下载新版本</label
+                >
+                <label class="interval">
+                  每
+                  <input
+                    v-model="intervalDraft.ytdCheckIntervalHours"
+                    type="number"
+                    min="1"
+                    max="4294967295"
+                    step="1"
+                    required
+                    aria-label="YTD检查间隔（小时）"
+                    aria-describedby="ytd-interval-error"
+                    :aria-invalid="!!intervalErrors.ytdCheckIntervalHours"
+                    :disabled="!update || updatePending || !update.settings.ytdAutoCheck"
+                    @input="validateInterval('ytdCheckIntervalHours')"
+                    @change="saveInterval('ytdCheckIntervalHours')"
+                  />
+                  小时检查
+                </label>
+              </div>
+              <p class="config-summary">{{ summary(true) }}</p>
+              <p
+                v-if="intervalErrors.ytdCheckIntervalHours"
+                id="ytd-interval-error"
+                class="field-error"
+                role="alert"
+              >
+                {{ intervalErrors.ytdCheckIntervalHours }}
+              </p>
             </div>
             <div class="controls">
               <button type="button" :disabled="ytdBusy" @click="checkYtd">
@@ -654,7 +781,42 @@ em.ok {
   gap: 7px;
 }
 .options {
-  gap: 22px;
+  gap: 18px;
+}
+.options .interval {
+  gap: 5px;
+}
+.interval input {
+  width: 54px;
+  padding: 3px 5px;
+  border: 1px solid #cbd5e1;
+  border-radius: 4px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
+.options label:has(input:disabled) {
+  color: #9aa5b4;
+  cursor: not-allowed;
+}
+.interval input:disabled {
+  background: #f3f5f8;
+  border-color: #e1e6ed;
+  color: #9aa5b4;
+}
+.interval input[aria-invalid='true'] {
+  border-color: #c2453c;
+}
+.config-summary {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+.field-error {
+  margin: 0;
+  font-size: 11px;
+  color: #b33730;
 }
 .options label {
   cursor: pointer;

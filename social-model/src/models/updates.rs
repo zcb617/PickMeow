@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 pub struct UpdateSettings {
     pub auto_check: bool,
     pub auto_download: bool,
+    pub check_interval_hours: u32,
+    pub ytd_auto_check: bool,
+    pub ytd_auto_download: bool,
+    pub ytd_check_interval_hours: u32,
 }
 
 impl Default for UpdateSettings {
@@ -13,6 +17,10 @@ impl Default for UpdateSettings {
         Self {
             auto_check: true,
             auto_download: false,
+            check_interval_hours: 6,
+            ytd_auto_check: true,
+            ytd_auto_download: false,
+            ytd_check_interval_hours: 6,
         }
     }
 }

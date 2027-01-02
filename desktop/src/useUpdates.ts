@@ -95,9 +95,18 @@ export function useUpdates(enabled = true) {
       pending.value = false
     }
   }
-  function toggle(key: keyof UpdateSettings) {
+  type BooleanSetting = 'autoCheck' | 'autoDownload' | 'ytdAutoCheck' | 'ytdAutoDownload'
+  async function setInterval(key: 'checkIntervalHours' | 'ytdCheckIntervalHours', value: number) {
     const settings = update.value?.settings
-    if (settings) void execute(() => configureUpdates({ ...settings, [key]: !settings[key] }))
+    if (settings) await execute(() => configureUpdates({ ...settings, [key]: value }))
+  }
+  function check() {
+    if (update.value) update.value.phase = 'checking'
+    void execute(() => runUpdate('check'))
+  }
+  async function toggle(key: BooleanSetting) {
+    const settings = update.value?.settings
+    if (settings) await execute(() => configureUpdates({ ...settings, [key]: !settings[key] }))
   }
   function act() {
     const actions: Partial<Record<typeof phase.value, UpdateAction>> = {
@@ -109,7 +118,20 @@ export function useUpdates(enabled = true) {
     if (update.value && action === 'check') update.value.phase = 'checking'
     void execute(() => runUpdate(action))
   }
-  return { update, pending, updateError: error, phase, button, latest, badge, toggle, act, refresh }
+  return {
+    update,
+    pending,
+    updateError: error,
+    phase,
+    button,
+    latest,
+    badge,
+    toggle,
+    setInterval,
+    check,
+    act,
+    refresh,
+  }
 }
 
 export type UpdatesController = ReturnType<typeof useUpdates>

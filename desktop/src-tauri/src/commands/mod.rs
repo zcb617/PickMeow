@@ -74,8 +74,11 @@ pub fn ytd_status(manager: tauri::State<'_, YtdManager>) -> CommandResult<YtdSta
 }
 
 #[tauri::command]
-pub async fn check_ytd_update(manager: tauri::State<'_, YtdManager>) -> CommandResult<YtdStatus> {
-    ApiResponse::from_result(manager.check_update().await.map_err(|e| e.to_string()))
+pub async fn check_ytd_update(
+    updater: tauri::State<'_, Updater>,
+    manager: tauri::State<'_, YtdManager>,
+) -> CommandResult<YtdStatus> {
+    ApiResponse::from_result(updater.check_ytd(&manager).await.map_err(|e| e.to_string()))
 }
 
 #[tauri::command]
@@ -91,9 +94,15 @@ pub fn update_status(updater: tauri::State<'_, Updater>) -> CommandResult<Update
 #[tauri::command]
 pub async fn configure_updates(
     updater: tauri::State<'_, Updater>,
+    manager: tauri::State<'_, YtdManager>,
     request: UpdateSettings,
 ) -> CommandResult<()> {
-    ApiResponse::from_result(updater.configure(request).map_err(|e| e.to_string()))
+    ApiResponse::from_result(
+        updater
+            .configure_with_ytd(request, &manager)
+            .await
+            .map_err(|e| e.to_string()),
+    )
 }
 
 #[tauri::command]

@@ -9,7 +9,7 @@ class TestSettings(AppTest):
         seconds = "单篇文章同步超时时间（秒）"
         size = "单个视频同步最大磁盘空间（MiB）"
         with self.observe("sync_settings") as loaded:
-            self.click("系统设置")
+            self.click_prefix("系统设置")
         self.assertEqual(loaded.data, {"articleTimeoutSeconds": 240, "videoMaxMiB": 32})
         self.assertEqual((self.value(seconds), self.value(size)), ("240", "32"))
         self.assertFalse(self._find('保存', 'button'))
@@ -32,7 +32,7 @@ class TestSettings(AppTest):
         self._js('location.reload()')
         self._wait('重新打开应用', lambda: not self._find(seconds, 'input'))
         with self.observe("sync_settings") as reloaded:
-            self.click("系统设置")
+            self.click_prefix("系统设置")
         self.assertEqual(reloaded.data, saved.data)
         self.assertEqual((self.value(seconds), self.value(size)), ("310", "64"))
 

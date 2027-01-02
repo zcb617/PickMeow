@@ -16,8 +16,14 @@ const server = await createServer({
           source.replace(binding, 'invoke as realInvoke') +
           `
         function __TAURI_INVOKE(command, args, options) {
-          if (command === 'update_status' && window.e2eUpdate) {
-            return Promise.resolve({ code: 200, message: '', data: structuredClone(window.e2eUpdate), extendData: null })
+          // Opt-in display fixtures; without them every command still reaches real IPC.
+          const invoke = () => {
+            const fixture = command === 'update_status' ? window.e2eUpdate
+              : ['ytd_status', 'check_ytd_update', 'update_ytd'].includes(command) ? window.e2eYtd : null
+            if (fixture) {
+              return Promise.resolve({ code: 200, message: '', data: structuredClone(fixture), extendData: null })
+            }
+            return realInvoke(command, args, options)
           }
           if (command === 'get_short_post_media') window.shortMediaCalls?.push(args)
           if (command.endsWith('_article_video') || command === 'get_article_video_poster') {
@@ -25,7 +31,7 @@ const server = await createServer({
           }
           if (command === 'import_archive' && window.e2eImport) return window.e2eImport()
           const pending = window.e2eObservation
-          if (pending?.command !== command) return realInvoke(command, args, options)
+          if (pending?.command !== command) return invoke()
           pending.count++
           pending.args = JSON.parse(JSON.stringify(args ?? {}))
           const progress = args?.progress
@@ -41,7 +47,7 @@ const server = await createServer({
           if (failure) delete window.e2eAboutErrors[command]
           const promise = failure
             ? Promise.reject({ code: 500, message: failure, data: null, extendData: null })
-            : realInvoke(command, args, options)
+            : invoke()
           promise.then(
             value => { pending.response = { resolved: true, value } },
             value => { pending.response = { resolved: false, value } },

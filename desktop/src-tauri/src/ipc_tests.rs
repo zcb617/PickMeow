@@ -209,13 +209,16 @@ fn ipc_window_settings_publish_only_successful_saves() {
 }
 
 // 系统设置 → 同名 Command → Updater；只读快照，无事件。百分比 0..100，
-// 未检查时 latest 为空，releases 为高于当前的降序版本。两项布尔必须同时提交。
+// 未检查时 latest 为空，releases 为高于当前的降序版本。六个设置字段必须同时提交，两个间隔为 u32 正整数小时。
 // check/download 单任务，cancel 回到可下载；install 仅正式版 Ubuntu x64 可用。
 // 业务拒绝走统一错误；下载和检查异步失败写入快照，不自动重试下载。
 #[test]
 fn ipc_update_settings_and_actions() {
     let dir = tempfile::tempdir().unwrap();
     let app = crate::mock_ipc()
+        .manage(std::sync::Arc::new(
+            crate::services::ytd::YtdManager::default(),
+        ))
         .manage(crate::services::updates::Updater::new(
             dir.path().into(),
             dir.path().join("cache"),
@@ -230,15 +233,34 @@ fn ipc_update_settings_and_actions() {
     let read = || invoke_json(&view, "update_status", json!({})).unwrap();
     assert_eq!(
         read(),
-        json!({"settings":{"autoCheck":true,"autoDownload":false},"phase":"unchecked","latest":null,"releases":[],"percent":0,"error":null})
+        json!({"settings":{"autoCheck":true,"autoDownload":false,"checkIntervalHours":6,"ytdAutoCheck":true,"ytdAutoDownload":false,"ytdCheckIntervalHours":6},"phase":"unchecked","latest":null,"releases":[],"percent":0,"error":null})
     );
-    let request = json!({"autoCheck":false,"autoDownload":true});
+    let request = json!({"autoCheck":false,"autoDownload":true,"checkIntervalHours":1,"ytdAutoCheck":false,"ytdAutoDownload":false,"ytdCheckIntervalHours":12});
     assert!(
         invoke_json(&view, "configure_updates", json!({"request":request}))
             .unwrap()
             .is_null()
     );
     assert_eq!(read()["settings"], request);
+    let saved = std::fs::read(dir.path().join("updates.json")).unwrap();
+    for field in ["checkIntervalHours", "ytdCheckIntervalHours"] {
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(4294967296_u64),
+            Value::Null,
+        ] {
+            let mut bad = request.clone();
+            bad[field] = invalid;
+            assert!(invoke_json(&view, "configure_updates", json!({"request":bad})).is_err());
+            assert_eq!(read()["settings"], request);
+            assert_eq!(
+                std::fs::read(dir.path().join("updates.json")).unwrap(),
+                saved
+            );
+        }
+    }
     assert!(invoke_json(
         &view,
         "configure_updates",

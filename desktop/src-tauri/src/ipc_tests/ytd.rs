@@ -27,8 +27,14 @@ fn fixture() -> (tempfile::TempDir, Arc<YtdManager>) {
 #[cfg(unix)]
 #[test]
 fn ipc_ytd_commands_publish_camel_case_snapshots_and_refresh_after_update() {
-    let (_root, manager) = fixture();
+    let (root, manager) = fixture();
     let app = crate::mock_ipc()
+        .manage(crate::services::updates::Updater::new(
+            root.path().into(),
+            root.path().join("cache"),
+            "0.1.0",
+            false,
+        ))
         .manage(manager)
         .build(test::mock_context(test::noop_assets()))
         .unwrap();
@@ -65,6 +71,12 @@ fn ipc_ytd_commands_publish_camel_case_snapshots_and_refresh_after_update() {
 fn ipc_ytd_network_failure_is_a_snapshot_but_update_failures_use_business_rejection() {
     let (root, manager) = fixture();
     let app = crate::mock_ipc()
+        .manage(crate::services::updates::Updater::new(
+            root.path().into(),
+            root.path().join("cache"),
+            "0.1.0",
+            false,
+        ))
         .manage(manager)
         .build(test::mock_context(test::noop_assets()))
         .unwrap();
@@ -110,6 +122,12 @@ fn ipc_ytd_network_failure_is_a_snapshot_but_update_failures_use_business_reject
 fn ipc_ytd_reentry_is_rejected_and_busy_status_stays_readable() {
     let (root, manager) = fixture();
     let app = crate::mock_ipc()
+        .manage(crate::services::updates::Updater::new(
+            root.path().into(),
+            root.path().join("cache"),
+            "0.1.0",
+            false,
+        ))
         .manage(manager.clone())
         .build(test::mock_context(test::noop_assets()))
         .unwrap();

@@ -143,7 +143,16 @@ class TestXSourceTable(AppTest):
         self.click('仅列表')
         self._wait('预览收起', lambda: self._js('return !document.querySelector(".reader")'))
         self.click('显示预览')
-        self.wait_text('正文编号 00800')
+        self._wait('预览正文可见', lambda: self._js('''
+            const article = document.querySelector('.reader article')
+            return article?.checkVisibility({visibilityProperty: true}) &&
+                article.innerText.includes('正文编号 00800')
+        '''))
+        # 等预览展开后的布局和尺寸通知落地，再模拟用户滚动列表。
+        self._call('/execute/async', {
+            'args': [],
+            'script': 'requestAnimationFrame(() => requestAnimationFrame(() => arguments[0](true)))',
+        })
         self._scroll_away()
         selected = self._js('''
             const g = document.querySelector('.grid'), r = g.getBoundingClientRect()

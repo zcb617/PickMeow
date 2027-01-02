@@ -40,15 +40,24 @@ def process(command, **kwargs):
 class AppTest(unittest.TestCase):
     runtime = 'test'
     use_fxembed_fixture = False
+    ytd_fixture = None
 
     def setUp(self):
         home = self.enterContext(tempfile.TemporaryDirectory(prefix="social-case-"))
         self.home = Path(home)
         env = dict(os.environ, HOME=home, TMPDIR=home, SOCIAL_E2E_HOME=home, XDG_DATA_HOME=home + '/data',
-                   XDG_CONFIG_HOME=home + '/config', XDG_CACHE_HOME=home + '/cache',
+                   XDG_CONFIG_HOME=home + '/.config', XDG_CACHE_HOME=home + '/cache',
                    GDK_BACKEND='x11', LIBGL_ALWAYS_SOFTWARE='1', TAURI_WEBVIEW_AUTOMATION='true')
+        # Keep harness configuration inside this case's HOME, not the invoking agent's directories.
+        for name in ('CODEX_HOME', 'PI_CODING_AGENT_DIR'):
+            env.pop(name, None)
         # Per-case command fixtures (e.g. ytd) precede installed tools only in the isolated app.
         env['PATH'] = home + os.pathsep + env['PATH']
+        if self.ytd_fixture is not None:
+            # Version probing starts before the first page mounts.
+            cli = self.home / 'ytd'
+            cli.write_text(self.ytd_fixture)
+            cli.chmod(0o700)
         if self.use_fxembed_fixture:
             self.fxembed = {}
             responses = self.fxembed
@@ -141,7 +150,7 @@ class AppTest(unittest.TestCase):
         )
         return self._js('return arguments[0].value', field)
 
-    def fill(self, name, text):
+    def fill(self, name, text, *, expected_value=None):
         field = self._wait(
             name,
             lambda: self._find(name, 'input:not([type=radio]):not([type=checkbox]),textarea', True),
@@ -155,7 +164,10 @@ class AppTest(unittest.TestCase):
             field.dispatchEvent(new Event('change', {bubbles:true}))
             field.blur()
         ''', field, text)
-        self.assertEqual(self.value(name), text)
+        if expected_value is None:
+            self.assertEqual(self.value(name), text)
+        else:
+            self._wait(f'{name} 回显 {expected_value}', lambda: self.value(name) == expected_value)
 
     def choose(self, name):
         radio = self._wait(name, lambda: self._find(name, 'input[type=radio]', True))

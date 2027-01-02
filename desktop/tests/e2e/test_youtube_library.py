@@ -515,7 +515,7 @@ class TestYoutubeLibrary(AppTest):
             return b.width === 360 && Math.round(b.height) === 203 &&
                 innerWidth - b.right === 16 && innerHeight - b.bottom === 16;
         '''))
-        self.click('系统设置')
+        self.click_prefix('系统设置')
         self.wait_text(FLOAT_LABEL)
         hover_x, hover_y = self._js('''
             const b = document.querySelector('.youtube-playback').getBoundingClientRect();
@@ -594,7 +594,7 @@ class TestYoutubeLibrary(AppTest):
 
     def test_float_switch_saves_and_leaving_stops_when_disabled(self):
         self.seed_library()
-        self.click('系统设置')
+        self.click_prefix('系统设置')
         switch = self._wait(FLOAT_LABEL, lambda: self._find(FLOAT_LABEL, '[role=switch]', True))
         self.assertEqual(self._js('''
             const toggle = arguments[0];
@@ -606,7 +606,7 @@ class TestYoutubeLibrary(AppTest):
         data, = self.home.glob('.tmp*/window.json')
         self.assertEqual(json.loads(data.read_text()), saved.data)
         self._js('location.reload()')
-        self.click('系统设置')
+        self.click_prefix('系统设置')
         switch = self._wait(FLOAT_LABEL, lambda: self._find(FLOAT_LABEL, '[role=switch]', True))
         self.assertEqual(self._js('return arguments[0].ariaChecked', switch), 'false')
         self._js('''

@@ -124,6 +124,11 @@ def retry_plan(gh, run_id, trusted_head):
     require(bounds and bounds[2] == run['head_sha'], '失败 run 缺少与公开 SHA 匹配的推送范围')
     plan = upgrade(bounds[1], bounds[2], trusted_head)
     require(plan is not None, '原失败 run 不含有效升版计划')
+    require(version_at(trusted_head) == plan['version'],
+            '最新 main 的版本与原失败发布不同，不能沿用该失败任务重发')
+    # Retry the corrected main snapshot, retaining the failed release's version and baseline.
+    # Preflight and publish still reject an existing tag/draft bound to another commit.
+    plan['sha'] = trusted_head
     return plan
 
 

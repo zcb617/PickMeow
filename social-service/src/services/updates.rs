@@ -11,7 +11,8 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 #[cfg(test)]
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -31,16 +32,22 @@ pub struct Updater {
     current: &'static str,
     release: bool,
     state: Mutex<State>,
+    settings_changed: [watch::Sender<(UpdateSettings, Instant)>; 2],
 }
 
 impl Updater {
     pub fn new(data: PathBuf, cache: PathBuf, current: &'static str, release: bool) -> Arc<Self> {
-        let (settings, error) = match store::settings(&data) {
+        let (settings, error) = match store::settings(&data).and_then(|s| {
+            validate(s)?;
+            Ok(s)
+        }) {
             Ok(s) => (s, None),
             Err(_) => (
                 UpdateSettings {
                     auto_check: false,
                     auto_download: false,
+                    ytd_auto_check: false,
+                    ..UpdateSettings::default()
                 },
                 Some("读取更新设置失败".to_owned()),
             ),
@@ -64,6 +71,7 @@ impl Updater {
             current,
             release,
             state: Mutex::new(state),
+            settings_changed: std::array::from_fn(|_| watch::channel((settings, Instant::now())).0),
         };
         if let Ok(Some(cached)) = store::cached(&updater.cache) {
             updater.restore(cached);
@@ -99,24 +107,91 @@ impl Updater {
     }
 
     pub async fn schedule(self: Arc<Self>, ytd: Arc<super::ytd::YtdManager>) {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        tokio::join!(self.schedule_target(None), self.schedule_target(Some(ytd)));
+    }
+
+    async fn schedule_target(self: &Arc<Self>, ytd: Option<Arc<super::ytd::YtdManager>>) {
+        let mut changes = self.settings_changed[usize::from(ytd.is_some())].subscribe();
+        let mut plan = CheckPlan::new(changes.borrow_and_update().0, ytd.is_some(), Instant::now());
         loop {
-            if self.status().settings.auto_check {
-                let engine = ytd.clone();
-                tokio::spawn(async move {
-                    let _ = engine.check_update().await;
-                });
-                let _ = self.check(platform::LATEST).await;
+            tokio::select! {
+                _ = async {
+                    match plan.next {
+                        Some(next) => tokio::time::sleep_until(next).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    // Re-read at the trigger boundary so a saved disable never starts a new check.
+                    let settings = self.status().settings;
+                    if plan.enabled(settings) {
+                        if let Some(manager) = &ytd {
+                            let _ = self.check_ytd(manager).await;
+                        } else {
+                            let _ = self.check(platform::LATEST).await;
+                        }
+                    }
+                    plan.completed(Instant::now());
+                }
+                changed = changes.changed() => {
+                    if changed.is_err() { return; }
+                    let (settings, effective_at) = *changes.borrow_and_update();
+                    plan.configure(settings, effective_at);
+                }
             }
-            tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         }
     }
 
+    /// Manual and background YTD checks share the saved auto-action rule.
+    pub async fn check_ytd(
+        &self,
+        manager: &super::ytd::YtdManager,
+    ) -> ImportResult<crate::models::ytd::YtdStatus> {
+        let checked = manager.check_update().await?;
+        if checked.error.is_none()
+            && checked.can_self_update
+            && self.status().settings.ytd_auto_download
+        {
+            manager.update().await
+        } else {
+            Ok(checked)
+        }
+    }
+
+    pub async fn configure_with_ytd(
+        self: &Arc<Self>,
+        settings: UpdateSettings,
+        manager: &super::ytd::YtdManager,
+    ) -> ImportResult<()> {
+        let enabled = settings.ytd_auto_download && !self.status().settings.ytd_auto_download;
+        self.configure(settings)?;
+        if enabled && manager.status().can_self_update {
+            manager.update().await?;
+        }
+        Ok(())
+    }
+
     pub fn configure(self: &Arc<Self>, settings: UpdateSettings) -> ImportResult<()> {
+        validate(settings)?;
         let mut state = self.state.lock().unwrap();
         store::save(&self.data, settings).map_err(|_| "保存更新设置失败")?;
-        let enabled = settings.auto_download && !state.status.settings.auto_download;
+        let previous = state.status.settings;
+        let enabled = settings.auto_download && !previous.auto_download;
         state.status.settings = settings;
+        let effective_at = Instant::now();
+        // Wake only the changed target and retain save time even if its check is still running.
+        for (index, changed) in [
+            previous.auto_check != settings.auto_check
+                || previous.check_interval_hours != settings.check_interval_hours,
+            previous.ytd_auto_check != settings.ytd_auto_check
+                || previous.ytd_check_interval_hours != settings.ytd_check_interval_hours,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if changed {
+                self.settings_changed[index].send_replace((settings, effective_at));
+            }
+        }
         if enabled && state.status.phase == Phase::Available {
             self.start(&mut state)?;
         }
@@ -292,5 +367,56 @@ impl Updater {
         }
         exit();
         Ok(())
+    }
+}
+
+fn validate(settings: UpdateSettings) -> ImportResult<()> {
+    if settings.check_interval_hours == 0 || settings.ytd_check_interval_hours == 0 {
+        return Err("检查间隔须为正整数小时".into());
+    }
+    Ok(())
+}
+
+// Each existing background loop owns only its target's deadline. No persisted schedule is needed.
+struct CheckPlan {
+    ytd: bool,
+    settings: UpdateSettings,
+    startup: bool,
+    next: Option<Instant>,
+}
+impl CheckPlan {
+    fn new(settings: UpdateSettings, ytd: bool, now: Instant) -> Self {
+        Self {
+            ytd,
+            settings,
+            startup: true,
+            next: Some(now + Duration::from_secs(30)),
+        }
+    }
+    fn enabled(&self, settings: UpdateSettings) -> bool {
+        if self.ytd {
+            settings.ytd_auto_check
+        } else {
+            settings.auto_check
+        }
+    }
+    fn interval(&self, settings: UpdateSettings) -> u32 {
+        if self.ytd {
+            settings.ytd_check_interval_hours
+        } else {
+            settings.check_interval_hours
+        }
+    }
+    fn completed(&mut self, now: Instant) {
+        self.startup = false;
+        self.next = self
+            .enabled(self.settings)
+            .then(|| now + Duration::from_secs(u64::from(self.interval(self.settings)) * 3600));
+    }
+    fn configure(&mut self, settings: UpdateSettings, now: Instant) {
+        self.settings = settings;
+        if !self.startup {
+            self.completed(now);
+        }
     }
 }
