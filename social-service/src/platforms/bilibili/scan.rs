@@ -128,10 +128,11 @@ impl Discovery<'_> {
                     .await
                 {
                     Ok(video) => video,
-                    Err(BilibiliError::PrivateOrMembersOnly) => {
+                    Err(BilibiliError::PrivateOrMembersOnly | BilibiliError::UnsupportedVideo) => {
                         self.skipped_private = true;
                         return Ok(None);
                     }
+                    Err(BilibiliError::VideoUnavailable) => return Ok(None),
                     Err(BilibiliError::Cancelled) => return Err(BilibiliError::Cancelled),
                     Err(err) => {
                         self.scan.issue(Some(id), err);
@@ -311,4 +312,160 @@ pub(crate) async fn scan_with_policy(
         requests,
     )
     .await
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::{
+        scan_with, ArchivedPublication, BilibiliError, ChannelScan, Cli, HashMap, RequestHooks,
+        ScanContext, ScanIssue,
+    };
+    use crate::models::ImportResult;
+    use serde_json::{json, Value};
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    const FIRST: &str = "BV0000000001";
+    const EXCLUDED: &str = "BV0000000002";
+
+    fn fixture(detail: &str, include_normal: bool) -> ImportResult<(tempfile::TempDir, Cli)> {
+        let root = tempfile::tempdir()?;
+        let executable = root.path().join("ytd");
+        fs::write(
+            &executable,
+            "#!/usr/bin/python3\nimport json,pathlib,sys\nroot=pathlib.Path(__file__).parent\nreplies=json.loads((root/'replies.json').read_text())\nreply=replies['list'] if sys.argv[1]=='list' else replies[sys.argv[2].rsplit('/',1)[-1]]\nprint(json.dumps(reply))\nsys.exit(0 if reply['ok'] else 1)\n",
+        )?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let mut ids = vec![EXCLUDED];
+        if include_normal {
+            ids.push(FIRST);
+        }
+        let mut replies = json!({
+            "list": {"ok": true, "data": {
+                "url": "https://space.bilibili.com/123/video",
+                "count": ids.len(),
+                "entries": ids.iter().map(|id| json!({
+                    "id": id, "url": format!("https://www.bilibili.com/video/{id}")
+                })).collect::<Vec<_>>()
+            }}
+        });
+        replies[EXCLUDED] = json!({"ok": false, "error": {
+            "code": "EXECUTION_FAILED", "detail": detail,
+            "message": "remote diagnostic /private/cookies.txt"
+        }});
+        replies[FIRST] = json!({"ok": true, "data": {
+            "id": FIRST, "uploader_id": "123", "uploader": "合成UP主",
+            "title": "合成视频", "webpage_url": format!("https://www.bilibili.com/video/{FIRST}"),
+            "upload_date": "20260102", "part_count": 1
+        }});
+        fs::write(root.path().join("replies.json"), replies.to_string())?;
+        fs::create_dir(root.path().join("temp"))?;
+        let cli = Cli {
+            executable,
+            temp_root: root.path().join("temp"),
+            ..Cli::default()
+        };
+        Ok((root, cli))
+    }
+
+    async fn scan(
+        cli: &Cli,
+        expected_channel_id: Option<&str>,
+        archived: &HashMap<String, ArchivedPublication>,
+    ) -> Result<ChannelScan, BilibiliError> {
+        scan_with(
+            cli,
+            "https://space.bilibili.com/123",
+            ScanContext {
+                progress: |_| {},
+                expected_channel_id,
+                window: "2026-01-01".parse().unwrap()..="2026-01-03".parse().unwrap(),
+                observed: &mut HashMap::new(),
+                archived,
+            },
+            async || true,
+            &RequestHooks {
+                before: async || true,
+                finished: async |_| Ok(false),
+            },
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn unavailable_private_and_unsupported_entries_do_not_break_confirmed_scan(
+    ) -> ImportResult<()> {
+        for detail in [
+            "video_unavailable",
+            "private_or_members_only",
+            "unsupported_video",
+        ] {
+            let (_root, cli) = fixture(detail, true)?;
+            let result = scan(&cli, None, &HashMap::new()).await?;
+            assert!(result.complete, "{detail}: {result:?}");
+            assert!(result.issues.is_empty());
+            assert_eq!(result.channel_id.as_deref(), Some("123"));
+            assert_eq!(result.videos.len(), 1);
+            assert_eq!(result.videos[0].video_id, FIRST);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unavailable_entry_does_not_break_scan_confirmed_by_archived_video() -> ImportResult<()>
+    {
+        let (root, cli) = fixture("video_unavailable", true)?;
+        let mut replies: Value =
+            serde_json::from_slice(&fs::read(root.path().join("replies.json"))?)?;
+        replies[FIRST] = json!({"ok": false, "error": {"code": "UNEXPECTED_INFO_REQUEST"}});
+        fs::write(root.path().join("replies.json"), replies.to_string())?;
+        let archived = HashMap::from([(
+            FIRST.into(),
+            ArchivedPublication {
+                channel_id: "123".into(),
+                published: "2026-01-02".parse()?,
+            },
+        )]);
+        let result = scan(&cli, Some("123"), &archived).await?;
+        assert!(result.complete, "{result:?}");
+        assert!(result.issues.is_empty());
+        assert!(result.archived_in_window);
+        assert!(result.videos.is_empty());
+        assert_eq!(result.channel_id.as_deref(), Some("123"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_unavailable_without_confirmed_video_never_completes() -> ImportResult<()> {
+        let (_root, cli) = fixture("video_unavailable", false)?;
+        for expected in [None, Some("123")] {
+            let result = scan(&cli, expected, &HashMap::new()).await?;
+            assert!(!result.complete);
+            assert!(result.channel_id.is_none());
+            assert!(result.videos.is_empty());
+            assert_eq!(
+                result.issues,
+                vec![ScanIssue {
+                    video_id: None,
+                    reason: BilibiliError::IncompleteList,
+                }]
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn all_private_or_unsupported_keeps_existing_skip_behavior() -> ImportResult<()> {
+        for detail in ["private_or_members_only", "unsupported_video"] {
+            let (_root, cli) = fixture(detail, false)?;
+            for expected in [None, Some("123")] {
+                let result = scan(&cli, expected, &HashMap::new()).await?;
+                assert!(result.complete, "{detail}: {result:?}");
+                assert!(result.issues.is_empty());
+                assert_eq!(result.channel_id.as_deref(), expected);
+                assert!(result.videos.is_empty());
+            }
+        }
+        Ok(())
+    }
 }

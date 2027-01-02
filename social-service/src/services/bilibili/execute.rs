@@ -30,6 +30,15 @@ pub(super) fn excluded(value: Eligibility) -> Option<BilibiliError> {
         _ => None,
     }
 }
+fn is_excluded(error: BilibiliError) -> bool {
+    matches!(
+        error,
+        BilibiliError::UnsupportedVideo
+            | BilibiliError::NotPublished
+            | BilibiliError::PrivateOrMembersOnly
+            | BilibiliError::VideoUnavailable
+    )
+}
 pub(super) fn result(
     complete_scan: bool,
     failures: Vec<VideoFailure>,
@@ -268,7 +277,7 @@ async fn collect_video(
     if info.part_count > 1 {
         return placeholder(data, &info, attempt).await;
     }
-    let transcript = work
+    let transcript = match work
         .requests()
         .request(
             async || {
@@ -282,7 +291,12 @@ async fn collect_video(
             },
             |t| t.remote_finished,
         )
-        .await?;
+        .await
+    {
+        Ok(transcript) => transcript,
+        Err(err) if is_excluded(err) => return Ok(VideoOutcome::Excluded(err)),
+        Err(err) => return Err(err.into()),
+    };
     archive(data, &info, 1, &transcript, attempt).await
 }
 pub(super) struct ChannelOutcome {

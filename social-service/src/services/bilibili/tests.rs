@@ -44,13 +44,17 @@ elif action=='list':
  data={'url':url,'count':len(ids),'entries':[{'id':v,'url':'https://www.bilibili.com/video/'+v} for v in ids]}
 elif action=='info':
  if mode=='info-fail': fail()
+ if mode.startswith('info-error-'): fail(detail=mode.removeprefix('info-error-'))
+ if mode.startswith('mixed-error-') and bv==multi: fail(detail=mode.removeprefix('mixed-error-'))
  published=day-timedelta(days=95) if mode=='grow' and bv.endswith('0012') else day
  n=3 if bv==multi else 1
  if mode=='missing-date': published=None
  data={'id':bv+'_p'+str(part),'uploader_id':uid,'uploader':'合成UP主','title':'合成标题 '+bv,'webpage_url':'https://www.bilibili.com/video/'+bv+'?p='+str(part),'upload_date':published.strftime('%Y%m%d') if published else None,'duration':123,'view_count':10,'like_count':0,'comment_count':None,'part_count':n,'parts':[{'part':p,'title':'分集'+str(p),'duration':100+p,'url':'https://www.bilibili.com/video/'+bv+'?p='+str(p)} for p in range(1,n+1)]}
+ if mode=='unsupported-info': data['live_status']='is_live'
 elif action=='download':
  assert a[2:4]==['--transcript-only','-o']; assert a[4]==os.environ['TMPDIR']
  assert '--gpu' in a or '--cpu' in a
+ if mode.startswith('download-error-'): fail(detail=mode.removeprefix('download-error-'))
  if mode=='gpu-fail': fail("GPU unavailable", "transcription_failed")
  if mode=='download-fail' or mode=='download-fail-once' and not any(p[0]=='download' and p[1]==url for p in previous): fail()
  data={'videoId':bv if part==1 else bv+'_p'+str(part),'channelId':uid,'channelName':'合成UP主','title':'合成标题','url':'https://www.bilibili.com/video/'+bv+'?p='+str(part),'observedMs':int(__import__('time').time()*1000),'publishedDate':day.isoformat(),'durationSeconds':123,'source':'subtitle','text':'[00:01] 合成原文\n不翻译不改写','language':'zh','segments':[{'startMs':1000,'endMs':2000,'text':'合成原文','append':False,'offsets':[]}]}
@@ -128,6 +132,254 @@ fn at_day(day: chrono::NaiveDate) -> i64 {
         .unwrap()
         .and_utc()
         .timestamp_millis()
+}
+
+#[tokio::test]
+async fn mixed_uncollectable_entries_do_not_fail_scheduled_sync_or_block_checkpoint(
+) -> ImportResult<()> {
+    let Some(root) = fixture(
+        concat!(
+            module_path!(),
+            "::mixed_uncollectable_entries_do_not_fail_scheduled_sync_or_block_checkpoint"
+        ),
+        "normal",
+    )?
+    else {
+        return Ok(());
+    };
+    let today = chrono::Local::now().date_naive();
+    let now = at_day(today);
+    for detail in [
+        "video_unavailable",
+        "private_or_members_only",
+        "unsupported_video",
+    ] {
+        let data = root.join(detail);
+        let account = followed(&data, true).await?;
+        fs::write(root.join("mode"), format!("mixed-error-{detail}"))?;
+        for offset in [0, 86_400_000] {
+            let prepared = scheduled(&data, now + offset, now + offset - 1)?;
+            let id = task_id(run(&data, Job::Scheduled(prepared), || {}).await?);
+            let result = details(&data, id)?;
+            assert_eq!(
+                result.task.status,
+                TaskStatus::Success,
+                "{detail}: {result:?}"
+            );
+            let channel = &result.attempts[0].result;
+            assert_eq!(channel.status, AttemptStatus::Success);
+            assert!(channel.complete_scan);
+            assert!(channel.failures.is_empty());
+            assert!(channel.reason.is_none());
+            assert_eq!(
+                Bilibili::open(&data)?
+                    .channel_sync(account)?
+                    .unwrap()
+                    .through_date,
+                Some(today + chrono::Days::new((offset / 86_400_000) as u64))
+            );
+        }
+        assert!(Bilibili::open(&data)?.contains(FIRST)?);
+        assert!(!Bilibili::open(&data)?.contains(MULTI)?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn transcript_exclusions_do_not_fail_channel_sync_or_block_checkpoint() -> ImportResult<()> {
+    let Some(root) = fixture(
+        concat!(
+            module_path!(),
+            "::transcript_exclusions_do_not_fail_channel_sync_or_block_checkpoint"
+        ),
+        "normal",
+    )?
+    else {
+        return Ok(());
+    };
+    let today = chrono::Local::now().date_naive();
+    let now = at_day(today);
+    for detail in [
+        "unsupported_video",
+        "not_published",
+        "private_or_members_only",
+        "video_unavailable",
+    ] {
+        let data = root.join(detail);
+        let account = followed(&data, true).await?;
+        fs::write(root.join("mode"), format!("download-error-{detail}"))?;
+        let prepared = scheduled(&data, now, now - 1)?;
+        let id = task_id(run(&data, Job::Scheduled(prepared), || {}).await?);
+        let result = details(&data, id)?;
+        assert_eq!(
+            result.task.status,
+            TaskStatus::Success,
+            "{detail}: {result:?}"
+        );
+        assert_eq!((result.task.added, result.task.placeholders_added), (0, 1));
+        assert_eq!(result.attempts.len(), 1);
+        assert!(result.attempts[0].result.complete_scan);
+        assert!(result.attempts[0].result.failures.is_empty());
+        assert!(result.attempts[0].result.reason.is_none());
+        assert!(!Bilibili::open(&data)?.contains(FIRST)?);
+        assert_eq!(
+            Bilibili::open(&data)?
+                .channel_sync(account)?
+                .unwrap()
+                .through_date,
+            Some(today)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn manual_links_report_private_and_unavailable_errors_and_keep_unsupported_skipped(
+) -> ImportResult<()> {
+    let Some(root) = fixture(
+        concat!(
+            module_path!(),
+            "::manual_links_report_private_and_unavailable_errors_and_keep_unsupported_skipped"
+        ),
+        "normal",
+    )?
+    else {
+        return Ok(());
+    };
+    for stage in ["info", "download"] {
+        for (detail, expected) in [
+            (
+                "private_or_members_only",
+                platform::BilibiliError::PrivateOrMembersOnly,
+            ),
+            (
+                "video_unavailable",
+                platform::BilibiliError::VideoUnavailable,
+            ),
+        ] {
+            let mode = format!("{stage}-error-{detail}");
+            let data = root.join(&mode);
+            fs::write(root.join("mode"), &mode)?;
+            let url = platform::video_url(FIRST)?;
+            let id = task_id(run(&data, Job::Link(url.clone()), || {}).await?);
+            let result = details(&data, id)?;
+            assert_eq!(result.task.status, TaskStatus::Failed);
+            assert_eq!(
+                result.task.error.as_deref(),
+                Some(expected.to_string().as_str())
+            );
+            assert_eq!(result.attempts[0].result.status, AttemptStatus::Failed);
+            let store = Bilibili::open(&data)?;
+            let (direct_id, _) = store.start_task(
+                &crate::models::bilibili::NewTask {
+                    kind: crate::models::bilibili::TaskKind::Link,
+                    trigger: crate::models::bilibili::TaskTrigger::Manual,
+                    source_task_id: None,
+                    planned_ms: None,
+                    started_ms: now_ms(),
+                },
+                &[result.attempts[0].target.clone()],
+            )?;
+            store.begin_attempt(direct_id, 1)?;
+            let error = execute::collect_link(
+                &data,
+                &url,
+                (direct_id, 1),
+                &platform::YtdPolicy::default(),
+                false,
+            )
+            .await
+            .err()
+            .expect("manual link must return an error, not an exclusion");
+            assert_eq!(
+                error.downcast_ref::<platform::BilibiliError>(),
+                Some(&expected)
+            );
+            assert!(!Bilibili::open(&data)?.contains(FIRST)?);
+        }
+    }
+    fs::write(root.join("mode"), "unsupported-info")?;
+    let data = root.join("unsupported");
+    let id = task_id(run(&data, Job::Link(platform::video_url(FIRST)?), || {}).await?);
+    let result = details(&data, id)?;
+    assert_eq!(result.task.status, TaskStatus::Skipped);
+    assert_eq!(result.attempts[0].result.status, AttemptStatus::Skipped);
+    Ok(())
+}
+
+#[tokio::test]
+async fn uncollectable_metric_reviews_are_skipped_without_failing_round_or_changing_history(
+) -> ImportResult<()> {
+    let Some(root) = fixture(
+        concat!(
+            module_path!(),
+            "::uncollectable_metric_reviews_are_skipped_without_failing_round_or_changing_history"
+        ),
+        "normal",
+    )?
+    else {
+        return Ok(());
+    };
+    let data = root.join("data");
+    followed(&data, true).await?;
+    let today = chrono::Local::now().date_naive();
+    let now = at_day(today);
+    let initial = scheduled(&data, now, now - 1)?;
+    run(&data, Job::Scheduled(initial), || {}).await?;
+    let before = metric_history(&data, FIRST)?;
+    for (index, (detail, expected)) in [
+        (
+            "private_or_members_only",
+            platform::BilibiliError::PrivateOrMembersOnly,
+        ),
+        (
+            "video_unavailable",
+            platform::BilibiliError::VideoUnavailable,
+        ),
+        (
+            "unsupported_video",
+            platform::BilibiliError::UnsupportedVideo,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(root.join("mode"), format!("info-error-{detail}"))?;
+        let offset = index as i64 + 1;
+        let prepared = scheduled(&data, now + offset, now + offset - 1)?;
+        let id = task_id(run(&data, Job::Scheduled(prepared), || {}).await?);
+        let result = details(&data, id)?;
+        assert_eq!(
+            result.task.status,
+            TaskStatus::Success,
+            "{detail}: {result:?}"
+        );
+        let reviews = result
+            .attempts
+            .iter()
+            .filter(|attempt| {
+                attempt.target.stage == crate::models::bilibili::AttemptStage::Metrics
+            })
+            .collect::<Vec<_>>();
+        assert!(!reviews.is_empty());
+        for review in reviews {
+            assert_eq!(review.result.status, AttemptStatus::Skipped);
+            assert_eq!(
+                review.result.reason.as_deref(),
+                Some(expected.to_string().as_str())
+            );
+            assert!(review.result.failures.is_empty());
+        }
+        assert_eq!(metric_history(&data, FIRST)?, before);
+    }
+    assert_eq!(
+        calls(&root)?
+            .iter()
+            .filter(|call| call[0] == "download")
+            .count(),
+        1
+    );
+    Ok(())
 }
 
 #[tokio::test]

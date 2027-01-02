@@ -734,7 +734,14 @@ fn finish_observation(
     measurement: ImportResult<()>,
 ) -> ImportResult<()> {
     if let Err(error) = &measurement {
-        if error.downcast_ref::<BilibiliError>() == Some(&BilibiliError::PrivateOrMembersOnly) {
+        if matches!(
+            error.downcast_ref::<BilibiliError>(),
+            Some(
+                BilibiliError::PrivateOrMembersOnly
+                    | BilibiliError::VideoUnavailable
+                    | BilibiliError::UnsupportedVideo
+            )
+        ) {
             return finish_skipped(data, task, sequence, &error.to_string());
         }
     }
